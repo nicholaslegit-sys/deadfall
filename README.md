@@ -1,0 +1,64 @@
+<p align="center"><img src="Resources/AppIcon.png" width="160" alt="Deadfall icon"></p>
+
+# Deadfall
+
+A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies and crypto wallets where infostealers look. When any process touches them, it freezes that process on the spot and asks you what happens next. Next to that is a scanner that remembers every file it has seen, so rescans take seconds.
+
+## What it does
+
+- **Tripwire (real-time).** A root helper reads Apple's Endpoint Security stream through `eslogger`. It freezes a process (SIGSTOP on its whole group) when it:
+  - opens a decoy;
+  - reads a browser's password or cookie store without being that browser;
+  - fakes a password prompt, tests a login password with `dscl`, or asks the keychain for a browser's Safe Storage key;
+  - or does one of nine other things AMOS-, Poseidon- and Banshee-style stealers do.
+
+  You then choose: end it, or let it continue.
+- **Scanner.**
+  - Fingerprints are matched against MalwareBazaar and your own hash list.
+  - Apple XProtect's YARA rules, YARA-Forge's community rules and Deadfall's own infostealer heuristics run on every core.
+  - ClamAV is optional.
+- **File memory.**
+  - Each file is kept as folder id, name, size, modified time and raw 32-byte SHA-256, about 150 bytes per file.
+  - An unchanged file is never read again.
+  - A fingerprint cleared by the current rules is never rule-scanned again, wherever it shows up.
+  - New threat intel is checked against everything ever seen with one SQL join, without rescanning.
+  - VirusTotal answers are cached per hash for a week, so repeat lookups cost no API credits.
+- **VirusTotal lookups** show what Bitdefender, Norton, Kaspersky, ESET and about 60 other engines say about a file. Only the hash is sent, never the file.
+- **Hardening, network and startup audits** with one-click fixes. Fixes that need admin rights go through the macOS password dialog; Deadfall never sees the password.
+
+## Speed
+
+On a MacBook with about 390,000 files in the quick-scan folders (most of them iCloud placeholders):
+
+| Scan | Time |
+|---|---|
+| First quick scan (reads every file once) | minutes, once |
+| Quick scan, nothing changed | **~2 s** |
+| Quick scan after a rules update (6,400 code files re-checked) | ~10 s |
+
+How:
+- A shared directory queue spreads the walk over every core.
+- iCloud-only files are skipped without being downloaded.
+- Only files that can carry code are considered: by extension, or by Mach-O, script or zip magic bytes on executables.
+- Rules are precompiled into one `.yarc`.
+- YARA reads files up to 32 MB. Larger ones are still checked against the hash list.
+
+## Build
+
+Requires macOS 26 and Xcode 26, plus `brew install yara` (ClamAV is optional).
+
+```bash
+./scripts/build.sh            # build, sign, run both self-tests
+./scripts/build.sh --install  # same, then copy to /Applications
+```
+
+Other commands:
+- `Deadfall.app/Contents/MacOS/Deadfall --bench quick` times a scan from the terminal. It also takes `full` or a path.
+- `--selftest` runs the self-tests.
+- `swift scripts/make-icon.swift Resources/AppIcon.icns` redraws the icon.
+
+## Turning on the tripwire
+
+1. Open Deadfall and click **Turn on protection**. macOS asks for an admin password to install the helper.
+2. In System Settings → Privacy & Security → Full Disk Access, add `/Library/PrivilegedHelperTools/local.deadfall.daemon`.
+3. Optional: in **Threat database**, add a free MalwareBazaar Auth-Key (for hashes) and a free VirusTotal API key. Both are stored in your login keychain.

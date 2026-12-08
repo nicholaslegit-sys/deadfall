@@ -1,0 +1,169 @@
+import SwiftUI
+
+struct OverviewView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                hero
+                snares
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 14)], spacing: 14) { tiles }
+            }
+            .frame(maxWidth: 920, alignment: .leading)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    // MARK: Hero
+
+    private var status: (hue: Hue, symbol: String) {
+        let p = model.protection
+        if !p.open.isEmpty { return (.bad, "exclamationmark.shield.fill") }
+        switch p.state {
+        case .on: return (.good, "checkmark.shield.fill")
+        case .needsAccess, .starting: return (.warn, "eye.slash.fill")
+        case .failed: return (.bad, "xmark.shield.fill")
+        case .off: return (Hue(Palette.violet, Palette.blue), "shield.lefthalf.filled")
+        }
+    }
+
+    private var hero: some View {
+        HStack(spacing: 26) {
+            Orb(hue: status.hue, size: 136) {
+                Image(systemName: status.symbol).font(.system(size: 50, weight: .bold)).symbolEffect(.pulse, isActive: !model.protection.open.isEmpty)
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                Text(headline).font(.display(30)).fixedSize(horizontal: false, vertical: true)
+                Text(subline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                actions.padding(.top, 6)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassEffect(.regular.tint(status.hue.a.opacity(0.10)), in: .rect(cornerRadius: 28))
+    }
+
+    private var headline: String {
+        let p = model.protection
+        if !p.open.isEmpty { return "Something took the bait." }
+        switch p.state {
+        case .on: return "Protected. \(spelled(p.activeDecoys.count)) snares set."
+        case .needsAccess: return "The snares are set, but blind."
+        case .starting: return "Setting the snares…"
+        case .failed: return "The helper stopped."
+        case .off: return "Scanning is ready. Real-time protection is off."
+        }
+    }
+
+    private var subline: String {
+        let p = model.protection
+        if let i = p.open.first {
+            return "\(i.title). Deadfall froze it \(i.date.relative). Decide whether it ends or carries on."
+        }
+        switch p.state {
+        case .on: return "Watching \(p.activeDecoys.count) decoys, your browsers' password stores, and \(Behaviors.all.count) infostealer behaviors. Anything that takes the bait is frozen on the spot."
+        case .needsAccess: return "The helper needs Full Disk Access before it can see who touches them."
+        case .starting: return "The helper is starting up."
+        case .failed(let m): return m
+        case .off: return "Turn it on to lay \(p.decoys.filter { !$0.conflicts }.count) decoy password files and wallets where infostealers look, and freeze anything that touches them."
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        let p = model.protection
+        HStack(spacing: 10) {
+            if !p.open.isEmpty {
+                Button("Review what was caught") { model.selection = .realtime }.buttonStyle(.glassProminent).tint(Palette.flare)
+            } else if p.state == .off {
+                Button { Task { await p.turnOn() } } label: { Label("Turn on protection", systemImage: "bolt.fill") }
+                    .buttonStyle(.glassProminent).disabled(p.busy)
+            } else if p.state == .needsAccess {
+                Button("Grant Full Disk Access") { model.selection = .realtime; p.openFullDiskAccess() }.buttonStyle(.glassProminent)
+            }
+            Button { model.scanner.start(.quick); model.selection = .scan } label: {
+                Label(model.scanner.running ? "Scanning…" : "Quick scan", systemImage: "magnifyingglass")
+            }
+            .buttonStyle(.glass).disabled(model.scanner.running)
+        }
+        .controlSize(.large)
+    }
+
+    // MARK: Snares
+
+    private var snares: some View {
+        let p = model.protection
+        let baits = (p.state == .off ? p.decoys.filter { !$0.conflicts } : p.activeDecoys).map { ($0.label, $0.symbol) }
+        let tripped = p.open.first
+        let index = tripped.flatMap { i in p.activeDecoys.firstIndex { $0.path == i.target } } ?? baits.count / 2
+        let mode: TripwireView.Mode = tripped != nil ? .tripped(index) : p.state == .on ? .armed : p.state == .off ? .packed : .blind
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Tripwire").font(.display(17, .semibold))
+                Spacer()
+                Text(mode == .armed ? "Armed" : mode == .packed ? "Packed away" : tripped != nil ? "Tripped" : "Blind")
+                    .font(.caption.weight(.semibold)).padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Capsule().fill((mode == .armed ? Palette.lichen : tripped != nil ? Palette.flare : Palette.dusk).opacity(0.25)))
+            }
+            TripwireView(baits: baits, mode: mode).id(mode)
+        }
+        .padding(18)
+        .glassEffect(.regular.tint(.white.opacity(0.02)), in: .rect(cornerRadius: 24))
+    }
+
+    // MARK: Tiles
+
+    @ViewBuilder private var tiles: some View {
+        let s = model.scanner, db = model.db, a = model.audits, p = model.protection
+        let checking = a.checks.isEmpty
+        let exposed = a.listeners.filter(\.exposed).count
+        let concerning = a.startup.filter { !$0.concerns.isEmpty }.count
+        let sources = db.sources.filter { $0.count > 0 }.count
+
+        StatTile(symbol: "magnifyingglass", hue: .scan,
+                 value: s.running ? "Scanning" : s.last.map { $0.threats == 0 ? "Clean" : counted($0.threats, "threat") } ?? "No scans yet",
+                 title: "Last scan",
+                 detail: s.running ? s.stats.phase : s.last.map { "\($0.kind.rawValue) \($0.date.relative), \(counted($0.files, "file")) in \(seconds($0.seconds))" } ?? "Run a quick scan to start.") {
+            open(.scan)
+        }
+        StatTile(symbol: "books.vertical.fill", hue: .books, value: db.totalSignatures.grouped, title: "Signatures",
+                 detail: "From \(counted(sources, "source"))" + (db.lastUpdated.map { ", updated \($0.relative)" } ?? "")) {
+            Button { Task { await db.updateAll() } } label: { Image(systemName: "arrow.clockwise") }
+                .buttonStyle(.glass).disabled(db.updating).help("Update now")
+        }
+        StatTile(symbol: "cylinder.split.1x2.fill", hue: .shield, value: counted(s.memory.files, "file"), title: "File memory",
+                 detail: "Remembered in \(ByteCountFormatter.string(fromByteCount: Int64(s.memory.bytes), countStyle: .file)). Unchanged files are never read twice.") {
+            open(.database)
+        }
+        StatTile(symbol: "lock.fill", hue: a.score.passing == a.score.total ? .good : .lock,
+                 value: checking ? "Checking…" : "\(a.score.passing) of \(a.score.total)", title: "Hardening",
+                 detail: checking ? "Reading this Mac's settings." : a.score.passing == a.score.total ? "Every protection is on." : "\(counted(a.score.total - a.score.passing, "protection")) off.") {
+            open(.hardening)
+        }
+        StatTile(symbol: "antenna.radiowaves.left.and.right", hue: exposed == 0 ? .network : .warn,
+                 value: a.loading && a.listeners.isEmpty ? "Checking…" : exposed == 0 ? "Closed" : "\(exposed) open", title: "Network",
+                 detail: exposed == 0 ? "Nothing accepts connections from your network." : "\(counted(exposed, "program")) reachable from your Wi-Fi.") {
+            open(.network)
+        }
+        StatTile(symbol: "power", hue: concerning == 0 ? .power : .warn,
+                 value: a.startup.isEmpty ? "Checking…" : concerning == 0 ? "All clear" : "\(concerning) to check", title: "Startup items",
+                 detail: a.startup.isEmpty ? "Reading launch items." : concerning == 0 ? "All \(a.startup.count) are signed by known developers." : "\(concerning) of \(a.startup.count) need a look.") {
+            open(.startup)
+        }
+        StatTile(symbol: "arrow.down.circle.fill", hue: p.watchDownloads ? .bolt : .idle, value: p.watchDownloads ? "On" : "Off", title: "Download watch",
+                 detail: p.watchDownloads ? "New downloads are checked as they land." : "New downloads wait for your next scan.") {
+            Toggle("Download watch", isOn: Binding(get: { p.watchDownloads }, set: { p.watchDownloads = $0 }))
+                .labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }
+    }
+
+    private func open(_ item: SidebarItem) -> some View {
+        Button { model.selection = item } label: { Image(systemName: "chevron.right") }
+            .buttonStyle(.glass).help("Open \(item.title)")
+    }
+
+    private func seconds(_ s: Double) -> String { s < 10 ? String(format: "%.1f s", s) : "\(Int(s)) s" }
+}

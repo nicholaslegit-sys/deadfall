@@ -1,0 +1,171 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ScanView: View {
+    @Environment(AppModel.self) private var model
+    @State private var choosingFolder = false
+    @State private var problem: String?
+
+    var body: some View {
+        @Bindable var s = model.scanner
+        Page(title: title, subtitle: subtitle) {
+            launcher
+            if s.running || s.last != nil { counters }
+            if let problem { Text(problem).foregroundStyle(Palette.flare) }
+
+            if !s.findings.isEmpty {
+                SectionTitle(text: "Findings", detail: "Quarantine moves a file out of reach. Ignore remembers its fingerprint so it's never flagged again.")
+                Ledger {
+                    ForEach(s.findings) { f in
+                        FindingRow(finding: f,
+                                   quarantine: { do { try model.quarantine.add(f); s.dismiss(f) } catch { problem = error.localizedDescription } },
+                                   ignore: { s.ignore(f) })
+                    }
+                }
+            }
+        }
+        .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder, .item]) { result in
+            if case .success(let url) = result { s.start(.folder, folder: url) }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let url = urls.first, !s.running else { return false }
+            s.start(.folder, folder: url)
+            return true
+        }
+    }
+
+    private var launcher: some View {
+        @Bindable var s = model.scanner
+        return HStack(spacing: 24) {
+            Button { s.running ? s.stop() : s.start(.quick) } label: {
+                Orb(hue: s.running ? Hue(Palette.cyan, Palette.violet) : .scan, size: 128, spinning: true, fast: s.running) {
+                    VStack(spacing: 2) {
+                        Image(systemName: s.running ? "stop.fill" : "magnifyingglass").font(.system(size: 30, weight: .bold))
+                        Text(s.running ? "Stop" : "Quick scan").font(.display(14, .semibold))
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .help(s.running ? "Stop scanning" : "Scan Downloads, Desktop, your apps, startup folders and shared temp folders")
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Drop any file or folder here to scan just that.").foregroundStyle(.secondary)
+                HStack(spacing: 10) {
+                    Button { s.start(.full) } label: { Label("Full scan", systemImage: "internaldrive.fill") }
+                        .buttonStyle(.glass)
+                    Button { choosingFolder = true } label: { Label("Choose…", systemImage: "folder.fill") }
+                        .buttonStyle(.glass)
+                }
+                .controlSize(.large)
+                .disabled(s.running)
+                Toggle("Include ClamAV", isOn: $s.includeClamAV)
+                    .toggleStyle(.switch).controlSize(.small).disabled(s.running)
+                    .help("Adds ClamAV's signatures. Slower: ClamAV loads its whole database for every scan.")
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(20)
+        .glassEffect(.regular.tint(Hue.scan.a.opacity(0.08)), in: .rect(cornerRadius: 28))
+    }
+
+    private var counters: some View {
+        let st = model.scanner.stats
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 12)], spacing: 12) {
+            StatTile(symbol: "folder.fill", hue: .shield, value: st.seen.grouped, title: "Walked", detail: "Every file looked at.")
+            StatTile(symbol: "brain.fill", hue: .good, value: st.remembered.grouped, title: "Remembered", detail: "Unchanged, skipped without reading.")
+            StatTile(symbol: "number", hue: .bolt, value: st.hashed.grouped, title: "Fingerprinted", detail: "New or changed since last time.")
+            StatTile(symbol: "text.magnifyingglass", hue: .scan, value: st.scanned.grouped, title: "Rule-checked", detail: "Never seen by these rules before.")
+            StatTile(symbol: "icloud.fill", hue: .idle, value: st.cloud.grouped, title: "In iCloud only", detail: "Skipped, never downloaded.")
+        }
+    }
+
+    private var title: String {
+        let s = model.scanner
+        if s.running { return "Scanning…" }
+        let serious = s.findings.filter { $0.severity >= .medium }.count
+        if serious > 0 { return serious == 1 ? "One thing needs a look." : "\(spelled(serious)) things need a look." }
+        if !s.findings.isEmpty { return "Nothing dangerous, a few notes." }
+        if let last = s.last { return "Clean. Nothing found in \(counted(last.files, "file"))." }
+        return "Check the places malware lands."
+    }
+
+    private var subtitle: String? {
+        let s = model.scanner
+        if s.running { return s.stats.phase + "." }
+        guard let last = s.last else { return "Fingerprints are matched against Deadfall's database, then every rule set runs on all cores." }
+        let secs = last.seconds < 10 ? String(format: "%.1f", last.seconds) : String(Int(last.seconds))
+        return "\(last.kind.rawValue) finished \(last.date.relative), in \(secs) seconds."
+    }
+}
+
+struct FindingRow: View {
+    let finding: Finding
+    var quarantine: () -> Void
+    var ignore: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            SeverityMark(severity: finding.severity).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(finding.name).font(.display(15, .semibold))
+                Text(finding.path).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                Text("\(finding.severity.label) severity, found by \(finding.engine)").font(.caption).foregroundStyle(.tertiary)
+                VTLookup(path: finding.path, sha: finding.sha256)
+            }
+            Spacer(minLength: 12)
+            Button("Quarantine", action: quarantine).buttonStyle(.glass)
+            Menu {
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: finding.path)]) }
+                Button("Ignore this file from now on", action: ignore)
+            } label: { Image(systemName: "ellipsis") }
+                .menuStyle(.button).buttonStyle(.glass).fixedSize()
+        }
+        .padding(.vertical, 12)
+    }
+}
+
+/// "Check with VirusTotal": the legitimate way to see what Bitdefender, Norton, Kaspersky and others say.
+struct VTLookup: View {
+    let path: String
+    var sha: String?
+
+    private enum Phase { case idle, loading, unknown, done(VirusTotal.Report), failed(String) }
+    @State private var phase = Phase.idle
+
+    var body: some View {
+        switch phase {
+        case .idle:
+            Button("Check with VirusTotal") { Task { await run() } }
+                .buttonStyle(.link).font(.callout)
+        case .loading:
+            ProgressView().controlSize(.small)
+        case .unknown:
+            Text("VirusTotal has never seen this file. That's common for new or personal files.").font(.callout).foregroundStyle(.secondary)
+        case .failed(let m):
+            Text(m).font(.callout).foregroundStyle(Palette.flare)
+        case .done(let r):
+            VStack(alignment: .leading, spacing: 3) {
+                Text(r.flagged == 0 ? "None of \(r.total) engines flag this file." : "\(r.flagged) of \(r.total) engines flag this file.")
+                    .font(.callout.weight(.semibold)).foregroundStyle(r.flagged == 0 ? Palette.lichen : Palette.flare)
+                ForEach(r.verdicts, id: \.engine) { v in
+                    Text("\(v.engine): \(v.result ?? "clean")").font(.caption)
+                        .foregroundStyle(v.result == nil ? Color.secondary : Palette.flare)
+                }
+                Link("Open the full report", destination: r.link).font(.caption)
+            }
+            .padding(.top, 4)
+        }
+    }
+
+    private func run() async {
+        phase = .loading
+        let p = path
+        var digest = sha
+        if digest == nil { digest = await Task.detached { sha256(of: URL(fileURLWithPath: p)) }.value }
+        guard let h = digest else {
+            phase = .failed("Couldn't read the file to fingerprint it."); return
+        }
+        do { phase = try await VirusTotal.lookup(h).map { .done($0) } ?? .unknown }
+        catch { phase = .failed(error.localizedDescription) }
+    }
+}

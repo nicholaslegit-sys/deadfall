@@ -1,0 +1,206 @@
+import SwiftUI
+
+enum Behaviors {
+    static let all: [(title: String, detail: String, freezes: Bool)] = [
+        ("Decoy touched", "Anything opening the bait files below.", true),
+        ("Browser passwords or cookies read", "Any program other than the browser itself reading Chrome, Firefox, Safari, Brave, Edge, Opera or Vivaldi credential stores.", true),
+        ("Fake password prompt", "A script showing a password dialog, the way AMOS and Poseidon capture your login.", true),
+        ("Login password tested", "dscl authonly, used to confirm a stolen password works.", true),
+        ("Browser encryption key requested", "security find-generic-password asking for a browser's Safe Storage key.", true),
+        ("Files collected through Finder", "AppleScript telling Finder to duplicate your documents.", true),
+        ("Archive uploaded", "curl sending a packed archive from a temporary folder.", true),
+        ("Hidden program in your home folder", "An unsigned, hidden executable starting from ~/, a known backdoor pattern.", true),
+        ("Downloaded script piped into a shell", "Paste-this-into-Terminal attacks.", false),
+        ("Unsigned program in a shared folder", "Code with no developer signature running from /tmp or /Users/Shared.", false),
+        ("Terminal closed by a script", "Used to hide what a pasted command did.", false),
+        ("Gatekeeper turned off", "spctl disabling Apple's app checks.", false),
+        ("Gatekeeper warning bypassed", "Opening something macOS warned you about.", false),
+        ("New startup item", "Anything registering itself to run at login, with extra weight if unsigned or hidden.", false),
+        ("XProtect detection", "Apple's built-in scanner finding malware.", false),
+        ("New user account", "A user created behind your back.", false),
+        ("Screen sharing started", "Someone attaching to view or control this screen.", false),
+    ]
+}
+
+struct RealtimeView: View {
+    @Environment(AppModel.self) private var model
+    @State private var confirmingOff = false
+
+    var body: some View {
+        let p = model.protection
+        Page(title: title, subtitle: subtitle) {
+            HStack(spacing: 10) {
+                switch p.state {
+                case .off:
+                    Button("Turn on real-time protection") { Task { await p.turnOn() } }.buttonStyle(.glassProminent)
+                case .failed:
+                    Button("Restart the helper") { Task { await p.restartHelper() } }.buttonStyle(.glassProminent)
+                    Button("Turn off") { confirmingOff = true }.buttonStyle(.glass)
+                default:
+                    Button("Turn off") { confirmingOff = true }.buttonStyle(.glass)
+                }
+                if p.busy { ProgressView().controlSize(.small) }
+            }
+            .disabled(p.busy)
+            if let m = p.message { Text(m).foregroundStyle(Palette.flare) }
+
+            if p.state == .needsAccess { accessSteps }
+            incidents
+            downloads
+            decoys
+            behaviors
+        }
+        .confirmationDialog("Turn off real-time protection?", isPresented: $confirmingOff) {
+            Button("Turn off and remove decoys", role: .destructive) { Task { await p.turnOff(removeDecoys: true) } }
+            Button("Turn off, keep decoys") { Task { await p.turnOff(removeDecoys: false) } }
+        } message: {
+            Text("Nothing will be frozen until you turn it back on.")
+        }
+    }
+
+    private var title: String {
+        let p = model.protection
+        if !p.open.isEmpty { return p.open.count == 1 ? "One process is frozen." : "\(spelled(p.open.count)) processes are frozen." }
+        switch p.state {
+        case .on: return "Watching."
+        case .needsAccess: return "One step left: Full Disk Access."
+        case .starting: return "Starting the helper."
+        case .failed: return "The helper stopped."
+        case .off: return "Real-time protection is off."
+        }
+    }
+
+    private var subtitle: String {
+        switch model.protection.state {
+        case .off: return "A small helper runs as root, reads Apple's Endpoint Security event stream, and freezes any process that takes the bait or acts like an infostealer. You decide what happens next."
+        case .needsAccess: return "macOS only lets security tools see file activity once you approve them."
+        case .failed(let m): return m
+        default: return "Frozen processes stay paused, using no CPU and sending nothing, until you choose."
+        }
+    }
+
+    private var accessSteps: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Ledger {
+                LedgerRow(symbol: "1.circle", tint: Palette.brass, title: "Open Full Disk Access",
+                          value: "Deadfall opens the right settings page and shows the helper in Finder.") {
+                    Button("Open") { model.protection.openFullDiskAccess() }.buttonStyle(.glassProminent)
+                }
+                LedgerRow(symbol: "2.circle", tint: Palette.brass, title: "Add local.deadfall.daemon",
+                          value: "Drag it from the Finder window into the list, then switch it on.")
+                LedgerRow(symbol: "3.circle", tint: Palette.brass, title: "Wait a few seconds",
+                          value: "The helper retries every ten seconds and this page updates by itself.")
+            }
+        }
+    }
+
+    @ViewBuilder private var incidents: some View {
+        let p = model.protection
+        if !p.incidents.isEmpty {
+            SectionTitle(text: "What was caught", detail: "Newest first. Ending a process is final; letting it continue resumes it where it paused.")
+            VStack(alignment: .leading, spacing: 0) {
+                Divider()
+                ForEach(p.incidents.prefix(60)) { i in
+                    IncidentRow(incident: i, resolution: p.resolutions[i.id]) { end in Task { await p.resolve(i, end: end) } }
+                    Divider()
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var downloads: some View {
+        let p = model.protection
+        SectionTitle(text: "Download watch", detail: "Files landing in Downloads are fingerprinted and rule-checked within seconds, even while the helper is off.")
+        Toggle("Check new downloads automatically", isOn: Binding(get: { p.watchDownloads }, set: { p.watchDownloads = $0 }))
+            .toggleStyle(.switch)
+        ForEach(p.downloadFindings) { f in
+            FindingRow(finding: f, quarantine: {
+                try? model.quarantine.add(f)
+                p.downloadFindings.removeAll { $0.id == f.id }
+            }, ignore: {
+                model.scanner.ignore(f)
+                p.downloadFindings.removeAll { $0.id == f.id }
+            })
+        }
+    }
+
+    private var decoys: some View {
+        let p = model.protection
+        return VStack(alignment: .leading, spacing: 8) {
+            SectionTitle(text: "Decoys", detail: "Fake but realistic files in apps you don't use. Nothing legitimate on this Mac opens them, so any reader is suspect.")
+            Ledger {
+                ForEach(Array(p.decoys.enumerated()), id: \.element.id) { i, d in
+                    let exists = FileManager.default.fileExists(atPath: d.path)
+                    LedgerRow(symbol: d.symbol, tint: d.conflicts ? Palette.flare : (exists ? Palette.rainbow[i % Palette.rainbow.count] : Palette.dusk), title: d.label,
+                              value: d.conflicts ? "That app is installed now, so this decoy could catch it. Remove it."
+                                     : "~/" + d.relativePath) {
+                        if d.conflicts && exists {
+                            Button("Remove") { d.remove() }.buttonStyle(.glass)
+                        } else {
+                            Text(exists ? "Set" : "Not set").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var behaviors: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionTitle(text: "What the helper watches", detail: "Frozen means the process and everything in its group is paused on the spot.")
+            Ledger {
+                ForEach(Behaviors.all, id: \.title) { b in
+                    LedgerRow(symbol: b.freezes ? "snowflake" : "bell.fill", tint: b.freezes ? Palette.cyan : Palette.violet,
+                              title: b.title, value: b.detail) {
+                        Text(b.freezes ? "Freezes" : "Alerts").font(.caption.weight(.semibold))
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(Capsule().fill((b.freezes ? Palette.cyan : Palette.violet).opacity(0.22)))
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct IncidentRow: View {
+    let incident: Incident
+    let resolution: String?
+    let respond: (Bool) -> Void
+
+    var body: some View {
+        let i = incident
+        HStack(alignment: .top, spacing: 12) {
+            SeverityMark(severity: i.level).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(i.title).font(.headline)
+                Text(i.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if !i.exe.isEmpty {
+                    Text("\(i.exe), process \(i.pid)").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                if !i.target.isEmpty && i.target != i.exe {
+                    Text("Touched \(i.target)").font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+                Text(i.date.relative).font(.caption).foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: 12)
+            if i.frozen && resolution == nil {
+                VStack(alignment: .trailing, spacing: 6) {
+                    Button("End it") { respond(true) }.buttonStyle(.glassProminent).tint(Palette.flare)
+                    Button("Let it continue") { respond(false) }.buttonStyle(.glass)
+                }
+            } else {
+                Text(label).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 12)
+    }
+
+    private var label: String {
+        switch resolution {
+        case "ended": "Ended"
+        case "resumed": "Let continue"
+        case "gone": "Already gone"
+        default: incident.action == "freeze-failed" ? "Couldn't freeze" : "Alert"
+        }
+    }
+}

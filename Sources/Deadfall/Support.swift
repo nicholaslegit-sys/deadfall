@@ -1,0 +1,162 @@
+import Foundation
+import Security
+import CryptoKit
+
+enum Paths {
+    static let home = FileManager.default.homeDirectoryForCurrentUser
+    static let support = home.appending(path: "Library/Application Support/Deadfall")
+    static let rules = support.appending(path: "Rules")
+    static let quarantine = support.appending(path: "Quarantine")
+
+    static let systemSupport = URL(fileURLWithPath: "/Library/Application Support/Deadfall")
+    static let incidents = systemSupport.appending(path: "incidents.jsonl")
+    static let daemonStatus = systemSupport.appending(path: "status.json")
+    static let daemonLabel = "local.deadfall.daemon"
+    static let daemonBinary = "/Library/PrivilegedHelperTools/local.deadfall.daemon"
+    static let daemonPlist = "/Library/LaunchDaemons/local.deadfall.daemon.plist"
+
+    static let yara = "/opt/homebrew/bin/yara"
+    static let yarac = "/opt/homebrew/bin/yarac"
+    static let clamscan = "/opt/homebrew/bin/clamscan"
+    static let freshclam = "/opt/homebrew/bin/freshclam"
+    static let sigtool = "/opt/homebrew/bin/sigtool"
+    static let clamDB = "/opt/homebrew/var/lib/clamav"
+    static let xprotect = "/Library/Apple/System/Library/CoreServices/XProtect.bundle"
+}
+
+// MARK: - Processes
+
+struct ShellResult {
+    var status: Int32
+    var out: String
+    var err: String
+    var ok: Bool { status == 0 }
+}
+
+@discardableResult
+func sh(_ exe: String, _ args: [String] = []) -> ShellResult {
+    let p = Process()
+    p.executableURL = URL(fileURLWithPath: exe)
+    p.arguments = args
+    let out = Pipe(), err = Pipe()
+    p.standardOutput = out
+    p.standardError = err
+    do { try p.run() } catch { return ShellResult(status: -1, out: "", err: error.localizedDescription) }
+    var errData = Data()
+    let done = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); done.signal() }
+    let outData = out.fileHandleForReading.readDataToEndOfFile()
+    done.wait()
+    p.waitUntilExit()
+    return ShellResult(status: p.terminationStatus, out: String(decoding: outData, as: UTF8.self),
+                       err: String(decoding: errData, as: UTF8.self))
+}
+
+func shAsync(_ exe: String, _ args: [String] = []) async -> ShellResult {
+    await Task.detached { sh(exe, args) }.value
+}
+
+func shellQuote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+
+/// Runs a shell script as root. macOS shows its own password dialog; Deadfall never sees the password.
+func runAsAdmin(_ lines: [String]) async -> ShellResult {
+    let script = lines.joined(separator: "; ")
+    let escaped = script.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+    return await shAsync("/usr/bin/osascript", ["-e", "do shell script \"\(escaped)\" with administrator privileges"])
+}
+
+// MARK: - API keys live in the login keychain, never on disk
+
+enum Secrets {
+    static let service = "local.deadfall.app"
+
+    static func get(_ account: String) -> String? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                kSecAttrAccount as String: account, kSecReturnData as String: true]
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+        let s = String(decoding: d, as: UTF8.self)
+        return s.isEmpty ? nil : s
+    }
+
+    static func set(_ account: String, _ value: String) {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                                kSecAttrAccount as String: account]
+        SecItemDelete(q as CFDictionary)
+        guard !value.isEmpty else { return }
+        var add = q
+        add[kSecValueData as String] = Data(value.utf8)
+        SecItemAdd(add as CFDictionary, nil)
+    }
+}
+
+// MARK: - Files
+
+private let hexDigits = Array("0123456789abcdef".utf8)
+
+func hex(_ bytes: some Sequence<UInt8>) -> String {
+    var out = [UInt8]()
+    for b in bytes { out.append(hexDigits[Int(b >> 4)]); out.append(hexDigits[Int(b & 0xF)]) }
+    return String(decoding: out, as: UTF8.self)
+}
+
+/// SHA-256 with 1 MB sequential reads: full SSD speed and flat memory, where mmap page-faults 16 KB at a time.
+func digest(_ path: String) -> Data? {
+    let fd = open(path, O_RDONLY)
+    guard fd >= 0 else { return nil }
+    defer { close(fd) }
+    var hasher = SHA256()
+    let size = 1 << 20
+    let buf = UnsafeMutableRawBufferPointer.allocate(byteCount: size, alignment: 16)
+    defer { buf.deallocate() }
+    while true {
+        let n = read(fd, buf.baseAddress, size)
+        if n < 0 { return nil }
+        if n == 0 { break }
+        hasher.update(bufferPointer: UnsafeRawBufferPointer(rebasing: buf[0..<n]))
+    }
+    return Data(hasher.finalize())
+}
+
+func sha256(of url: URL) -> String? { digest(url.path)?.hex }
+
+enum Signature: Equatable {
+    case apple, developer(String), adhoc, unsigned, broken
+
+    var label: String {
+        switch self {
+        case .apple: "Apple"
+        case .developer(let team): "Developer \(team)"
+        case .adhoc: "Ad-hoc signed"
+        case .unsigned: "Unsigned"
+        case .broken: "Signature broken"
+        }
+    }
+    var trusted: Bool {
+        switch self { case .apple, .developer: true; default: false }
+    }
+}
+
+/// Checks the code signature. Resource sealing is skipped so large apps check in milliseconds.
+func signature(of url: URL) -> Signature {
+    var code: SecStaticCode?
+    guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else { return .unsigned }
+    var info: CFDictionary?
+    guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+          let d = info as? [String: Any], d[kSecCodeInfoIdentifier as String] != nil else { return .unsigned }
+    let valid = SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSDoNotValidateResources), nil)
+    if valid != errSecSuccess { return .broken }
+    if let team = d[kSecCodeInfoTeamIdentifier as String] as? String { return .developer(team) }
+    let flags = (d[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
+    return flags & 0x2 != 0 ? .adhoc : .apple
+}
+
+extension Date {
+    var relative: String {
+        abs(timeIntervalSinceNow) < 60 ? "just now" : RelativeDateTimeFormatter().localizedString(for: self, relativeTo: .now)
+    }
+}
+
+extension Int {
+    var grouped: String { formatted(.number.grouping(.automatic)) }
+}

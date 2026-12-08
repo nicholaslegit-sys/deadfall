@@ -1,0 +1,421 @@
+import Foundation
+
+enum Severity: Int, Codable, Comparable, CaseIterable {
+    case low, medium, high, critical
+    static func < (a: Severity, b: Severity) -> Bool { a.rawValue < b.rawValue }
+
+    init(daemon: String) {
+        self = ["critical": .critical, "high": .high, "medium": .medium][daemon] ?? .low
+    }
+    var label: String { ["Low", "Medium", "High", "Critical"][rawValue] }
+}
+
+struct Finding: Identifiable, Hashable, Codable {
+    var id = UUID()
+    var path: String
+    var name: String
+    var engine: String
+    var severity: Severity
+    var sha256: String?
+
+    var fileName: String { (path as NSString).lastPathComponent }
+}
+
+struct ScanStats: Sendable {
+    var phase = "Starting"
+    var seen = 0          // files walked
+    var candidates = 0    // files that can carry code
+    var hashed = 0        // new or changed, fingerprinted this scan
+    var scanned = 0       // run through the rule sets this scan
+    var cloud = 0         // iCloud placeholders, skipped without downloading
+    var remembered: Int { max(candidates - hashed, 0) }
+}
+
+/// The scan pipeline. Speed comes from never doing the same work twice:
+///  1. a raw fts walk per top-level folder, in parallel, reading only metadata;
+///  2. a file whose size and modified time match the database is never opened again;
+///  3. a hash already cleared by the current rules is never rule-scanned again, wherever it lives;
+///  4. rules are precompiled once, so YARA starts in milliseconds instead of a second.
+enum Engine {
+    static let scriptExts: Set<String> = ["sh", "command", "zsh", "bash", "py", "pl", "rb", "js", "mjs", "cjs", "scpt",
+                                          "applescript", "scptd", "jxa", "ps1", "vbs", "bat", "cmd", "php", "hta", "workflow"]
+    static let packageExts: Set<String> = ["zip", "dmg", "pkg", "mpkg", "jar", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar",
+                                           "iso", "xar", "apk", "ipa"]
+    static let binaryExts: Set<String> = ["dylib", "so", "kext", "exe", "dll", "sys", "scr", "com", "msi", "elf", "bin",
+                                          "xpc", "node", "docm", "xlsm", "pptm", "doc", "xls", "ppt", "rtf", "pdf", "lnk", "one"]
+    static let skipDirs: Set<String> = [".git", "node_modules", "Caches", "DerivedData", ".Trash", "Containers",
+                                        "Group Containers", "CoreSimulator", ".orbstack", "Mail", "Metadata",
+                                        "Photos Library.photoslibrary", "Music", "Movies", ".cargo", ".rustup"]
+    static let maxSize: Int64 = 200_000_000     // fingerprinted up to here
+    // ponytail: rules skip files over 32 MB (big frameworks, installers); hashes still cover them. Raise if a family needs it.
+    static let ruleMaxSize: Int64 = 32_000_000
+    static let SF_DATALESS: UInt32 = 0x4000_0000    // iCloud placeholder: reading it would download the file
+
+    enum Kind { case yes, no, magic }
+
+    /// Decides from the name and mode alone. `.magic` means: read four bytes to know.
+    static func classify(_ name: String, size: Int64, mode: mode_t, inLaunchFolder: Bool) -> Kind {
+        guard size > 0, size <= maxSize else { return .no }
+        let ext = (name as NSString).pathExtension.lowercased()
+        if ext == "plist" { return inLaunchFolder ? .yes : .no }
+        if scriptExts.contains(ext) || packageExts.contains(ext) || binaryExts.contains(ext) { return .yes }
+        // ponytail: extensionless files are only checked when executable; a non-executable Mach-O can't run by itself.
+        if (ext.isEmpty || ext.count > 6), mode & 0o111 != 0 { return .magic }
+        return .no
+    }
+
+    static func hasExecutableMagic(_ path: String) -> Bool {
+        let fd = open(path, O_RDONLY | O_NONBLOCK)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var b = [UInt8](repeating: 0, count: 4)
+        guard read(fd, &b, 4) == 4 else { return false }
+        let magic = UInt32(b[0]) << 24 | UInt32(b[1]) << 16 | UInt32(b[2]) << 8 | UInt32(b[3])
+        return [0xFEEDFACE, 0xFEEDFACF, 0xCEFAEDFE, 0xCFFAEDFE, 0xCAFEBABE, 0xBEBAFECA, 0x7F454C46].contains(magic)
+            || b.starts(with: [0x23, 0x21]) || b.starts(with: [0x4D, 0x5A]) || b.starts(with: [0x50, 0x4B, 0x03, 0x04])
+    }
+
+    struct Candidate {
+        let path: String, dir: Int, name: String, size: Int64, mtime: Int64
+        let sha: Data, rules: Int, clam: Int, changed: Bool
+    }
+
+    final class Cancel: @unchecked Sendable {
+        private let lock = NSLock()
+        private var flag = false
+        var isSet: Bool { lock.withLock { flag } }
+        func set() { lock.withLock { flag = true } }
+    }
+
+    /// Shared counters for the parallel walkers.
+    final class Tally: @unchecked Sendable {
+        private let lock = NSLock()
+        private var s = ScanStats(phase: "Looking through files")
+        let report: (ScanStats) -> Void
+        init(_ report: @escaping (ScanStats) -> Void) { self.report = report }
+        func add(seen: Int = 0, candidates: Int = 0, hashed: Int = 0, cloud: Int = 0) {
+            let snap: ScanStats? = lock.withLock {
+                let before = s.seen
+                s.seen += seen; s.candidates += candidates; s.hashed += hashed; s.cloud += cloud
+                return s.seen / 1500 != before / 1500 ? s : nil
+            }
+            if let snap { report(snap) }
+        }
+        var stats: ScanStats { lock.withLock { s } }
+    }
+
+    // MARK: Walk
+
+    struct Walk { var candidates: [Candidate] = []; var findings: [Finding] = [] }
+
+    /// Directories waiting to be listed. Every worker pulls from it, so one huge folder spreads over all cores.
+    final class DirQueue: @unchecked Sendable {
+        private let cond = NSCondition()
+        private var dirs: [String] = []
+        private var pending = 0                 // queued + being listed
+        func push(_ d: String) { cond.withLock { dirs.append(d); pending += 1; cond.signal() } }
+        /// nil once every directory has been listed.
+        func pop() -> String? {
+            cond.withLock {
+                while dirs.isEmpty { if pending == 0 { return nil }; cond.wait() }
+                return dirs.removeLast()            // depth-first keeps the queue short
+            }
+        }
+        func done() { cond.withLock { pending -= 1; if pending == 0 { cond.broadcast() } } }
+    }
+
+    /// One directory's remembered rows, loaded the first time it holds a file worth inspecting.
+    struct DirMemory {
+        let path: String
+        var id = 0
+        var rows: [String: Store.FileRow]? = nil
+        var unseen: Set<String> = []
+        mutating func row(_ name: String) -> Store.FileRow? {
+            if rows == nil {
+                id = Store.shared.dirID(path)
+                rows = Store.shared.files(in: id)
+                unseen = Set(rows!.keys)
+            }
+            unseen.remove(name)
+            return rows![name]
+        }
+    }
+
+    final class Walker: @unchecked Sendable {
+        let deepApps: Bool, cancel: Cancel, tally: Tally, queue = DirQueue()
+        let ownSupport = Paths.support.path, me = Bundle.main.bundlePath
+        private let lock = NSLock()
+        private var result = Walk()
+
+        init(deepApps: Bool, cancel: Cancel, tally: Tally) { self.deepApps = deepApps; self.cancel = cancel; self.tally = tally }
+
+        func run(_ roots: [URL]) -> Walk {
+            for root in roots {
+                let p = root.standardizedFileURL.path
+                var st = stat()
+                guard lstat(p, &st) == 0 else { continue }
+                var local = Walk()
+                if st.st_mode & S_IFMT == S_IFDIR { enter(p, &local) }
+                else if st.st_mode & S_IFMT == S_IFREG {
+                    var mem = DirMemory(path: (p as NSString).deletingLastPathComponent)
+                    file(p, st, &mem, &local)
+                }
+                merge(local)
+            }
+            DispatchQueue.concurrentPerform(iterations: ProcessInfo.processInfo.activeProcessorCount) { _ in
+                var local = Walk()
+                while let dir = queue.pop() {
+                    if !cancel.isSet { list(dir, &local) }
+                    queue.done()
+                }
+                merge(local)
+            }
+            return result
+        }
+
+        private func merge(_ w: Walk) { lock.withLock { result.candidates += w.candidates; result.findings += w.findings } }
+
+        /// Decides what to do with a directory: skip it, check it as an app, or queue it for listing.
+        private func enter(_ path: String, _ out: inout Walk) {
+            let name = (path as NSString).lastPathComponent
+            if skipDirs.contains(name) || path.hasPrefix(ownSupport) || path == Paths.clamDB || path == me { return }
+            if name.hasSuffix(".app"), let app = appSignature(path) {
+                if app.ours { return }
+                if app.sig == .broken {
+                    out.findings.append(Finding(path: path, name: "App signature is broken or modified", engine: "Code signature", severity: .medium))
+                } else if !app.sig.trusted && !path.contains("/Xcode/") && !path.contains("/.build/") {
+                    out.findings.append(Finding(path: path, name: "App has no developer signature", engine: "Code signature", severity: .low))
+                }
+                // A valid developer signature seals the bundle: quick scans look only at its main executable.
+                if app.sig.trusted && !deepApps {
+                    var st = stat()
+                    if stat(app.exe, &st) == 0 {
+                        var mem = DirMemory(path: (app.exe as NSString).deletingLastPathComponent)
+                        file(app.exe, st, &mem, &out)
+                    }
+                    return
+                }
+            }
+            queue.push(path)
+        }
+
+        /// Lists one directory (fts reads it with getattrlistbulk): files are handled here, subfolders queued.
+        private func list(_ dir: String, _ out: inout Walk) {
+            var mem = DirMemory(path: dir)
+            var seen = 0, cloud = 0
+            let paths: [UnsafeMutablePointer<CChar>?] = [strdup(dir), nil]
+            defer { free(paths[0]) }
+            guard let fts = paths.withUnsafeBufferPointer({ fts_open($0.baseAddress, FTS_PHYSICAL | FTS_NOCHDIR, nil) }) else { return }
+            defer { fts_close(fts) }
+            while let ent = fts_read(fts) {
+                let e = ent.pointee
+                guard e.fts_level == 1 else { continue }
+                let path = String(cString: e.fts_path)
+                switch Int32(e.fts_info) {
+                case FTS_D:
+                    fts_set(fts, ent, FTS_SKIP)
+                    enter(path, &out)
+                case FTS_F:
+                    seen += 1
+                    let st = e.fts_statp.pointee
+                    if st.st_flags & SF_DATALESS != 0 {     // iCloud placeholder: reading it would download it
+                        cloud += 1
+                        if mem.rows != nil { mem.unseen.remove((path as NSString).lastPathComponent) }
+                    } else {
+                        file(path, st, &mem, &out)
+                    }
+                default: continue
+                }
+            }
+            tally.add(seen: seen, cloud: cloud)
+            if let _ = mem.rows, !mem.unseen.isEmpty, !cancel.isSet {
+                Store.shared.forget(dir: mem.id, names: Array(mem.unseen))      // deleted since last time
+            }
+        }
+
+        private func file(_ path: String, _ st: stat, _ mem: inout DirMemory, _ out: inout Walk) {
+            let name = (path as NSString).lastPathComponent
+            let size = Int64(st.st_size)
+            let mtime = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
+            let kind = classify(name, size: size, mode: st.st_mode, inLaunchFolder: mem.path.contains("/Launch"))
+            if kind == .no { return }
+            let row = mem.row(name)
+            if kind == .magic && row == nil && !hasExecutableMagic(path) { return }
+            if let row, row.size == size, row.mtime == mtime, let sha = row.sha {
+                out.candidates.append(Candidate(path: path, dir: mem.id, name: name, size: size, mtime: mtime,
+                                                sha: sha, rules: row.rules, clam: row.clam, changed: false))
+                tally.add(candidates: 1)
+            } else if let sha = digest(path) {
+                out.candidates.append(Candidate(path: path, dir: mem.id, name: name, size: size, mtime: mtime,
+                                                sha: sha, rules: 0, clam: 0, changed: true))
+                tally.add(candidates: 1, hashed: 1)
+            }
+        }
+    }
+
+    /// Signature verdict for an app bundle, cached by its executable's size and modified time.
+    static func appSignature(_ path: String) -> (sig: Signature, exe: String, ours: Bool)? {
+        guard let info = NSDictionary(contentsOfFile: path + "/Contents/Info.plist"),
+              let exeName = info["CFBundleExecutable"] as? String else { return nil }
+        let exe = path + "/Contents/MacOS/" + exeName
+        if info["CFBundleIdentifier"] as? String == "local.deadfall.app" { return (.developer(""), exe, true) }
+        var st = stat()
+        guard stat(exe, &st) == 0 else { return nil }
+        let stamp = Int64(st.st_mtimespec.tv_sec) &* 1_000_003 &+ Int64(st.st_size)
+        let codes: [Signature] = [.apple, .developer(""), .adhoc, .unsigned, .broken]
+        if let i = Store.shared.appVerdict(path, stamp: stamp), codes.indices.contains(i) { return (codes[i], exe, false) }
+        let sig = signature(of: URL(fileURLWithPath: path))
+        let i: Int = switch sig { case .apple: 0; case .developer: 1; case .adhoc: 2; case .unsigned: 3; case .broken: 4 }
+        Store.shared.saveApp(path, stamp: stamp, sig: i)
+        return (sig, exe, false)
+    }
+
+    // MARK: Engines
+
+    static func severity(yaraNamespace ns: String, rule: String) -> (Severity, String) {
+        let r = rule.uppercased()
+        switch ns {
+        case "apple": return (.critical, "Apple XProtect")
+        case "deadfall":
+            if r.contains("_TEST_") { return (.low, "Deadfall") }
+            return (r.contains("_STEALER_") ? .high : .medium, "Deadfall behavior rules")
+        case "custom": return (.high, "Your rules")
+        default:
+            if r.contains("_APT_") { return (.critical, "YARA-Forge") }
+            if ["HKTL", "HACKTOOL", "VULN", "_TOOL_", "PENTEST"].contains(where: r.contains) { return (.low, "YARA-Forge") }
+            if ["SUSP", "_PUA", "_PUP", "GEN_"].contains(where: r.contains) { return (.medium, "YARA-Forge") }
+            return (.high, "YARA-Forge")
+        }
+    }
+
+    private static func listFile(_ paths: [String]) -> URL {
+        let list = FileManager.default.temporaryDirectory.appending(path: "deadfall-\(UUID().uuidString).txt")
+        try? paths.filter { !$0.contains("\n") }.joined(separator: "\n").write(to: list, atomically: true, encoding: .utf8)
+        return list
+    }
+
+    static func yaraScan(_ paths: [String], rules: ThreatDB.Compiled) -> [Finding] {
+        guard !paths.isEmpty else { return [] }
+        let list = listFile(paths)
+        defer { try? FileManager.default.removeItem(at: list) }
+        let threads = String(ProcessInfo.processInfo.activeProcessorCount)
+        let r = sh(Paths.yara, ["-f", "-w", "-N", "-e", "-a", "20", "-p", threads, "--scan-list"] + rules.args + [list.path])
+        var out: [Finding] = []
+        for line in r.out.split(separator: "\n") {
+            guard let space = line.firstIndex(of: " ") else { continue }
+            let id = line[..<space], path = String(line[line.index(after: space)...])
+            let parts = id.split(separator: ":", maxSplits: 1)
+            guard parts.count == 2 else { continue }
+            let (sev, engine) = severity(yaraNamespace: String(parts[0]), rule: String(parts[1]))
+            out.append(Finding(path: path, name: readable(String(parts[1])), engine: engine, severity: sev))
+        }
+        return out
+    }
+
+    static func clamScan(_ paths: [String]) -> [Finding] {
+        guard !paths.isEmpty, FileManager.default.isExecutableFile(atPath: Paths.clamscan) else { return [] }
+        let list = listFile(paths)
+        defer { try? FileManager.default.removeItem(at: list) }
+        let r = sh(Paths.clamscan, ["--no-summary", "-i", "--file-list=\(list.path)", "--max-filesize=200M", "--max-scansize=400M"])
+        return r.out.split(separator: "\n").compactMap { line in
+            guard line.hasSuffix(" FOUND"), let colon = line.range(of: ": ", options: .backwards) else { return nil }
+            let sig = String(line[colon.upperBound...].dropLast(6))
+            let sev: Severity = sig.hasPrefix("PUA.") || sig.contains("Eicar") ? .low : sig.hasPrefix("Heuristics.") ? .medium : .high
+            return Finding(path: String(line[..<colon.lowerBound]), name: sig, engine: "ClamAV", severity: sev)
+        }
+    }
+
+    /// "SIGNATURE_BASE_MAL_Stealer_Foo_Jan25" -> "MAL Stealer Foo Jan25"
+    static func readable(_ rule: String) -> String {
+        var r = rule
+        for prefix in ["SIGNATURE_BASE_", "ELASTIC_", "DEADFALL_", "Deadfall_", "XProtect_", "XPROTECT_"] where r.hasPrefix(prefix) {
+            r.removeFirst(prefix.count)
+        }
+        return r.replacingOccurrences(of: "_", with: " ")
+    }
+
+    /// The ClamAV database version, so files cleared by an older ClamAV get one more look.
+    static var clamVersion: Int { Int(Store.shared.meta("clam.version")?.filter(\.isNumber) ?? "") ?? 1 }
+
+    // MARK: Pipeline
+
+    static func scan(_ roots: [URL], deepApps: Bool, clamAV: Bool, cancel: Cancel,
+                     progress: @escaping (ScanStats) -> Void) async -> (findings: [Finding], stats: ScanStats) {
+        let tally = Tally(progress)
+        let walked = Walker(deepApps: deepApps, cancel: cancel, tally: tally).run(roots)
+        var findings = walked.findings
+        var stats = tally.stats
+        let candidates = walked.candidates
+        if cancel.isSet { return (findings, stats) }
+
+        // Rules: one representative path per unseen hash. Duplicates share the verdict.
+        let compiled = ThreatDB.compiledRules()
+        let version = compiled?.version ?? 0
+        let cleared = version == 0 ? [] : Store.shared.clearedHashes(rules: version)
+        var bySha: [Data: [Candidate]] = [:]
+        for c in candidates where version != 0 && c.rules != version && c.size <= ruleMaxSize && !cleared.contains(c.sha) {
+            bySha[c.sha, default: []].append(c)
+        }
+        let clamVer = clamVersion
+        var byShaClam: [Data: [Candidate]] = [:]
+        if clamAV { for c in candidates where c.clam != clamVer { byShaClam[c.sha, default: []].append(c) } }
+
+        stats.scanned = bySha.count
+        stats.phase = bySha.isEmpty ? "Checking fingerprints" : "Matching \(bySha.count.grouped) files against every rule set"
+        progress(stats)
+        var hits: [Finding] = []
+        if let compiled { hits += yaraScan(bySha.values.map { $0[0].path }, rules: compiled) }
+        if !byShaClam.isEmpty && !cancel.isSet {
+            stats.phase = "Running ClamAV"
+            progress(stats)
+            hits += clamScan(byShaClam.values.map { $0[0].path })
+        }
+        // Copy each verdict to every file with the same bytes.
+        let shaOf = Dictionary(candidates.map { ($0.path, $0.sha) }, uniquingKeysWith: { a, _ in a })
+        let twins = Dictionary(grouping: candidates, by: \.sha)
+        for f in hits {
+            guard let sha = shaOf[f.path] else { findings.append(f); continue }
+            for c in twins[sha] ?? [] {
+                var copy = f; copy.id = UUID(); copy.path = c.path; copy.sha256 = sha.hex
+                findings.append(copy)
+            }
+        }
+
+        // Remember: every file now has a hash on record; clean ones are marked cleared at these versions.
+        let flagged = Set(hits.compactMap { shaOf[$0.path] })
+        let finished = !cancel.isSet
+        var rows: [(dir: Int, name: String, size: Int64, mtime: Int64, sha: Data, rules: Int, clam: Int)] = []
+        for c in candidates {
+            let bad = flagged.contains(c.sha)
+            let ruled = bySha[c.sha] != nil || cleared.contains(c.sha) || c.size > ruleMaxSize
+            let rules = bad ? 0 : (finished && version != 0 && ruled ? version : c.rules)
+            let clam = bad ? 0 : (finished && byShaClam[c.sha] != nil ? clamVer : c.clam)
+            if c.changed || rules != c.rules || clam != c.clam {
+                rows.append((c.dir, c.name, c.size, c.mtime, c.sha, rules, clam))
+            }
+        }
+        Store.shared.remember(rows)
+        Store.shared.compact()
+
+        // Hash intel: one join over everything Deadfall has ever seen, limited to what this scan covered.
+        let scope = roots.map { $0.standardizedFileURL.path }
+        let ignored = Store.shared.ignoredHashes()
+        for hit in Store.shared.retroHunt() where !ignored.contains(hit.sha) {
+            guard scope.contains(where: { hit.path == $0 || hit.path.hasPrefix($0 == "/" ? "/" : $0 + "/") }),
+                  FileManager.default.fileExists(atPath: hit.path) else { continue }
+            findings.append(Finding(path: hit.path, name: hit.name, engine: hit.source == "You" ? "Your hashes" : hit.source,
+                                    severity: .critical, sha256: hit.sha.hex))
+        }
+
+        // Drop what the user chose to ignore, keep the worst finding per file and engine.
+        var best: [String: Finding] = [:]
+        for var f in findings {
+            if f.sha256 == nil { f.sha256 = shaOf[f.path]?.hex }
+            if let h = f.sha256.flatMap(Data.init(hex:)), ignored.contains(h) { continue }
+            let key = f.path + "|" + f.engine
+            if best[key].map({ $0.severity < f.severity }) ?? true { best[key] = f }
+        }
+        stats.phase = "Done"
+        return (best.values.sorted { ($0.severity, $1.path) > ($1.severity, $0.path) }, stats)
+    }
+}
