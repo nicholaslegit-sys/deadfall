@@ -181,7 +181,9 @@ enum Engine {
             if skipDirs.contains(name) || path.hasPrefix(ownSupport) || path == Paths.clamDB || path == me { return }
             if name.hasSuffix(".app"), let app = appSignature(path) {
                 if app.ours { return }
-                if app.sig == .broken {
+                let nested = path.dropLast(name.count).contains(".app/")     // helpers inside an app: the outer app is reported
+                if nested {
+                } else if app.sig == .broken {
                     out.findings.append(Finding(path: path, name: "App signature is broken or modified", engine: "Code signature", severity: .medium))
                 } else if !app.sig.trusted && !path.contains("/Xcode/") && !path.contains("/.build/") {
                     out.findings.append(Finding(path: path, name: "App has no developer signature", engine: "Code signature", severity: .low))

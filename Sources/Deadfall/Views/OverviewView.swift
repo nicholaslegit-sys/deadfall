@@ -30,32 +30,32 @@ struct OverviewView: View {
         }
     }
 
+    /// Centered, the way a home screen should feel: the state of this Mac, then the one thing to do about it.
     private var hero: some View {
-        HStack(spacing: 26) {
-            Orb(hue: status.hue, size: 136) {
-                Image(systemName: status.symbol).font(.system(size: 50, weight: .bold)).symbolEffect(.pulse, isActive: !model.protection.open.isEmpty)
+        VStack(spacing: 14) {
+            Orb(hue: status.hue, size: 176) {
+                Image(systemName: status.symbol).font(.system(size: 64, weight: .bold)).symbolEffect(.pulse, isActive: !model.protection.open.isEmpty)
             }
-            VStack(alignment: .leading, spacing: 8) {
-                Text(headline).font(.display(30)).fixedSize(horizontal: false, vertical: true)
-                Text(subline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                actions.padding(.top, 6)
-            }
-            Spacer(minLength: 0)
+            .padding(.bottom, 6)
+            Text(headline).font(.display(32)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            Text(subline).font(.title3).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                .frame(maxWidth: 600).fixedSize(horizontal: false, vertical: true)
+            actions.padding(.top, 8)
         }
-        .padding(22)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular.tint(status.hue.a.opacity(0.10)), in: .rect(cornerRadius: 28))
+        .frame(maxWidth: .infinity)
+        .padding(.top, 40)
+        .padding(.bottom, 12)
     }
 
     private var headline: String {
         let p = model.protection
         if !p.open.isEmpty { return "Something took the bait." }
         switch p.state {
-        case .on: return "Protected. \(spelled(p.activeDecoys.count)) snares set."
+        case .on: return "Your Mac is protected."
         case .needsAccess: return "The snares are set, but blind."
         case .starting: return "Setting the snares…"
         case .failed: return "The helper stopped."
-        case .off: return "Scanning is ready. Real-time protection is off."
+        case .off: return "Real-time protection is off."
         }
     }
 

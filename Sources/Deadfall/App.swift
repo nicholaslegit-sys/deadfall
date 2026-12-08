@@ -16,9 +16,11 @@ struct DeadfallApp: App {
         Window("Deadfall", id: "main") {
             RootView()
                 .environment(model)
-                .frame(minWidth: 960, minHeight: 640)
+                .frame(minWidth: 980, minHeight: 640)
         }
-        .defaultSize(width: 1120, height: 760)
+        .windowStyle(.hiddenTitleBar)
+        .windowBackgroundDragBehavior(.enabled)
+        .defaultSize(width: 1160, height: 780)
 
         MenuBarExtra {
             MenuBarPanel().environment(model)
@@ -103,21 +105,9 @@ struct RootView: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        @Bindable var model = model
         let item = model.selection ?? .overview
-        NavigationSplitView {
-            List(SidebarItem.allCases, selection: $model.selection) { item in
-                Label {
-                    Text(item.title).font(.system(.body, design: .rounded, weight: .medium))
-                } icon: {
-                    IconTile(symbol: item.symbol, hue: item.hue, size: 24)
-                }
-                .badge(model.badge(item))
-                .tag(item)
-                .padding(.vertical, 3)
-            }
-            .navigationSplitViewColumnWidth(min: 220, ideal: 240)
-        } detail: {
+        HStack(spacing: 0) {
+            MainMenu().frame(width: 258)
             Group {
                 switch item {
                 case .overview: OverviewView()
@@ -130,13 +120,135 @@ struct RootView: View {
                 case .database: DatabaseView()
                 }
             }
-            .background { Backdrop(hue: model.protection.open.isEmpty ? item.hue : .bad).backgroundExtensionEffect() }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .transition(.opacity)
+            .id(item)
         }
+        .ignoresSafeArea(edges: .top)
+        .background { Backdrop(hue: model.protection.open.isEmpty ? item.hue : .bad) }
         .tint(Palette.violet)
         .preferredColorScheme(.dark)
         .onChange(of: model.protection.open.count) { old, new in
             if new > old { model.selection = .realtime; NSApp.activate() }
         }
+    }
+}
+
+/// The main menu: part of the window rather than a system sidebar. Grouped sections, each item in its own color,
+/// and a soft highlight in the selected item's hue that slides from item to item.
+struct MainMenu: View {
+    @Environment(AppModel.self) private var model
+    @Namespace private var highlight
+
+    static let sections: [(title: String?, items: [SidebarItem])] = [
+        (nil, [.overview]),
+        ("Protection", [.scan, .realtime, .quarantine]),
+        ("Mac health", [.hardening, .startup, .network]),
+        ("Intelligence", [.database]),
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 10) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 34, height: 34)
+                Text("Deadfall").font(.display(19))
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 48)
+            .padding(.bottom, 12)
+
+            ForEach(Self.sections, id: \.items) { section in
+                if let title = section.title {
+                    Text(title.uppercased())
+                        .font(.system(size: 10.5, weight: .semibold, design: .rounded)).tracking(0.9)
+                        .foregroundStyle(.white.opacity(0.42))
+                        .padding(.horizontal, 12).padding(.top, 16).padding(.bottom, 3)
+                }
+                ForEach(section.items) { MenuRow(item: $0, highlight: highlight) }
+            }
+            Spacer(minLength: 12)
+            StatusCard()
+        }
+        .padding(.horizontal, 12)
+        .padding(.bottom, 14)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(LinearGradient(colors: [.black.opacity(0.28), .black.opacity(0.12)], startPoint: .leading, endPoint: .trailing))
+    }
+}
+
+struct MenuRow: View {
+    let item: SidebarItem
+    let highlight: Namespace.ID
+    @Environment(AppModel.self) private var model
+    @State private var hovering = false
+
+    var body: some View {
+        let selected = (model.selection ?? .overview) == item
+        let count = model.badge(item)
+        Button {
+            withAnimation(.spring(duration: 0.35, bounce: 0.2)) { model.selection = item }
+        } label: {
+            HStack(spacing: 11) {
+                IconTile(symbol: item.symbol, hue: item.hue, size: 28)
+                    .scaleEffect(hovering && !selected ? 1.06 : 1)
+                Text(item.title)
+                    .font(.system(size: 14, weight: selected ? .semibold : .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(selected ? 1 : 0.78))
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                if count > 0 {
+                    Text("\(count)")
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Capsule().fill(item.hue.gradient).opacity(0.85))
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .background {
+                if selected {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .fill(LinearGradient(colors: [item.hue.a.opacity(0.32), item.hue.b.opacity(0.14)], startPoint: .leading, endPoint: .trailing))
+                        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(.white.opacity(0.14), lineWidth: 0.6))
+                        .shadow(color: item.hue.b.opacity(0.35), radius: 10, y: 3)
+                        .matchedGeometryEffect(id: "selection", in: highlight)
+                } else if hovering {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous).fill(.white.opacity(0.06))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()      // the colored highlight already marks the selection
+        .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hovering = h } }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityLabel(item.title + (count > 0 ? ", \(count) to review" : ""))
+    }
+}
+
+/// Bottom of the menu: protection at a glance, one click to act on it.
+struct StatusCard: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let p = model.protection
+        let hue: Hue = !p.open.isEmpty ? .bad : p.state == .on ? .good : .warn
+        HStack(spacing: 10) {
+            IconTile(symbol: !p.open.isEmpty ? "exclamationmark.shield.fill" : p.state == .on ? "checkmark.shield.fill" : "shield.slash.fill",
+                     hue: hue, size: 30)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(!p.open.isEmpty ? "Bait taken" : p.state == .on ? "Protected" : "Protection off")
+                    .font(.system(size: 13, weight: .semibold, design: .rounded))
+                Text(!p.open.isEmpty ? "Review now" : p.state == .on ? "Tripwire armed" : "Turn on")
+                    .font(.system(size: 11.5, design: .rounded)).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .glassEffect(.regular.tint(hue.a.opacity(0.14)).interactive(), in: .rect(cornerRadius: 16))
+        .onTapGesture { withAnimation(.spring(duration: 0.35)) { model.selection = p.open.isEmpty && p.state != .on ? .overview : .realtime } }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
     }
 }
 

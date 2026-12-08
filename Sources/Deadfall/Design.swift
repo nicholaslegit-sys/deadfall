@@ -182,7 +182,8 @@ struct Page<Content: View>: View {
             }
             .frame(maxWidth: 860, alignment: .leading)
             .padding(.horizontal, 32)
-            .padding(.vertical, 28)
+            .padding(.top, 46)          // clear of the window controls; there is no title bar
+            .padding(.bottom, 28)
             .frame(maxWidth: .infinity)
         }
     }
@@ -421,7 +422,9 @@ struct TripwireView: View {
                         Path { p in p.move(to: at); p.addLine(to: CGPoint(x: at.x, y: at.y + 18)) }
                             .stroke(.white.opacity(mode == .packed ? 0.25 : 0.6), lineWidth: 1)
                     }
-                    IconTile(symbol: bait.symbol, hue: snapped ? .bad : (mode == .packed ? .idle : Hue(color)), size: 34)
+                    IconTile(symbol: bait.symbol, hue: snapped ? .bad : Hue(color), size: 34)
+                        .opacity(mode == .packed ? 0.55 : mode == .blind ? 0.75 : 1)
+                        .saturation(mode == .packed ? 0.6 : 1)
                         .rotationEffect(.degrees(snapped ? 18 : 0))
                         .position(x: hang.x, y: hang.y + (snapped ? 16 : 36))
                         .help(bait.label)

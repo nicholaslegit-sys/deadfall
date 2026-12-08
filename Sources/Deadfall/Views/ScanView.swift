@@ -10,18 +10,23 @@ struct ScanView: View {
         @Bindable var s = model.scanner
         Page(title: title, subtitle: subtitle) {
             launcher
-            if s.running || s.last != nil { counters }
+            if s.running || s.stats.seen > 0 { counters }
             if let problem { Text(problem).foregroundStyle(Palette.flare) }
 
-            if !s.findings.isEmpty {
+            let serious = s.findings.filter { $0.severity >= .medium }
+            let notes = s.findings.filter { $0.severity < .medium }
+            if !serious.isEmpty {
                 SectionTitle(text: "Findings", detail: "Quarantine moves a file out of reach. Ignore remembers its fingerprint so it's never flagged again.")
-                Ledger {
-                    ForEach(s.findings) { f in
-                        FindingRow(finding: f,
-                                   quarantine: { do { try model.quarantine.add(f); s.dismiss(f) } catch { problem = error.localizedDescription } },
-                                   ignore: { s.ignore(f) })
-                    }
+                Ledger { ForEach(serious) { row($0) } }
+            }
+            if !notes.isEmpty {
+                DisclosureGroup {
+                    Ledger { ForEach(notes) { row($0) } }.padding(.top, 8)
+                } label: {
+                    Text("\(counted(notes.count, "note")): apps without a developer signature, test files and hacking tools")
+                        .font(.display(15, .semibold))
                 }
+                .padding(.top, 6)
             }
         }
         .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder, .item]) { result in
@@ -32,6 +37,12 @@ struct ScanView: View {
             s.start(.folder, folder: url)
             return true
         }
+    }
+
+    private func row(_ f: Finding) -> some View {
+        FindingRow(finding: f,
+                   quarantine: { do { try model.quarantine.add(f); model.scanner.dismiss(f) } catch { problem = error.localizedDescription } },
+                   ignore: { model.scanner.ignore(f) })
     }
 
     private var launcher: some View {
@@ -159,8 +170,8 @@ struct VTLookup: View {
 
     private func run() async {
         phase = .loading
-        let p = path
         var digest = sha
+        let p = path.hasSuffix(".app") ? (Bundle(path: path)?.executablePath ?? path) : path    // an app is judged by its main executable
         if digest == nil { digest = await Task.detached { sha256(of: URL(fileURLWithPath: p)) }.value }
         guard let h = digest else {
             phase = .failed("Couldn't read the file to fingerprint it."); return
