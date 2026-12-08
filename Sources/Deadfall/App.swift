@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import ServiceManagement
 
 @main
 struct DeadfallApp: App {
@@ -37,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case overview, scan, realtime, startup, network, hardening, quarantine, database
+    case overview, scan, realtime, privacy, startup, network, hardening, quarantine, database
     var id: String { rawValue }
 
     var title: String {
@@ -45,6 +46,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .overview: "Overview"
         case .scan: "Scan"
         case .realtime: "Real-time protection"
+        case .privacy: "Mic, camera & keys"
         case .startup: "Startup items"
         case .network: "Network exposure"
         case .hardening: "Hardening"
@@ -57,6 +59,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .overview: "shield.lefthalf.filled"
         case .scan: "magnifyingglass"
         case .realtime: "bolt.fill"
+        case .privacy: "eye.fill"
         case .startup: "power"
         case .network: "antenna.radiowaves.left.and.right"
         case .hardening: "lock.fill"
@@ -69,6 +72,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .overview: .shield
         case .scan: .scan
         case .realtime: .bolt
+        case .privacy: .privacy
         case .startup: .power
         case .network: .network
         case .hardening: .lock
@@ -86,8 +90,31 @@ final class AppModel {
     let protection = Protection()
     let audits = Audits()
     let quarantine = Quarantine()
+    let privacy = Privacy()
 
-    init() { Task { await audits.refreshAll() } }
+    /// Daily quick scan and threat-intel update, run while Deadfall is open (it starts at login when allowed).
+    var dailyScan = UserDefaults.standard.object(forKey: "dailyScan") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(dailyScan, forKey: "dailyScan") }
+    }
+    var dailyUpdate = UserDefaults.standard.object(forKey: "dailyUpdate") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(dailyUpdate, forKey: "dailyUpdate") }
+    }
+    var openAtLogin = SMAppService.mainApp.status == .enabled {
+        didSet { try? openAtLogin ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister() }
+    }
+    private var schedule: Timer?
+
+    init() {
+        Task { await audits.refreshAll() }
+        schedule = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in Task { @MainActor in await self?.runSchedule() } }
+        Task { try? await Task.sleep(for: .seconds(90)); await runSchedule() }      // after launch settles
+    }
+
+    func runSchedule() async {
+        let day: TimeInterval = 86_400
+        if dailyScan, !scanner.running, (scanner.last.map { -$0.date.timeIntervalSinceNow > day } ?? true) { scanner.start(.quick) }
+        if dailyUpdate, !db.updating, (db.lastUpdated.map { -$0.timeIntervalSinceNow > day } ?? true) { await db.updateAll() }
+    }
 
     func badge(_ item: SidebarItem) -> Int {
         switch item {
@@ -96,6 +123,7 @@ final class AppModel {
         case .network: audits.listeners.filter(\.exposed).count
         case .hardening: audits.checks.filter { !$0.passing }.count
         case .startup: audits.startup.filter { !$0.concerns.isEmpty }.count
+        case .privacy: privacy.concerns
         default: 0
         }
     }
@@ -113,6 +141,7 @@ struct RootView: View {
                 case .overview: OverviewView()
                 case .scan: ScanView()
                 case .realtime: RealtimeView()
+                case .privacy: PrivacyView()
                 case .startup: StartupView()
                 case .network: NetworkView()
                 case .hardening: HardeningView()
@@ -142,7 +171,7 @@ struct MainMenu: View {
 
     static let sections: [(title: String?, items: [SidebarItem])] = [
         (nil, [.overview]),
-        ("Protection", [.scan, .realtime, .quarantine]),
+        ("Protection", [.scan, .realtime, .privacy, .quarantine]),
         ("Mac health", [.hardening, .startup, .network]),
         ("Intelligence", [.database]),
     ]
@@ -355,6 +384,21 @@ enum SelfTest {
         check(Engine.classify("run.command", size: 10, mode: 0o644, inLaunchFolder: false) == .yes, "scripts are inspected")
         check(Engine.classify("tool", size: 10, mode: 0o755, inLaunchFolder: false) == .magic, "extensionless executables get a magic check")
         check(Engine.classify("notes", size: 10, mode: 0o644, inLaunchFolder: false) == .no, "extensionless data files are skipped")
+        let live = Scanner.livePrograms(outside: Scanner.Kind.quick.roots).map(\.path)
+        check(live.contains(Bundle.main.executablePath ?? "-") || Bundle.main.bundlePath.hasPrefix("/Applications/"),
+              "quick scan includes running programs outside its folders")
+        check(!live.contains { $0.hasPrefix("/System/") || $0.hasPrefix("/usr/libexec/") }, "sealed system programs are left out")
+        check(appName("/Applications/zoom.us.app/Contents/MacOS/zoom.us") == "zoom.us" && appName("/usr/local/bin/tool") == "tool",
+              "process names come from the app bundle")
+        _ = (Privacy.microphonePIDs(), Privacy.camerasInUse(), Privacy.keyboardTapPIDs())     // must not crash without permissions
+        if let helper = Bundle.main.url(forResource: "deadfalld", withExtension: nil) {
+            let req = Protection.helperRequirement(helper) ?? ""
+            let v = Process()
+            v.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            v.arguments = ["--verify", "--strict", "-R=" + req, helper.path]
+            try? v.run(); v.waitUntilExit()
+            check(req.contains("local.deadfall.daemon") && v.terminationStatus == 0, "helper passes the signature pin the installer enforces (\(req))")
+        }
 
         if failures.isEmpty { print("Deadfall selftest: all checks passed (\(first.count) findings in fixtures)") }
         for f in failures { print("FAIL: \(f)") }

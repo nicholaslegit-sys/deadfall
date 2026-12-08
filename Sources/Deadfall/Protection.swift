@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import UserNotifications
 import AppKit
+import Security
 
 // MARK: - Decoys
 
@@ -200,14 +201,6 @@ final class Protection {
         }
     }
 
-    func notify(_ title: String, _ body: String) {
-        let c = UNMutableNotificationContent()
-        c.title = title
-        c.body = body
-        c.sound = .default
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
-    }
-
     // MARK: Install
 
     func turnOn() async {
@@ -225,20 +218,50 @@ final class Protection {
             "Label": Paths.daemonLabel, "ProgramArguments": args, "RunAtLoad": true, "KeepAlive": true,
             "ThrottleInterval": 10, "ProcessType": "Interactive", "StandardErrorPath": "/Library/Logs/deadfalld.log",
         ]
-        let tmp = FileManager.default.temporaryDirectory.appending(path: "local.deadfall.daemon.plist")
-        guard (try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: tmp)) != nil else { return }
+        // The plist travels inside the script, never through a file another process could swap
+        // while the password dialog is open; base64 keeps it free of shell metacharacters.
+        guard let plistData = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0),
+              let requirement = Self.helperRequirement(helper) else {
+            message = "Couldn't read the helper's code signature. Rebuild with scripts/build.sh."
+            return
+        }
         let dir = shellQuote(Paths.systemSupport.path)
+        let incidents = shellQuote(Paths.incidents.path)
         let r = await runAsAdmin([
             "set -e",
-            "mkdir -p \(dir)", "chmod 755 \(dir)",
-            "touch \(shellQuote(Paths.incidents.path))", "chmod 644 \(shellQuote(Paths.incidents.path))",
+            "mkdir -p \(dir)", "chown root:wheel \(dir)", "chmod 755 \(dir)",
+            "if [ -L \(incidents) ]; then rm -f \(incidents); fi",
+            "touch \(incidents)", "chown root:wheel \(incidents)", "chmod 644 \(incidents)",
+            // Copy first, then verify the root-owned copy: nothing can change it after the check.
             "install -m 755 -o root -g wheel \(shellQuote(helper.path)) \(Paths.daemonBinary)",
-            "install -m 644 -o root -g wheel \(shellQuote(tmp.path)) \(Paths.daemonPlist)",
+            "/usr/bin/codesign --verify --strict -R=\(shellQuote(requirement)) \(Paths.daemonBinary) || { rm -f \(Paths.daemonBinary); echo 'The helper failed its signature check and was not installed.' >&2; exit 1; }",
+            "printf '%s' '\(plistData.base64EncodedString())' | /usr/bin/base64 -D > \(Paths.daemonPlist)",
+            "chown root:wheel \(Paths.daemonPlist)", "chmod 644 \(Paths.daemonPlist)",
+            "/usr/bin/plutil -lint \(Paths.daemonPlist) >/dev/null",
             "launchctl bootout system/\(Paths.daemonLabel) 2>/dev/null || true",
             "launchctl bootstrap system \(Paths.daemonPlist)",
         ])
         if !r.ok { message = r.err.contains("-128") ? "Cancelled." : r.err.trimmingCharacters(in: .whitespacesAndNewlines) }
         poll()
+    }
+
+    /// The code requirement the installed helper must meet: same Apple developer team as this app and the
+    /// helper's own identifier. An ad-hoc build has no team, so it is pinned to the helper's exact code hash.
+    nonisolated static func helperRequirement(_ helper: URL) -> String? {
+        func info(_ code: SecStaticCode) -> [String: Any]? {
+            var d: CFDictionary?
+            guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &d) == errSecSuccess else { return nil }
+            return d as? [String: Any]
+        }
+        var me: SecCode?, meStatic: SecStaticCode?, helperCode: SecStaticCode?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &meStatic) == errSecSuccess, let meStatic,
+              SecStaticCodeCreateWithPath(helper as CFURL, [], &helperCode) == errSecSuccess, let helperCode,
+              let mine = info(meStatic), let theirs = info(helperCode) else { return nil }
+        if let team = mine[kSecCodeInfoTeamIdentifier as String] as? String, team.allSatisfy({ $0.isLetter || $0.isNumber }) {
+            return "anchor apple generic and identifier \"\(Paths.daemonLabel)\" and certificate leaf[subject.OU] = \"\(team)\""
+        }
+        guard let cdhash = theirs[kSecCodeInfoUnique as String] as? Data else { return nil }
+        return "cdhash H\"\(cdhash.map { String(format: "%02x", $0) }.joined())\""
     }
 
     func turnOff(removeDecoys: Bool) async {
@@ -320,4 +343,12 @@ final class Protection {
         downloadFindings.insert(contentsOf: serious, at: 0)
         for f in serious { notify("Threat in a new download", "\(f.fileName): \(f.name)") }
     }
+}
+
+func notify(_ title: String, _ body: String) {
+    let c = UNMutableNotificationContent()
+    c.title = title
+    c.body = body
+    c.sound = .default
+    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
 }

@@ -13,7 +13,15 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
   - or does one of nine other things AMOS-, Poseidon- and Banshee-style stealers do.
 
   You then choose: end it, or let it continue.
+- **Ransomware guard.** The same helper freezes any process that rewrites 8 or more files in Documents, Desktop, Pictures or iCloud Drive with ciphertext within 20 seconds. Ciphertext here means high entropy with no known file-format header. Zip-based documents, images, media, hidden folders and Apple's own services don't count.
+- **Mic, camera & keys.**
+  - Names each process recording from the microphone, through CoreAudio's process objects.
+  - Shows when a camera turns on.
+  - Lists every program with an event tap on key presses, the way keyloggers work.
+  - Sends an alert when something starts listening or an unsigned program taps the keyboard.
 - **Scanner.**
+  - Quick scans also check every running program and every startup item's program, wherever it lives, so malware hiding in `~/Library` or a dot-folder can't sit outside the scan.
+  - A quick scan runs every day, and threat intel updates every day (both optional). Deadfall can open at login.
   - Fingerprints are matched against MalwareBazaar and your own hash list.
   - Apple XProtect's YARA rules, YARA-Forge's community rules and Deadfall's own infostealer heuristics run on every core.
   - ClamAV is optional.
@@ -24,7 +32,7 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
   - New threat intel is checked against everything ever seen with one SQL join, without rescanning.
   - VirusTotal answers are cached per hash for a week, so repeat lookups cost no API credits.
 - **VirusTotal lookups** show what Bitdefender, Norton, Kaspersky, ESET and about 60 other engines say about a file. Only the hash is sent, never the file.
-- **Hardening, network and startup audits** with one-click fixes. Fixes that need admin rights go through the macOS password dialog; Deadfall never sees the password.
+- **Hardening, network and startup audits** with one-click fixes. Startup items in your own LaunchAgents can be stopped and moved to Quarantine, and restored from there. Fixes that need admin rights go through the macOS password dialog; Deadfall never sees the password.
 
 ## Speed
 
@@ -62,3 +70,13 @@ Other commands:
 1. Open Deadfall and click **Turn on protection**. macOS asks for an admin password to install the helper.
 2. In System Settings → Privacy & Security → Full Disk Access, add `/Library/PrivilegedHelperTools/local.deadfall.daemon`.
 3. Optional: in **Threat database**, add a free MalwareBazaar Auth-Key (for hashes) and a free VirusTotal API key. Both are stored in your login keychain.
+
+## Security of Deadfall itself
+
+- The root helper is installed by one admin script:
+  - It writes the LaunchDaemon plist inline; nothing goes through a user-writable temp file.
+  - It copies the helper to a root-owned path first. It then checks that copy with `codesign -R` against a requirement pinned to its identifier and the signing team, and won't install a helper that fails.
+- The helper and the app are built with the hardened runtime.
+- The helper refuses to write unless its support folder is a real directory owned by root and not group- or world-writable. It appends incidents with `O_NOFOLLOW`.
+- Before freezing a process, the helper checks that its pid still runs the program the event named, so a reused pid is never frozen.
+- API keys stay in the login keychain. SQL is parameterized. Hashes are validated as hex before they go into a URL.

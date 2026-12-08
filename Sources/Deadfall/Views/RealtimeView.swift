@@ -9,6 +9,7 @@ enum Behaviors {
         ("Browser encryption key requested", "security find-generic-password asking for a browser's Safe Storage key.", true),
         ("Files collected through Finder", "AppleScript telling Finder to duplicate your documents.", true),
         ("Archive uploaded", "curl sending a packed archive from a temporary folder.", true),
+        ("Files being encrypted", "A program rewriting eight or more of your documents, desktop or photo files with random-looking data within 20 seconds: ransomware.", true),
         ("Hidden program in your home folder", "An unsigned, hidden executable starting from ~/, a known backdoor pattern.", true),
         ("Downloaded script piped into a shell", "Paste-this-into-Terminal attacks.", false),
         ("Unsigned program in a shared folder", "Code with no developer signature running from /tmp or /Users/Shared.", false),

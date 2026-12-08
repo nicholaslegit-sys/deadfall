@@ -51,9 +51,10 @@ final class Scanner {
         findings = []
         stats = ScanStats()
         cancel = Engine.Cancel()
-        let token = cancel, deep = kind != .quick, clam = includeClamAV
+        let token = cancel, deep = kind != .quick, clam = includeClamAV, live = kind == .quick && folder == nil
         let began = Date()
         Task.detached {
+            let roots = live ? roots + Self.livePrograms(outside: roots) : roots
             let result = await Engine.scan(roots, deepApps: deep, clamAV: clam, cancel: token) { s in
                 Task { @MainActor in self.stats = s }
             }
@@ -73,6 +74,18 @@ final class Scanner {
     }
 
     func stop() { cancel.set() }
+
+    /// Programs running now or set to start on their own that live outside the quick-scan folders.
+    /// Malware hides in ~/Library and dot-folders, which a quick scan doesn't walk, but it has to run to do harm.
+    nonisolated static func livePrograms(outside roots: [URL]) -> [URL] {
+        var pids = [Int32](repeating: 0, count: 8192)
+        let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<Int32>.size))
+        var paths = Set(pids.prefix(Int(max(n, 0))).map(processPath))
+        paths.formUnion(Audits.listStartupItems().map(\.program))
+        let sealed = ["/System/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/usr/lib/", "/bin/", "/sbin/", "/Library/Apple/"]
+        let covered = roots.map { $0.standardizedFileURL.path + "/" } + sealed
+        return paths.filter { $0.hasPrefix("/") && !covered.contains(where: $0.hasPrefix) }.sorted().map(URL.init(fileURLWithPath:))
+    }
 
     func dismiss(_ f: Finding) { findings.removeAll { $0.id == f.id } }
 

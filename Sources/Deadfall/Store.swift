@@ -132,8 +132,9 @@ final class Store: @unchecked Sendable {
     func compact() { exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA incremental_vacuum;") }
 
     func forgetTree(_ path: String) {
-        batch("DELETE FROM files WHERE dir IN (SELECT id FROM dirs WHERE path=? OR path LIKE ?)", [[path, path + "/%"]])
-        batch("DELETE FROM dirs WHERE path=? OR path LIKE ?", [[path, path + "/%"]])
+        let under = path + "/"
+        batch("DELETE FROM files WHERE dir IN (SELECT id FROM dirs WHERE path=? OR substr(path, 1, ?)=?)", [[path, under.unicodeScalars.count, under]])
+        batch("DELETE FROM dirs WHERE path=? OR substr(path, 1, ?)=?", [[path, under.unicodeScalars.count, under]])
         lock.withLock { dirIDs = [:] }
     }
 

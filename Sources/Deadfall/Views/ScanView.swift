@@ -72,6 +72,12 @@ struct ScanView: View {
                 Toggle("Include ClamAV", isOn: $s.includeClamAV)
                     .toggleStyle(.switch).controlSize(.small).disabled(s.running)
                     .help("Adds ClamAV's signatures. Slower: ClamAV loads its whole database for every scan.")
+                Toggle("Quick scan and update threat intel every day", isOn: Binding(
+                    get: { model.dailyScan && model.dailyUpdate }, set: { model.dailyScan = $0; model.dailyUpdate = $0 }))
+                    .toggleStyle(.switch).controlSize(.small)
+                Toggle("Open Deadfall at login", isOn: Binding(get: { model.openAtLogin }, set: { model.openAtLogin = $0 }))
+                    .toggleStyle(.switch).controlSize(.small)
+                    .help("So daily scans and mic and camera alerts keep running after a restart")
             }
             Spacer(minLength: 0)
         }

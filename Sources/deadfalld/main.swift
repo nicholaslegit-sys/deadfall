@@ -16,7 +16,7 @@ import Security
 let supportDir = "/Library/Application Support/Deadfall"
 let incidentsPath = supportDir + "/incidents.jsonl"
 let statusPath = supportDir + "/status.json"
-let watchedEvents = ["open", "exec", "btm_launch_item_add", "xp_malware_detected",
+let watchedEvents = ["open", "close", "exec", "btm_launch_item_add", "xp_malware_detected",
                      "gatekeeper_user_override", "od_create_user", "screensharing_attach"]
 
 // MARK: - Configuration (from the root-owned LaunchDaemon plist)
@@ -105,6 +105,7 @@ func signer(_ path: String) -> String? {
 
 struct Engine {
     let cfg: Config
+    let writes = WriteWatch()
 
     // Spotlight, Time Machine, Quick Look and XProtect read every file on disk.
     // Trusted only when they run from the sealed, read-only system volume.
@@ -141,6 +142,10 @@ struct Engine {
 
         if let open = event["open"] as? [String: Any], let path = firstPath(open["file"]) {
             return onOpen(actor, path).map { (actor, $0) }
+        }
+        if let close = event["close"] as? [String: Any], close["modified"] as? Bool == true,
+           let path = firstPath(close["target"]) {
+            return onWrite(actor, path).map { (actor, $0) }
         }
         if let exec = event["exec"] as? [String: Any] {
             let target = Proc(exec["target"] as? [String: Any])
@@ -262,6 +267,25 @@ struct Engine {
         return nil
     }
 
+    /// Folders that hold the user's own files, the ones ransomware encrypts.
+    var protectedRoots: [String] {
+        let home = cfg.home.hasSuffix("/") ? cfg.home : cfg.home + "/"
+        return ["Documents/", "Desktop/", "Pictures/", "Library/Mobile Documents/com~apple~CloudDocs/"].map { home + $0 }
+    }
+
+    func onWrite(_ p: Proc, _ path: String) -> Verdict? {
+        guard protectedRoots.contains(where: path.hasPrefix),
+              !path.contains("/."), !path.contains("/node_modules/"), !path.hasSuffix(".c9r"),   // dev folders, Cryptomator vaults
+              !p.platform || WriteWatch.scriptable.contains(p.name),
+              WriteWatch.looksEncrypted(path) else { return nil }
+        let n = writes.record(p.pid, path)
+        guard n >= WriteWatch.threshold else { return nil }
+        writes.forget(p.pid)
+        return Verdict(rule: "ransomware", severity: .critical, title: "\(p.name) is encrypting your files",
+                       detail: "It rewrote \(n) of your files with unreadable, random-looking data in under \(Int(WriteWatch.window)) seconds, the way ransomware works. It was frozen before it reached the rest.",
+                       freeze: true, target: path)
+    }
+
     func onPersistence(_ btm: [String: Any]) -> Verdict {
         let exe = btm["executable_path"] as? String ?? ""
         let url = (btm["item"] as? [String: Any])?["item_url"] as? String ?? ""
@@ -273,6 +297,57 @@ struct Engine {
         return Verdict(rule: "persistence", severity: risky ? .high : .medium, title: "New startup item",
                        detail: "\(shown) will now start automatically" + (by.exe.isEmpty ? "." : ", added by \(by.name)."),
                        freeze: false, target: shown)
+    }
+}
+
+// MARK: - Ransomware
+
+/// Counts, per process, files in the user's folders that were just written and now read as ciphertext.
+final class WriteWatch {
+    static let window: TimeInterval = 20
+    static let threshold = 8
+    /// Apple tools a ransomware script can drive. Other Apple processes (Photos, iCloud) are trusted.
+    static let scriptable: Set<String> = ["openssl", "python3", "perl", "ruby", "osascript", "node", "bash", "sh", "zsh"]
+    /// File formats that are compressed by design, so high entropy is normal. Checked against the first bytes.
+    static let magics: [[UInt8]] = [
+        [0x50, 0x4B], [0x1F, 0x8B], [0x89, 0x50, 0x4E, 0x47], [0xFF, 0xD8, 0xFF], [0x37, 0x7A, 0xBC, 0xAF],
+        [0xFD, 0x37, 0x7A, 0x58, 0x5A], [0x28, 0xB5, 0x2F, 0xFD], [0x1A, 0x45, 0xDF, 0xA3], [0x49, 0x49, 0x2A, 0x00],
+        [0x4D, 0x4D, 0x00, 0x2A], [0xCF, 0xFA, 0xED, 0xFE], [0xCA, 0xFE, 0xBA, 0xBE],
+    ] + ["%PDF", "GIF8", "RIFF", "OggS", "fLaC", "ID3", "Rar!", "BZh", "bplist", "SQLite format 3", "encrcdsa", "8BPS", "wOF"]
+        .map { Array($0.utf8) }
+
+    private var seen: [Int32: [String: Date]] = [:]
+
+    /// Records a ciphertext write and returns how many distinct files this process wrote in the window.
+    func record(_ pid: Int32, _ path: String, now: Date = Date()) -> Int {
+        if seen.count > 512 { seen = seen.filter { $0.value.values.contains { now.timeIntervalSince($0) < Self.window } } }
+        var files = seen[pid, default: [:]].filter { now.timeIntervalSince($0.value) < Self.window }
+        files[path] = now
+        seen[pid] = files
+        return files.count
+    }
+
+    func forget(_ pid: Int32) { seen[pid] = nil }
+
+    static func looksEncrypted(_ path: String) -> Bool {
+        let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else { return false }
+        var buf = [UInt8](repeating: 0, count: 4096)
+        let n = read(fd, &buf, buf.count)
+        guard n >= 2048 else { return false }            // entropy of fewer bytes is too noisy
+        let head = buf.prefix(n)
+        if magics.contains(where: head.starts(with:)) || head.dropFirst(4).starts(with: Array("ftyp".utf8)) { return false }
+        return entropy(head) > 7.8                        // random data scores ~7.95 at 4 KB; text and code score under 6
+    }
+
+    static func entropy(_ bytes: ArraySlice<UInt8>) -> Double {
+        var counts = [Int](repeating: 0, count: 256)
+        for b in bytes { counts[Int(b)] += 1 }
+        let n = Double(bytes.count)
+        return counts.reduce(0.0) { $1 == 0 ? $0 : $0 - Double($1) / n * log2(Double($1) / n) }
     }
 }
 
@@ -303,6 +378,8 @@ func freeze(_ p: Proc) -> (Bool, Int32, String) {
         return (any, 0, "scripts")
     }
     guard p.pid > 1, !protectedApps.contains(p.name) else { return (false, p.pid, "process") }
+    // The pid must still be the program the event named, or it exited and the number was reused.
+    guard (execPath(p.pid) as NSString).lastPathComponent == p.name else { return (false, p.pid, "process") }
     let group = getpgid(p.pid)
     guard group > 1, group != getpgrp() else { return (false, p.pid, "process") }
     let leader = (execPath(group) as NSString).lastPathComponent
@@ -315,12 +392,18 @@ func freeze(_ p: Proc) -> (Bool, Int32, String) {
 
 let iso = ISO8601DateFormatter()
 
+/// Appends as root without following a symlink planted in place of the log.
 func append(_ path: String, _ data: Data) {
-    if !FileManager.default.fileExists(atPath: path) {
-        FileManager.default.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o644])
-    }
-    guard let h = FileHandle(forWritingAtPath: path) else { return }
-    h.seekToEndOfFile(); h.write(data); try? h.close()
+    let fd = Darwin.open(path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o644)
+    guard fd >= 0 else { return }
+    defer { close(fd) }
+    _ = data.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+}
+
+/// Root writes here, so it must be a real directory only root can write to.
+func supportDirIsSafe() -> Bool {
+    var st = stat()
+    return lstat(supportDir, &st) == 0 && st.st_mode & S_IFMT == S_IFDIR && st.st_uid == 0 && st.st_mode & 0o022 == 0
 }
 
 func writeStatus(_ state: String, _ message: String = "") {
@@ -363,7 +446,7 @@ func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
 /// Byte patterns that make a line worth decoding. Everything else is skipped with memmem,
 /// which keeps the cost of watching every file open on the system low.
 func needles(_ cfg: Config) -> [[UInt8]] {
-    var n = Array(cfg.decoys) + Engine.credentialFiles + watchedEvents.filter { $0 != "open" }.map { "\"\($0)\"" }
+    var n = Array(cfg.decoys) + Engine.credentialFiles + watchedEvents.filter { !["open", "close"].contains($0) }.map { "\"\($0)\"" }
     n += n.map { $0.replacingOccurrences(of: "/", with: "\\/") }            // JSON may escape slashes
     return Array(Set(n)).map { Array($0.utf8) }
 }
@@ -373,11 +456,21 @@ func interesting(_ line: UnsafePointer<CChar>, _ len: Int, _ needles: [[UInt8]])
     return false
 }
 
+/// Close events matter only when they land in the user's folders.
+func writeNeedles(_ e: Engine) -> (close: [[UInt8]], roots: [[UInt8]]) {
+    let roots = e.protectedRoots + e.protectedRoots.map { $0.replacingOccurrences(of: "/", with: "\\/") }
+    return ([Array("\"close\"".utf8)], roots.map { Array($0.utf8) })
+}
+
 func run(_ cfg: Config) -> Never {
     try? FileManager.default.createDirectory(atPath: supportDir, withIntermediateDirectories: true,
                                              attributes: [.posixPermissions: 0o755])
+    guard supportDirIsSafe() else {
+        FileHandle.standardError.write("deadfalld: \(supportDir) is not a root-owned directory; refusing to write there\n".data(using: .utf8)!)
+        sleep(10); exit(78)
+    }
     let engine = Engine(cfg: cfg)
-    let pats = needles(cfg)
+    let pats = needles(cfg), writePats = writeNeedles(engine)
 
     let es = Process()
     es.executableURL = URL(fileURLWithPath: "/usr/bin/eslogger")
@@ -399,7 +492,8 @@ func run(_ cfg: Config) -> Never {
     while true {
         let n = getline(&buf, &cap, fp)
         if n < 0 { break }
-        guard let line = buf, interesting(line, n, pats) else { continue }
+        guard let line = buf, interesting(line, n, pats)
+                || (interesting(line, n, writePats.close) && interesting(line, n, writePats.roots)) else { continue }
         let data = Data(bytes: line, count: n)
         guard let msg = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let (proc, verdict) = engine.evaluate(msg), proc.pid != getpid(), proc.pid != es.processIdentifier
@@ -464,6 +558,34 @@ func selftest() -> Never {
         precondition(line.withCString { interesting($0, strlen($0), pats) })
     }
     precondition(!#"{"file":{"path":"/usr/lib/dyld"}}"#.withCString { interesting($0, strlen($0), pats) })
+    precondition(!#"{"close":{"target":{"path":"/Users/u/Documents/a.txt"}}}"#.withCString { interesting($0, strlen($0), pats) },
+                 "close events go through the write prefilter, not the general one")
+
+    // Ransomware: a scratch home with real files, since the check reads them
+    let home = FileManager.default.temporaryDirectory.appending(path: "deadfalld-selftest-\(getpid())").path
+    try! FileManager.default.createDirectory(atPath: home + "/Documents/.git", withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: home) }
+    let r = Engine(cfg: Config(["deadfalld", "--home", home]))
+    func write(_ name: String, _ bytes: [UInt8], pid: Int = 4242, platform: Bool = false, exe: String = "/tmp/locker") -> Verdict? {
+        let path = home + "/Documents/" + name
+        FileManager.default.createFile(atPath: path, contents: Data(bytes))
+        return r.evaluate(["process": ["audit_token": ["pid": pid], "executable": ["path": exe], "is_platform_binary": platform],
+                           "event": ["close": ["modified": true, "target": ["path": path]]]])?.1
+    }
+    func random() -> [UInt8] { (0..<4096).map { _ in UInt8.random(in: 0...255) } }
+    let text = Array(String(repeating: "Quarterly report, draft three. ", count: 150).utf8)
+    precondition(WriteWatch.entropy(random()[...]) > 7.8 && WriteWatch.entropy(text[...]) < 6)
+    for i in 0..<20 { precondition(write("notes\(i).txt", text) == nil, "plain text is not ciphertext") }
+    for i in 0..<20 { precondition(write("deck\(i).docx", [0x50, 0x4B, 3, 4] + random()) == nil, "zip-based documents are compressed by design") }
+    for i in 0..<20 { precondition(write(".git/pack\(i)", random()) == nil, "hidden folders are skipped") }
+    for i in 0..<20 { precondition(write("lib\(i).heic", random(), pid: 77, platform: true, exe: "/System/Library/photolibraryd") == nil) }
+    for i in 0..<7 { precondition(write("doc\(i).pdf.locked", random()) == nil, "below the threshold") }
+    let hit = write("doc7.pdf.locked", random())
+    precondition(hit?.rule == "ransomware" && hit?.freeze == true, "eight encrypted files in seconds is ransomware")
+    precondition(write("doc8.pdf.locked", random()) == nil, "counter resets after a hit")
+    let wp = writeNeedles(r)
+    let closeLine = #"{"event":{"close":{"modified":true,"target":{"path":"\#(home)/Documents/x"}}}}"#
+    precondition(closeLine.withCString { interesting($0, strlen($0), wp.close) && interesting($0, strlen($0), wp.roots) })
     print("deadfalld selftest: all checks passed")
     exit(0)
 }

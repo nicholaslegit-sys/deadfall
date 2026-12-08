@@ -21,8 +21,10 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 
 IDENTITY="${DEADFALL_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/Apple Development/{print $2; exit}')}"
 IDENTITY="${IDENTITY:--}"
-codesign --force --sign "$IDENTITY" "$APP/Contents/Resources/deadfalld"
-codesign --force --sign "$IDENTITY" "$APP"
+# Hardened runtime blocks DYLD_* injection and unsigned libraries, which matters most for the root helper.
+# The helper's identifier is what the installer pins together with the team ID.
+codesign --force --options runtime --identifier local.deadfall.daemon --sign "$IDENTITY" "$APP/Contents/Resources/deadfalld"
+codesign --force --options runtime --sign "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
 
 "$APP/Contents/Resources/deadfalld" --selftest

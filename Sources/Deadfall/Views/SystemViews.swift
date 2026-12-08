@@ -81,6 +81,7 @@ struct StartupView: View {
         Page(title: concerning == 0 ? "Every startup item checks out." :
                 (concerning == 1 ? "One startup item needs a look." : "\(spelled(concerning)) startup items need a look."),
              subtitle: "Programs that start on their own. Malware nearly always installs one to survive a restart.") {
+            if let m = a.fixMessage { Text(m).foregroundStyle(.secondary) }
             Ledger {
                 ForEach(a.startup) { item in
                     HStack(alignment: .top, spacing: 14) {
@@ -95,8 +96,14 @@ struct StartupView: View {
                             VTLookup(path: item.program)
                         }
                         Spacer(minLength: 12)
-                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.plist)]) }
-                            .buttonStyle(.glass)
+                        VStack(alignment: .trailing, spacing: 8) {
+                            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.plist)]) }
+                                .buttonStyle(.glass)
+                            if item.scope == "You" {
+                                Button("Remove", role: .destructive) { Task { await a.remove(item, into: model.quarantine) } }
+                                    .buttonStyle(.glass).help("Stop it now and move its plist to Quarantine")
+                            }
+                        }
                     }
                     .padding(.vertical, 12)
                 }

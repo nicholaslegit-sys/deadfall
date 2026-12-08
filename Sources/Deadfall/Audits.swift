@@ -71,6 +71,19 @@ final class Audits {
         loading = false
     }
 
+    /// Stops a startup item in your own LaunchAgents and moves its plist to quarantine, where it can be restored.
+    func remove(_ item: StartupItem, into quarantine: Quarantine) async {
+        let unload = Process()
+        unload.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+        unload.arguments = ["bootout", "gui/\(getuid())", item.plist]
+        try? unload.run(); unload.waitUntilExit()
+        do {
+            try quarantine.add(Finding(path: item.plist, name: "Startup item \(item.label)", engine: "Startup items", severity: .low))
+            fixMessage = "\(item.label) is stopped and its plist is in Quarantine. Restore it there to undo."
+        } catch { fixMessage = error.localizedDescription }
+        startup = await Task.detached { Self.listStartupItems() }.value
+    }
+
     func apply(_ check: Check) async {
         switch check.fix {
         case .admin(let lines):

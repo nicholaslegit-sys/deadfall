@@ -33,9 +33,10 @@ enum VirusTotal {
 
     /// nil means VirusTotal has never seen this file.
     static func lookup(_ sha256: String, refresh: Bool = false) async throws -> Report? {
+        guard let raw = Data(hex: sha256) else { throw Failure.http(400) }      // never put anything but a digest in the URL
+        let sha256 = raw.hex
         let link = URL(string: "https://www.virustotal.com/gui/file/\(sha256)")!
-        let raw = Data(hex: sha256)
-        if !refresh, let raw, let c = Store.shared.cachedVT(raw), c.at > .now - cacheLife {
+        if !refresh, let c = Store.shared.cachedVT(raw), c.at > .now - cacheLife {
             if c.total < 0 { return nil }                                   // cached "never seen"
             let pairs = (try? JSONDecoder().decode([[String?]].self, from: Data(c.detail.utf8))) ?? []
             return Report(flagged: c.flagged, total: c.total,
@@ -48,7 +49,7 @@ enum VirusTotal {
         switch (resp as? HTTPURLResponse)?.statusCode ?? 0 {
         case 200: break
         case 404:
-            if let raw { Store.shared.saveVT(raw, flagged: 0, total: -1, detail: "") }
+            Store.shared.saveVT(raw, flagged: 0, total: -1, detail: "")
             return nil
         case 429: throw Failure.rateLimited
         case 401, 403: throw Failure.badKey
@@ -66,7 +67,7 @@ enum VirusTotal {
             let category = r["category"] as? String ?? ""
             return (name, ["malicious", "suspicious"].contains(category) ? (r["result"] as? String ?? category) : nil)
         }
-        if let raw, let json = try? JSONEncoder().encode(verdicts.map { [$0.0, $0.1] as [String?] }) {
+        if let json = try? JSONEncoder().encode(verdicts.map { [$0.0, $0.1] as [String?] }) {
             Store.shared.saveVT(raw, flagged: flagged, total: total, detail: String(decoding: json, as: UTF8.self))
         }
         return Report(flagged: flagged, total: total, verdicts: verdicts, link: link)

@@ -153,6 +153,14 @@ struct OverviewView: View {
                  detail: a.startup.isEmpty ? "Reading launch items." : concerning == 0 ? "All \(a.startup.count) are signed by known developers." : "\(concerning) of \(a.startup.count) need a look.") {
             open(.startup)
         }
+        let pv = model.privacy
+        let listening = pv.recording.map(\.name) + (pv.cameras.isEmpty ? [] : ["a camera"])
+        StatTile(symbol: "eye.fill", hue: pv.concerns > 0 ? .warn : .privacy,
+                 value: pv.concerns > 0 ? "\(pv.concerns) unsigned" : listening.isEmpty ? "Quiet" : "In use", title: "Mic, camera & keys",
+                 detail: listening.isEmpty ? "Nothing is recording. \(counted(pv.keyboard.count, "program")) can see key presses."
+                                           : "In use by \(listening.joined(separator: ", ")).") {
+            open(.privacy)
+        }
         StatTile(symbol: "arrow.down.circle.fill", hue: p.watchDownloads ? .bolt : .idle, value: p.watchDownloads ? "On" : "Off", title: "Download watch",
                  detail: p.watchDownloads ? "New downloads are checked as they land." : "New downloads wait for your next scan.") {
             Toggle("Download watch", isOn: Binding(get: { p.watchDownloads }, set: { p.watchDownloads = $0 }))
