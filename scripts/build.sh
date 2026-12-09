@@ -16,6 +16,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/Deadfall" "$APP/Contents/MacOS/Deadfall"
 cp "$BIN/deadfalld" "$APP/Contents/Resources/deadfalld"
+cp "$BIN/deadfall-drill" "$APP/Contents/Resources/deadfall-drill"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 [ -f Resources/AppIcon.icns ] && cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
@@ -24,6 +25,8 @@ IDENTITY="${IDENTITY:--}"
 # Hardened runtime blocks DYLD_* injection and unsigned libraries, which matters most for the root helper.
 # The helper's identifier is what the installer pins together with the team ID.
 codesign --force --options runtime --identifier local.deadfall.daemon --sign "$IDENTITY" "$APP/Contents/Resources/deadfalld"
+# The drill is ad-hoc signed on purpose: it should look like the unsigned code it imitates.
+codesign --force --sign - --identifier local.deadfall.drill "$APP/Contents/Resources/deadfall-drill"
 codesign --force --options runtime --sign "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
 

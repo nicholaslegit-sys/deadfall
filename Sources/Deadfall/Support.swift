@@ -160,3 +160,22 @@ extension Date {
 extension Int {
     var grouped: String { formatted(.number.grouping(.automatic)) }
 }
+
+/// Starts a program in a new process group, so killpg(pid, …) ends it and everything it started.
+func spawnGroup(_ args: [String], env: [String: String] = ProcessInfo.processInfo.environment, cwd: String? = nil) throws -> pid_t {
+    var attr: posix_spawnattr_t?
+    posix_spawnattr_init(&attr)
+    defer { posix_spawnattr_destroy(&attr) }
+    posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP))
+    posix_spawnattr_setpgroup(&attr, 0)
+    var actions: posix_spawn_file_actions_t?
+    posix_spawn_file_actions_init(&actions)
+    defer { posix_spawn_file_actions_destroy(&actions) }
+    if let cwd { posix_spawn_file_actions_addchdir_np(&actions, cwd) }
+    let cArgs = args.map { strdup($0) } + [nil], cEnv = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
+    defer { (cArgs + cEnv).forEach { free($0) } }
+    var pid: pid_t = 0
+    let rc = posix_spawn(&pid, args[0], &actions, &attr, cArgs, cEnv)
+    guard rc == 0 else { throw POSIXError(POSIXErrorCode(rawValue: rc) ?? .EPERM) }
+    return pid
+}

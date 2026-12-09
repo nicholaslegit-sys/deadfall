@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case overview, scan, realtime, cage, privacy, startup, network, hardening, quarantine, database
+    case overview, scan, realtime, cage, privacy, startup, network, hardening, quarantine, database, drill
     var id: String { rawValue }
 
     var title: String {
@@ -53,6 +53,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .hardening: "Hardening"
         case .quarantine: "Quarantine"
         case .database: "Threat database"
+        case .drill: "Fire drill"
         }
     }
     var symbol: String {
@@ -67,6 +68,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .hardening: "lock.fill"
         case .quarantine: "archivebox.fill"
         case .database: "books.vertical.fill"
+        case .drill: "flame.fill"
         }
     }
     var hue: Hue {
@@ -81,6 +83,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .hardening: .lock
         case .quarantine: .box
         case .database: .books
+        case .drill: .drill
         }
     }
 }
@@ -95,6 +98,8 @@ final class AppModel {
     let quarantine = Quarantine()
     let privacy = Privacy()
     let cage = Cage()
+    let miners = MinerWatch()
+    let drill = Drill()
 
     /// Daily quick scan and threat-intel update, run while Deadfall is open (it starts at login when allowed).
     var dailyScan = UserDefaults.standard.object(forKey: "dailyScan") as? Bool ?? true {
@@ -123,7 +128,7 @@ final class AppModel {
     func badge(_ item: SidebarItem) -> Int {
         switch item {
         case .scan: scanner.findings.filter { $0.severity >= .medium }.count
-        case .realtime: protection.open.count + protection.downloadFindings.count
+        case .realtime: protection.open.count + protection.downloadFindings.count + miners.suspects.count
         case .network: audits.listeners.filter(\.exposed).count
         case .hardening: audits.checks.filter { !$0.passing }.count
         case .startup: audits.startup.filter { !$0.concerns.isEmpty }.count
@@ -153,6 +158,7 @@ struct RootView: View {
                 case .hardening: HardeningView()
                 case .quarantine: QuarantineView()
                 case .database: DatabaseView()
+                case .drill: DrillView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -164,7 +170,7 @@ struct RootView: View {
         .tint(Palette.violet)
         .preferredColorScheme(.dark)
         .onChange(of: model.protection.open.count) { old, new in
-            if new > old { model.selection = .realtime; NSApp.activate() }
+            if new > old && !model.drill.running { model.selection = .realtime; NSApp.activate() }
         }
     }
 }
@@ -179,7 +185,7 @@ struct MainMenu: View {
         (nil, [.overview]),
         ("Protection", [.scan, .realtime, .cage, .privacy, .quarantine]),
         ("Mac health", [.hardening, .startup, .network]),
-        ("Intelligence", [.database]),
+        ("Intelligence", [.database, .drill]),
     ]
 
     var body: some View {
@@ -192,15 +198,20 @@ struct MainMenu: View {
             .padding(.top, 48)
             .padding(.bottom, 12)
 
-            ForEach(Self.sections, id: \.items) { section in
-                if let title = section.title {
-                    Text(title.uppercased())
-                        .font(.system(size: 10.5, weight: .semibold, design: .rounded)).tracking(0.9)
-                        .foregroundStyle(.white.opacity(0.42))
-                        .padding(.horizontal, 12).padding(.top, 16).padding(.bottom, 3)
+            ScrollView(.vertical, showsIndicators: false) {           // scrolls only when the window is short
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(Self.sections, id: \.items) { section in
+                        if let title = section.title {
+                            Text(title.uppercased())
+                                .font(.system(size: 10.5, weight: .semibold, design: .rounded)).tracking(0.9)
+                                .foregroundStyle(.white.opacity(0.42))
+                                .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 3)
+                        }
+                        ForEach(section.items) { MenuRow(item: $0, highlight: highlight) }
+                    }
                 }
-                ForEach(section.items) { MenuRow(item: $0, highlight: highlight) }
             }
+            .scrollBounceBehavior(.basedOnSize)
             Spacer(minLength: 12)
             StatusCard()
         }
@@ -418,6 +429,25 @@ enum SelfTest {
             try? FileManager.default.removeItem(at: home)
         } else { check(false, "cage launches") }
         try? FileManager.default.removeItem(at: secret)
+
+        check(MinerWatch.looksLikeMiner(["xmrig", "--threads", "4"]) && MinerWatch.looksLikeMiner(["node", "-o", "stratum+ssl://pool:443"])
+              && !MinerWatch.looksLikeMiner(["swift", "build", "-c", "release"]), "miner detection tells miners from builds")
+        if let drill = Drill.binary {
+            // The drill's stealer must refuse to run uncaged, and be caught when caged.
+            let p = Process()
+            p.executableURL = drill
+            p.arguments = ["steal"]
+            p.standardOutput = FileHandle.nullDevice
+            try? p.run(); p.waitUntilExit()
+            check(p.terminationStatus == 2, "drill stealer refuses to run outside the cage")
+            if let (pid, home) = try? Cage.launch(drill, arguments: ["steal"], offline: true) {
+                waitpid(pid, nil, 0)
+                sleep(3)                                     // long enough for Spotlight or anything else to read new files
+                check(Set(Cage.taken(home: home)) == ["Chrome passwords", "Chrome encryption key", "Exodus wallet", "SSH key", "AWS keys"],
+                      "the cage reports exactly what the caged app read, nothing else (\(Cage.taken(home: home)))")
+                try? FileManager.default.removeItem(at: home)
+            }
+        }
 
         if let helper = Bundle.main.url(forResource: "deadfalld", withExtension: nil) {
             let req = Protection.helperRequirement(helper) ?? ""

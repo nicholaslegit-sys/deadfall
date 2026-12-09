@@ -18,5 +18,11 @@ let package = Package(
             path: "Sources/deadfalld",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        // The fire drill: harmless re-enactments of malware behavior, run by the app's Fire drill page.
+        .executableTarget(
+            name: "deadfall-drill",
+            path: "Sources/deadfall-drill",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
     ]
 )

@@ -302,7 +302,11 @@ final class Protection {
             let target = i.scope == "group" ? "-- -\(i.pgid)" : "\(i.pid)"
             _ = await runAsAdmin(["kill -\(end ? 9 : 19) \(target)"])
         }
-        resolutions[i.id] = err == ESRCH ? "gone" : (end ? "ended" : "resumed")
+        settle(i, as: err == ESRCH ? "gone" : (end ? "ended" : "resumed"))
+    }
+
+    func settle(_ i: Incident, as how: String) {
+        resolutions[i.id] = how
         UserDefaults.standard.set(resolutions, forKey: "resolutions")
     }
 

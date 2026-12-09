@@ -132,6 +132,11 @@ struct Engine {
     static let credentialFiles = ["/Login Data", "/Cookies", "/Web Data", "/Local State", "/Local Extension Settings/",
                                   "/logins.json", "/key4.db", "/cookies.sqlite", "Cookies.binarycookies"]
 
+    // Mining software and the settings every miner is started with: a stratum pool address or a donation level.
+    static let minerNames: Set<String> = ["xmrig", "xmr-stak", "minerd", "cpuminer", "ccminer", "nbminer", "t-rex", "lolminer",
+                                          "phoenixminer", "ethminer", "nanominer", "srbminer-multi", "gminer", "teamredminer"]
+    static let minerFlags = ["stratum+tcp://", "stratum+ssl://", "stratum2+tcp://", "--donate-level"]
+
     func isTrustedIndexer(_ p: Proc) -> Bool {
         p.platform && Self.sealedRoots.contains { p.exe.hasPrefix($0) } && Self.indexers.contains { p.name.hasPrefix($0) }
     }
@@ -204,6 +209,10 @@ struct Engine {
         let al = a.lowercased()
         func hit(_ rule: String, _ sev: Severity, _ title: String, _ detail: String, freeze: Bool) -> Verdict {
             Verdict(rule: rule, severity: sev, title: title, detail: detail, freeze: freeze, target: t.exe)
+        }
+        if Self.minerNames.contains(t.name.lowercased()) || Self.minerFlags.contains(where: al.contains) {
+            return hit("crypto-miner", .high, "A crypto miner started",
+                       "\(t.name) started with crypto-mining settings. Miners burn your CPU and battery to earn money for someone else.", freeze: true)
         }
         switch t.name {
         case "osascript":
@@ -552,6 +561,9 @@ func selftest() -> Never {
     precondition(exec("/Users/u/.helper", ["/Users/u/.helper"], platform: false)?.rule == "hidden-home-binary")
     precondition(exec("/tmp/payload", ["/tmp/payload"], platform: false)?.rule == "unsigned-temp")
     precondition(exec("/tmp/tool", ["/tmp/tool"], team: "ABCDE12345", platform: false) == nil)
+    precondition(exec("/tmp/x", ["x", "-o", "stratum+tcp://pool.example:3333", "-u", "wallet"], platform: false)?.rule == "crypto-miner")
+    precondition(exec("/Users/u/.cache/xmrig", ["xmrig"], platform: false)?.freeze == true)
+    precondition(exec("/usr/bin/swift", ["swift", "build", "-c", "release"]) == nil)
     // Prefilter must catch decoys whether or not JSON escapes slashes
     let pats = needles(cfg)
     for line in [#"{"file":{"path":"/Users/u/.aws/credentials"}}"#, #"{"file":{"path":"\/Users\/u\/.aws\/credentials"}}"#] {

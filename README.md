@@ -19,11 +19,28 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
   - Your real home and drives are walled off.
   - The keychain, Apple Events, `security`, `dscl`, `osascript`, `sudo`, `launchctl` and `open` are blocked. The internet is optional.
   - Each trash file's last-read time starts at the year 2000, so Deadfall sees exactly what the app reached for and tells you it got trash.
+- **Crypto miners.**
+  - The helper freezes anything started with a mining pool address or as a known miner such as XMRig.
+  - Even with the helper off, the app checks your processes every 5 seconds. It flags miner settings at once, and flags an unsigned program that keeps more than 1.5 cores busy for a minute.
+- **Fire drill.** A separate, ad-hoc-signed program (`deadfall-drill`) re-enacts eleven real malware behaviors, aimed only at fake data:
+  - dropping a stealer and the EICAR test file into Downloads;
+  - stealing inside the cage;
+  - sweeping decoys;
+  - faking a password prompt, wrapped so it never shows;
+  - testing a password against an account that doesn't exist;
+  - asking for a browser key that doesn't exist;
+  - uploading a zip to 127.0.0.1's discard port;
+  - writing a startup item that's never loaded;
+  - encrypting its own test files;
+  - tapping the keyboard without recording anything;
+  - and mining against a pool on this Mac, where none runs.
+
+  The Fire drill page runs the steps one at a time, shows which protection caught each, then deletes everything the drill made.
 - **Mic, camera & keys.**
   - Names each process recording from the microphone, through CoreAudio's process objects.
   - Shows when a camera turns on.
   - Lists every program with an event tap on key presses, the way keyloggers work.
-  - Sends an alert when something starts listening or an unsigned program taps the keyboard.
+  - Sends an alert when something starts listening or an unsigned program taps the keyboard, and gives unsigned keyboard watchers an End it button.
 - **Scanner.**
   - Quick scans also check every running program and every startup item's program, wherever it lives, so malware hiding in `~/Library` or a dot-folder can't sit outside the scan.
   - A quick scan runs every day, and threat intel updates every day (both optional). Deadfall can open at login.

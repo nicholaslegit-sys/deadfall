@@ -30,7 +30,9 @@ final class Cage {
     /// Tools infostealers drive: keychain reads, password checks, fake prompts, persistence, escaping via another app, sudo.
     static let blockedTools = ["/usr/bin/security", "/usr/bin/dscl", "/usr/bin/osascript", "/bin/launchctl",
                                "/usr/bin/open", "/usr/bin/sudo", "/usr/libexec/security_authtrampoline"]
-    static let root = Paths.support.appending(path: "Cage")
+    /// Spotlight skips folders named *.noindex. Anywhere else it reads new files within a second,
+    /// which would look like the caged app taking the trash.
+    static let root = Paths.support.appending(path: "Cage.noindex")
 
     struct Session: Identifiable {
         let id = UUID()
@@ -52,15 +54,19 @@ final class Cage {
     private var timer: Timer?
 
     init() {
+        try? FileManager.default.removeItem(at: Paths.support.appending(path: "Cage"))     // before .noindex
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
     }
 
-    func open(_ target: URL) {
+    @discardableResult
+    func open(_ target: URL, arguments: [String] = []) -> UUID? {
         problem = nil
         do {
-            let (pid, home) = try Self.launch(target, offline: offline)
-            sessions.insert(Session(target: target, home: home, pid: pid, offline: offline), at: 0)
-        } catch { problem = error.localizedDescription }
+            let (pid, home) = try Self.launch(target, arguments: arguments, offline: offline)
+            let s = Session(target: target, home: home, pid: pid, offline: offline)
+            sessions.insert(s, at: 0)
+            return s.id
+        } catch { problem = error.localizedDescription; return nil }
     }
 
     func stop(_ s: Session) { killpg(s.pid, SIGKILL) }
@@ -93,28 +99,15 @@ final class Cage {
     }
 
     /// Starts `target` caged, in its own process group so Stop can end everything it spawned.
-    nonisolated static func launch(_ target: URL, offline: Bool) throws -> (pid_t, URL) {
+    nonisolated static func launch(_ target: URL, arguments: [String] = [], offline: Bool) throws -> (pid_t, URL) {
         guard let argv = command(for: target) else { throw Failure.notRunnable(target.lastPathComponent) }
         let home = try makeHome()
         var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("__CF") && !$0.key.hasPrefix("XPC_") }
         env["HOME"] = home.path
         env["CFFIXED_USER_HOME"] = home.path                  // Foundation's NSHomeDirectory follows this
-        let args = ["/usr/bin/sandbox-exec", "-p", profile(home: home, target: target, offline: offline)] + argv
-        var attr: posix_spawnattr_t?
-        posix_spawnattr_init(&attr)
-        defer { posix_spawnattr_destroy(&attr) }
-        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP))
-        posix_spawnattr_setpgroup(&attr, 0)
-        var actions: posix_spawn_file_actions_t?
-        posix_spawn_file_actions_init(&actions)
-        defer { posix_spawn_file_actions_destroy(&actions) }
-        posix_spawn_file_actions_addchdir_np(&actions, home.path)      // start inside the cage, not in a walled-off folder
-        let cArgs = args.map { strdup($0) } + [nil], cEnv = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
-        defer { (cArgs + cEnv).forEach { free($0) } }
-        var pid: pid_t = 0
-        let rc = posix_spawn(&pid, args[0], &actions, &attr, cArgs, cEnv)
-        guard rc == 0 else { try? FileManager.default.removeItem(at: home); throw POSIXError(POSIXErrorCode(rawValue: rc) ?? .EPERM) }
-        return (pid, home)
+        let args = ["/usr/bin/sandbox-exec", "-p", profile(home: home, target: target, offline: offline)] + argv + arguments
+        do { return (try spawnGroup(args, env: env, cwd: home.path), home) }       // start inside the cage
+        catch { try? FileManager.default.removeItem(at: home); throw error }
     }
 
     nonisolated static func command(for target: URL) -> [String]? {
@@ -158,7 +151,6 @@ final class Cage {
         let fm = FileManager.default
         let home = root.appending(path: UUID().uuidString)
         try fm.createDirectory(at: home, withIntermediateDirectories: true)
-        fm.createFile(atPath: root.appending(path: ".metadata_never_index").path, contents: nil)   // keep Spotlight from reading the trash
         for b in bait {
             let url = home.appending(path: b.path)
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

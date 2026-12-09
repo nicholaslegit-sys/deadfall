@@ -182,9 +182,102 @@ struct PrivacyView: View {
                 if !w.trusted { VTLookup(path: w.path) }
             }
             Spacer(minLength: 12)
-            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: w.path)]) }
-                .buttonStyle(.glass).disabled(w.path.isEmpty)
+            VStack(alignment: .trailing, spacing: 8) {
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: w.path)]) }
+                    .buttonStyle(.glass).disabled(w.path.isEmpty)
+                if !w.trusted {
+                    Button("End it", role: .destructive) { kill(w.pid, SIGKILL); model.privacy.refresh() }
+                        .buttonStyle(.glassProminent).tint(Palette.flare)
+                }
+            }
         }
         .padding(.vertical, 12)
+    }
+}
+
+// MARK: - Crypto miners
+
+/// Finds crypto miners among your own processes, even with the helper off. Every 5 s it reads each process's
+/// CPU time. A busy process started with mining settings is flagged at once; an unsigned one that keeps
+/// more than 1.5 cores busy for a minute is flagged too. The helper, when on, freezes miners as they start.
+@Observable @MainActor
+final class MinerWatch {
+    struct Suspect: Identifiable {
+        let pid: pid_t
+        let path: String
+        let reason: String
+        var cores: Double
+        var id: pid_t { pid }
+        var name: String { appName(path) }
+    }
+
+    var suspects: [Suspect] = []
+    private var last: [pid_t: (cpu: UInt64, at: UInt64)] = [:]
+    private var hot: [pid_t: Int] = [:]
+    private var timer: Timer?
+
+    init() {
+        timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
+    }
+
+    func end(_ s: Suspect) {
+        kill(s.pid, SIGKILL)
+        suspects.removeAll { $0.pid == s.pid }
+    }
+
+    private func tick() {
+        var pids = [Int32](repeating: 0, count: 8192)
+        let n = proc_listallpids(&pids, Int32(pids.count * MemoryLayout<Int32>.size))
+        let now = mach_absolute_time()
+        var seen: [pid_t: (cpu: UInt64, at: UInt64)] = [:]
+        for pid in pids.prefix(Int(max(n, 0))) where pid > 0 && pid != getpid() {
+            var ru = rusage_info_v2()
+            let ok = withUnsafeMutablePointer(to: &ru) { $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V2, $0) } }
+            guard ok == 0 else { continue }                            // other users' processes: the helper covers those
+            let cpu = ru.ri_user_time + ru.ri_system_time
+            seen[pid] = (cpu, now)
+            guard let prev = last[pid], now > prev.at, cpu >= prev.cpu else { continue }
+            let cores = Double(cpu - prev.cpu) / Double(now - prev.at)      // both in mach ticks
+            if let i = suspects.firstIndex(where: { $0.pid == pid }) { suspects[i].cores = cores; continue }
+            guard cores > 0.5 else { hot[pid] = 0; continue }
+            let path = processPath(pid)
+            guard !path.isEmpty, !["/System/", "/usr/libexec/", "/usr/sbin/", "/usr/bin/", "/sbin/"].contains(where: path.hasPrefix) else { continue }
+            var reason: String?
+            if Self.looksLikeMiner(Self.arguments(pid)) {
+                reason = "Started with crypto-mining settings."
+            } else if cores > 1.5 {
+                hot[pid, default: 0] += 1
+                if hot[pid]! >= 12, !signature(of: URL(fileURLWithPath: path)).trusted {
+                    reason = "Kept \(String(format: "%.1f", cores)) cores busy for a minute with no developer signature."
+                }
+            }
+            guard let reason else { continue }
+            suspects.append(Suspect(pid: pid, path: path, reason: reason, cores: cores))
+            notify("\(appName(path)) looks like a crypto miner", reason + " Open Deadfall to end it.")
+        }
+        last = seen
+        suspects.removeAll { seen[$0.pid] == nil }
+        hot = hot.filter { seen[$0.key] != nil }
+    }
+
+    nonisolated static let minerNames: Set<String> = ["xmrig", "xmr-stak", "minerd", "cpuminer", "ccminer", "nbminer", "t-rex", "lolminer",
+                                                      "phoenixminer", "ethminer", "nanominer", "srbminer-multi", "gminer", "teamredminer"]
+
+    nonisolated static func looksLikeMiner(_ args: [String]) -> Bool {
+        let joined = args.joined(separator: " ").lowercased()
+        return minerNames.contains((args.first.map { ($0 as NSString).lastPathComponent } ?? "").lowercased())
+            || ["stratum+tcp://", "stratum+ssl://", "stratum2+tcp://", "--donate-level"].contains(where: joined.contains)
+    }
+
+    /// The program path and arguments a process was started with (KERN_PROCARGS2: argc, exec path, then argv).
+    nonisolated static func arguments(_ pid: pid_t) -> [String] {
+        var mib = [CTL_KERN, KERN_PROCARGS2, pid]
+        var size = 0
+        guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return [] }
+        var buf = [UInt8](repeating: 0, count: size)
+        guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0 else { return [] }
+        let argc = Int(buf.withUnsafeBytes { $0.load(as: Int32.self) })
+        let parts = buf[4..<size].split(separator: 0, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) }
+        return Array(parts.dropFirst().prefix(argc))
     }
 }

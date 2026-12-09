@@ -10,6 +10,7 @@ enum Behaviors {
         ("Files collected through Finder", "AppleScript telling Finder to duplicate your documents.", true),
         ("Archive uploaded", "curl sending a packed archive from a temporary folder.", true),
         ("Files being encrypted", "A program rewriting eight or more of your documents, desktop or photo files with random-looking data within 20 seconds: ransomware.", true),
+        ("Crypto miner started", "A program launched with a mining pool address or mining settings, or a known miner such as XMRig.", true),
         ("Hidden program in your home folder", "An unsigned, hidden executable starting from ~/, a known backdoor pattern.", true),
         ("Downloaded script piped into a shell", "Paste-this-into-Terminal attacks.", false),
         ("Unsigned program in a shared folder", "Code with no developer signature running from /tmp or /Users/Shared.", false),
@@ -48,6 +49,7 @@ struct RealtimeView: View {
             if p.state == .needsAccess { accessSteps }
             incidents
             downloads
+            miners
             decoys
             behaviors
         }
@@ -122,6 +124,22 @@ struct RealtimeView: View {
                 model.scanner.ignore(f)
                 p.downloadFindings.removeAll { $0.id == f.id }
             })
+        }
+    }
+
+    @ViewBuilder private var miners: some View {
+        let m = model.miners
+        SectionTitle(text: "Crypto miners", detail: "Your processes are checked every five seconds, even while the helper is off. One started with mining settings is flagged at once; an unsigned one that keeps your CPU busy for a minute is flagged too.")
+        Ledger {
+            if m.suspects.isEmpty {
+                LedgerRow(symbol: "cpu", tint: Palette.lichen, title: "Nothing is mining.", value: "") { EmptyView() }
+            }
+            ForEach(m.suspects) { s in
+                LedgerRow(symbol: "bitcoinsign.circle.fill", tint: Palette.flare, title: "\(s.name), \(String(format: "%.1f", s.cores)) cores",
+                          value: "\(s.reason) \(s.path)") {
+                    Button("End it", role: .destructive) { m.end(s) }.buttonStyle(.glassProminent).tint(Palette.flare)
+                }
+            }
         }
     }
 
@@ -201,6 +219,7 @@ struct IncidentRow: View {
         case "ended": "Ended"
         case "resumed": "Let continue"
         case "gone": "Already gone"
+        case "drill": "Fire drill"
         default: incident.action == "freeze-failed" ? "Couldn't freeze" : "Alert"
         }
     }

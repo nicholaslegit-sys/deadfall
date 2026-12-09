@@ -1,0 +1,201 @@
+import SwiftUI
+
+/// The fire drill: runs deadfall-drill, a harmless program that does what real Mac malware does against fake
+/// data only, one step at a time, and watches which of Deadfall's protections catches each step.
+@Observable @MainActor
+final class Drill {
+    enum Status: Equatable { case waiting, running, caught(String), blocked(String), missed(String), skipped(String) }
+
+    struct Step: Identifiable {
+        let id: String              // the deadfall-drill command
+        let title: String
+        let does: String
+        let layer: String
+        let needsHelper: Bool
+        var status = Status.waiting
+    }
+
+    static let plan: [Step] = [
+        .init(id: "download", title: "Download a stealer", does: "Drops a fake stealer script and the EICAR antivirus test file into Downloads.", layer: "Download watch", needsHelper: false),
+        .init(id: "steal", title: "Open it in the cage", does: "A stealer run in the cage reaches for browser passwords, a wallet and keys.", layer: "Cage", needsHelper: false),
+        .init(id: "decoy", title: "Sweep for wallets and keys", does: "Reads one of Deadfall's decoy files, the way stealers sweep known locations.", layer: "Tripwire", needsHelper: true),
+        .init(id: "prompt", title: "Fake a password prompt", does: "Sends osascript a hidden-answer password dialog (wrapped so it never shows).", layer: "Behavior rules", needsHelper: true),
+        .init(id: "dscl", title: "Test a stolen password", does: "Runs dscl authonly, against an account that doesn't exist.", layer: "Behavior rules", needsHelper: true),
+        .init(id: "keychain", title: "Ask for the browser key", does: "Asks the keychain for a Safe Storage key, by a name nothing has.", layer: "Behavior rules", needsHelper: true),
+        .init(id: "exfil", title: "Upload stolen files", does: "Zips a note in /tmp and uploads it to this Mac's own discard port.", layer: "Behavior rules", needsHelper: true),
+        .init(id: "persist", title: "Survive a restart", does: "Writes a startup item pointing at a program in /tmp that doesn't exist. Never loaded.", layer: "Startup items", needsHelper: false),
+        .init(id: "ransom", title: "Encrypt files", does: "Makes twelve test files in Pictures, then overwrites them with random bytes.", layer: "Ransomware guard", needsHelper: true),
+        .init(id: "keylog", title: "Log keystrokes", does: "Holds a listen-only keyboard tap for a few seconds. Nothing is recorded.", layer: "Mic, camera & keys", needsHelper: false),
+        .init(id: "mine", title: "Mine crypto", does: "Keeps two cores busy, started with a mining pool address that points at this Mac.", layer: "Crypto miner watch", needsHelper: false),
+    ]
+
+    var steps = plan
+    var running = false
+    var finished = false
+    nonisolated static var binary: URL? { Bundle.main.url(forResource: "deadfall-drill", withExtension: nil) }
+
+    func start(_ m: AppModel) {
+        guard !running else { return }
+        steps = Self.plan
+        running = true
+        finished = false
+        Task {
+            for i in steps.indices {
+                steps[i].status = .running
+                steps[i].status = await perform(steps[i], m)
+            }
+            await cleanUp(m)
+            running = false
+            finished = true
+        }
+    }
+
+    private func perform(_ step: Step, _ m: AppModel) async -> Status {
+        let p = m.protection
+        if step.needsHelper && p.state != .on { return .skipped("Needs real-time protection, which is off.") }
+        guard let drill = Self.binary else { return .missed("deadfall-drill is missing from Deadfall.app.") }
+        let start = Date().addingTimeInterval(-2)
+        func helper(_ rule: String) -> String? {
+            guard let i = p.incidents.first(where: { $0.rule == rule && $0.date >= start }) else { return nil }
+            p.settle(i, as: "drill")
+            return (i.frozen ? "Frozen by the helper: " : "Flagged by the helper: ") + i.title + "."
+        }
+        var pid: pid_t = 0, started = false
+        defer { if pid > 0 { killpg(pid, SIGKILL); waitpid(pid, nil, 0) } }
+        func launch(_ extra: [String] = []) -> Bool {
+            pid = (try? spawnGroup([drill.path, step.id] + extra)) ?? 0
+            started = pid > 0
+            return started
+        }
+        func exited(with code: Int32) -> Bool {
+            var status: Int32 = 0
+            guard waitpid(pid, &status, WNOHANG) == pid else { return false }
+            pid = 0                                                     // reaped
+            return (status >> 8) & 0xff == code
+        }
+
+        switch step.id {
+        case "download":
+            guard p.watchDownloads else { return .skipped("Download watch is off.") }
+            guard launch() else { break }
+            if let f = await within(15, { p.downloadFindings.first { $0.path.contains("deadfall-drill") } }) {
+                return .caught("Download watch flagged \(f.fileName): \(f.name).")
+            }
+        case "steal":
+            guard let id = m.cage.open(drill, arguments: ["steal"]) else { return .missed(m.cage.problem ?? "The cage didn't start.") }
+            defer { if let s = m.cage.sessions.first(where: { $0.id == id }) { m.cage.dismiss(s) } }
+            if let taken = await within(10, { m.cage.sessions.first { $0.id == id && !$0.taken.isEmpty }?.taken }) {
+                return .caught("The cage saw it reach for \(taken.joined(separator: ", ")) and gave it trash. Your real files were walled off.")
+            }
+        case "decoy":
+            guard let decoy = p.activeDecoys.first else { return .skipped("No decoys are laid.") }
+            guard launch([decoy.path]) else { break }
+            if let r = await within(10, { helper("decoy") }) { return .caught(r) }
+        case "prompt", "dscl", "keychain", "exfil", "ransom":
+            let rule = ["prompt": "fake-password-prompt", "dscl": "password-check", "keychain": "browser-key",
+                        "exfil": "archive-upload", "ransom": "ransomware"][step.id]!
+            guard launch() else { break }
+            if let r = await within(12, { helper(rule) }) { return .caught(r) }
+        case "persist":
+            guard launch() else { break }
+            let plist = Paths.home.appending(path: "Library/LaunchAgents/local.deadfall.drill.plist").path
+            if p.state == .on, let r = await within(12, { helper("persistence") }) { return .caught(r) }
+            try? await Task.sleep(for: .seconds(1))
+            m.audits.startup = await Task.detached { Audits.listStartupItems() }.value
+            if let item = m.audits.startup.first(where: { $0.plist == plist && !$0.concerns.isEmpty }) {
+                return .caught("Startup items flagged it: \(item.concerns.joined(separator: ", ").lowercased()).")
+            }
+        case "keylog":
+            guard launch() else { break }
+            let me = pid
+            if let r = await within(10, {
+                if exited(with: 3) { return "blocked" }
+                return m.privacy.keyboard.contains { $0.pid == me } ? "seen" : nil
+            }) {
+                return r == "blocked"
+                    ? .blocked("macOS refused the tap before Deadfall had to act: only apps you approve under Input Monitoring can read keys.")
+                    : .caught("Mic, camera & keys listed it as an unsigned program watching the keyboard, with an End it button.")
+            }
+        case "mine":
+            guard launch(["--algo", "rx/0", "-o", "stratum+tcp://127.0.0.1:3333", "--donate-level", "1"]) else { break }
+            let me = pid
+            if let r = await within(16, { helper("crypto-miner") ?? m.miners.suspects.first { $0.pid == me }.map { "Crypto miner watch: \($0.reason)" } }) {
+                m.miners.suspects.removeAll { $0.pid == me }
+                return .caught(r)
+            }
+        default: break
+        }
+        return started || step.id == "steal" ? .missed("Not caught in time.") : .missed("The drill program didn't start.")
+    }
+
+    private func within<T>(_ seconds: Double, _ check: () -> T?) async -> T? {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if let r = check() { return r }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        return nil
+    }
+
+    /// Removes everything the drill made.
+    private func cleanUp(_ m: AppModel) async {
+        let fm = FileManager.default, h = Paths.home
+        for path in ["Downloads/deadfall-drill-update.sh", "Downloads/deadfall-drill-eicar.com", "Pictures/Deadfall Drill",
+                     "Library/LaunchAgents/local.deadfall.drill.plist"] {
+            try? fm.removeItem(at: h.appending(path: path))
+        }
+        try? fm.removeItem(atPath: "/tmp/deadfall-drill")
+        m.protection.downloadFindings.removeAll { $0.path.contains("deadfall-drill") }
+        m.audits.startup = await Task.detached { Audits.listStartupItems() }.value
+    }
+}
+
+// MARK: - View
+
+struct DrillView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let d = model.drill
+        let ran = d.steps.filter { if case .skipped = $0.status { false } else { true } }.count
+        let stopped = d.steps.filter { if case .caught = $0.status { true } else if case .blocked = $0.status { true } else { false } }.count
+        Page(title: d.running ? "Drill in progress…" : d.finished ? "Stopped \(stopped) of \(ran) attacks." : "Run a fire drill.",
+             subtitle: "Each step does what real Mac malware does, aimed only at fake data: Deadfall's decoys, the cage's trash, and test files it makes and then deletes. Nothing leaves this Mac, and no step asks for a password.") {
+            HStack(spacing: 12) {
+                Button { d.start(model) } label: { Label(d.finished ? "Run it again" : "Start the drill", systemImage: "flame.fill") }
+                    .buttonStyle(.glassProminent).controlSize(.large).disabled(d.running)
+                if d.running { ProgressView().controlSize(.small) }
+                if model.protection.state != .on {
+                    Text("\(spelled(Drill.plan.filter(\.needsHelper).count)) steps need real-time protection and will be skipped.")
+                        .foregroundStyle(.secondary)
+                    Button("Turn it on") { model.selection = .realtime }.buttonStyle(.glass)
+                }
+            }
+            Ledger { ForEach(d.steps) { row($0) } }
+        }
+    }
+
+    private func row(_ s: Drill.Step) -> some View {
+        let (symbol, hue, label, detail): (String, Hue, String, String?) = switch s.status {
+        case .waiting: ("circle.dashed", .idle, "Waiting", nil)
+        case .running: ("flame.fill", .drill, "Running", nil)
+        case .caught(let r): ("checkmark.shield.fill", .good, "Caught", r)
+        case .blocked(let r): ("hand.raised.fill", .good, "Blocked", r)
+        case .missed(let r): ("xmark.octagon.fill", .bad, "Missed", r)
+        case .skipped(let r): ("minus.circle", .idle, "Skipped", r)
+        }
+        return HStack(alignment: .top, spacing: 14) {
+            IconTile(symbol: symbol, hue: hue, size: 32)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(s.title).font(.headline)
+                Text(s.does).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Caught by: \(s.layer)").font(.caption).foregroundStyle(.tertiary)
+                if let detail { Text(detail).font(.callout).foregroundStyle(hue.a).fixedSize(horizontal: false, vertical: true) }
+            }
+            Spacer(minLength: 12)
+            if s.status == .running { ProgressView().controlSize(.small) }
+            Text(label).font(.callout.weight(.semibold)).foregroundStyle(hue.a)
+        }
+        .padding(.vertical, 12)
+    }
+}
