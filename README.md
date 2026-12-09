@@ -117,7 +117,7 @@ Requires macOS 26 and Xcode 26, plus `brew install yara` (ClamAV is optional).
 Other commands:
 - `Deadfall.app/Contents/MacOS/Deadfall --bench quick` times a scan from the terminal. It also takes `full` or a path.
 - `--selftest` runs the self-tests.
-- `swift scripts/make-icon.swift Resources/AppIcon.icns` redraws the icon.
+- `swift scripts/make-icon.swift` renders `Resources/AppIcon.svg` into the app icon.
 - `swift scripts/make-sound.swift Resources/Tripped.caf` remakes the caught-bait sound.
 
 ## Turning on the tripwire

@@ -3,7 +3,8 @@ import UniformTypeIdentifiers
 
 /// Runs an app you don't trust in a cage, using Apple's own sandbox (sandbox-exec), so no entitlement is needed.
 /// The app gets a fake home stocked with trash passwords, cookies, keys and wallets. Your real home and drives,
-/// the keychain, Apple Events, password-prompt tools and (optionally) the internet are walled off.
+/// the keychain, Apple Events and password-prompt tools are walled off. Its internet can be cut, real, or a fake one
+/// (see FakeInternet) that answers every web request and shows you what the app asked for and tried to send.
 /// Each trash file's last-access time is set to the year 2000; when the app reads one, macOS moves it to now,
 /// which is how Deadfall knows what the app went for without root.
 @Observable @MainActor
@@ -34,21 +35,43 @@ final class Cage {
     /// which would look like the caged app taking the trash.
     nonisolated static let root = Paths.support.appending(path: "Cage.noindex")
 
+    enum Internet: String, CaseIterable, Identifiable {
+        case fake, cut, real
+        var id: String { rawValue }
+        var title: String {
+            switch self { case .fake: "Fake internet"; case .cut: "No internet"; case .real: "Real internet" }
+        }
+        var detail: String {
+            switch self {
+            case .fake: "Every web request gets a harmless made-up answer and is listed here, with what the app tried to send. Nothing leaves this Mac."
+            case .cut: "The app can't reach anything, so even trash never leaves this Mac."
+            case .real: "For apps that must go online. Whatever it sends really leaves this Mac, though all it can take is trash."
+            }
+        }
+    }
+
     struct Session: Identifiable {
-        let id = UUID()
+        let id: UUID
         let target: URL
         let home: URL
         let pid: pid_t
-        let offline: Bool
+        let internet: Internet
+        let fake: FakeInternet?
         var running = true
         var taken: [String] = []
+        var requests: [FakeInternet.Request] = []
         var name: String { target.deletingPathExtension().lastPathComponent }
     }
 
     var sessions: [Session] = []
     var problem: String?
-    var offline = UserDefaults.standard.object(forKey: "cageOffline") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(offline, forKey: "cageOffline") }
+    var internet = Internet(rawValue: UserDefaults.standard.string(forKey: "cageInternet") ?? "")
+        ?? (UserDefaults.standard.object(forKey: "cageOffline") as? Bool == false ? .real : .fake) {
+        didSet { UserDefaults.standard.set(internet.rawValue, forKey: "cageInternet") }
+    }
+    /// INetSim's web service as host:port, if one runs (in a VM or container). Empty: Deadfall answers itself.
+    var inetsim = UserDefaults.standard.string(forKey: "inetsimAddress") ?? "" {
+        didSet { UserDefaults.standard.set(inetsim, forKey: "inetsimAddress") }
     }
     var caught: Int { sessions.filter { !$0.taken.isEmpty }.count }
     private var timer: Timer?
@@ -61,18 +84,40 @@ final class Cage {
     @discardableResult
     func open(_ target: URL, arguments: [String] = []) -> UUID? {
         problem = nil
+        let id = UUID(), mode = internet
+        if mode == .fake, !inetsim.isEmpty, FakeInternet.endpoint(inetsim) == nil {
+            problem = "“\(inetsim)” isn't an address Deadfall can use for INetSim. Write it as host:port, like 127.0.0.1:8080."
+            return nil
+        }
+        var fake: FakeInternet?
+        if mode == .fake {
+            fake = FakeInternet.start(inetsim: inetsim.isEmpty ? nil : inetsim) { [weak self] r in
+                Task { @MainActor in self?.heard(r, in: id) }
+            }
+            guard fake != nil else { problem = "The fake internet didn't start, so the app wasn't opened."; return nil }
+        }
         do {
-            let (pid, home) = try Self.launch(target, arguments: arguments, offline: offline)
-            let s = Session(target: target, home: home, pid: pid, offline: offline)
-            sessions.insert(s, at: 0)
-            return s.id
-        } catch { problem = error.localizedDescription; return nil }
+            let (pid, home) = try Self.launch(target, arguments: arguments, internet: mode, proxy: fake?.port)
+            sessions.insert(Session(id: id, target: target, home: home, pid: pid, internet: mode, fake: fake), at: 0)
+            return id
+        } catch { fake?.stop(); problem = error.localizedDescription; return nil }
+    }
+
+    private func heard(_ r: FakeInternet.Request, in id: UUID) {
+        guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
+        let firstUpload = !r.sent.isEmpty && !sessions[i].requests.contains { !$0.sent.isEmpty }
+        sessions[i].requests.append(r)
+        if firstUpload {
+            notify("\(sessions[i].name) tried to send something to \(r.host)",
+                   "It's in Deadfall's cage, so it reached a fake internet. Nothing left this Mac. Open Deadfall to see what it sent.")
+        }
     }
 
     func stop(_ s: Session) { killpg(s.pid, SIGKILL) }
 
     func dismiss(_ s: Session) {
         stop(s)
+        s.fake?.stop()
         try? FileManager.default.removeItem(at: s.home)
         sessions.removeAll { $0.id == s.id }
     }
@@ -99,13 +144,18 @@ final class Cage {
     }
 
     /// Starts `target` caged, in its own process group so Stop can end everything it spawned.
-    nonisolated static func launch(_ target: URL, arguments: [String] = [], offline: Bool) throws -> (pid_t, URL) {
+    /// With `proxy`, the app's only way out is Deadfall's fake internet on that local port.
+    nonisolated static func launch(_ target: URL, arguments: [String] = [], internet: Internet, proxy: UInt16? = nil) throws -> (pid_t, URL) {
         guard let argv = command(for: target) else { throw Failure.notRunnable(target.lastPathComponent) }
         let home = try makeHome()
         var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("__CF") && !$0.key.hasPrefix("XPC_") }
         env["HOME"] = home.path
         env["CFFIXED_USER_HOME"] = home.path                  // Foundation's NSHomeDirectory follows this
-        let args = ["/usr/bin/sandbox-exec", "-p", profile(home: home, target: target, offline: offline)] + argv + arguments
+        for k in ["no_proxy", "NO_PROXY"] { env[k] = nil }
+        if let proxy {                                        // curl reads only the lower-case http_proxy
+            for k in ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] { env[k] = "http://127.0.0.1:\(proxy)" }
+        }
+        let args = ["/usr/bin/sandbox-exec", "-p", profile(home: home, target: target, internet: internet, proxy: proxy)] + argv + arguments
         do { return (try spawnGroup(args, env: env, cwd: home.path), home) }       // start inside the cage
         catch { try? FileManager.default.removeItem(at: home); throw error }
     }
@@ -122,7 +172,7 @@ final class Cage {
     /// The sandbox profile. Later rules win, so the walls go up first and the two openings after.
     /// Every path is quoted for the profile language: a file name is chosen by whoever made the app,
     /// and an unescaped quote in it could rewrite the rules.
-    nonisolated static func profile(home: URL, target: URL, offline: Bool) -> String {
+    nonisolated static func profile(home: URL, target: URL, internet: Internet, proxy: UInt16? = nil) -> String {
         func q(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
         var rules = [
             "(version 1)",
@@ -134,7 +184,8 @@ final class Cage {
             "(deny mach-lookup (global-name \"com.apple.SecurityServer\"))",   // the keychain
             "(deny appleevent-send)",                                           // no driving Finder or Terminal
         ]
-        if offline { rules.append("(deny network-outbound (remote ip))") }
+        if internet != .real { rules.append("(deny network-outbound (remote ip))") }
+        if internet == .fake, let proxy { rules.append("(allow network-outbound (remote ip \"localhost:\(proxy)\"))") }
         return rules.joined(separator: "\n")
     }
 
@@ -186,8 +237,17 @@ struct CageView: View {
                     Text("Drop an app or a script here to open it caged.").font(.headline)
                     Button { choosing = true } label: { Label("Choose…", systemImage: "folder.fill") }
                         .buttonStyle(.glassProminent).controlSize(.large)
-                    Toggle("Cut off its internet", isOn: $cage.offline).toggleStyle(.switch).controlSize(.small)
-                        .help("With no internet, even trash never leaves this Mac. Turn off for apps that need to go online.")
+                    Picker("Its internet", selection: $cage.internet) {
+                        ForEach(Cage.Internet.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented).fixedSize()
+                    Text(cage.internet.detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if cage.internet == .fake {
+                        LabeledContent("Answer with INetSim at") {
+                            TextField("Deadfall answers itself", text: $cage.inetsim).frame(width: 190)
+                        }
+                        .help("If INetSim runs in a VM or container, give its web service as host:port and it will answer plain web requests instead. Leave empty for Deadfall's own answers.")
+                    }
                     if let p = cage.problem { Text(p).foregroundStyle(Palette.brass) }
                 }
                 Spacer(minLength: 0)
@@ -207,7 +267,8 @@ struct CageView: View {
                 Ledger { ForEach(cage.sessions) { row($0) } }
             }
 
-            SectionTitle(text: "What the cage stops", detail: "Reading your real browser passwords, cookies, keychain, wallets, keys and files. Asking for your password with AppleScript, testing it with dscl, or using sudo. Controlling Finder or Terminal. Installing a startup item. Going online, when cut off.")
+            SectionTitle(text: "What the cage stops", detail: "Reading your real browser passwords, cookies, keychain, wallets, keys and files. Asking for your password with AppleScript, testing it with dscl, or using sudo. Controlling Finder or Terminal. Installing a startup item. Reaching the real internet, unless you allow it.")
+            SectionTitle(text: "What the fake internet sees", detail: "Programs that use the web proxy setting, which covers curl, Python, Go and most scripts that steal and upload. Plain web requests are seen in full; for secure ones it sees only the site's name. An app that ignores the proxy can't get online at all.")
             SectionTitle(text: "What it can't stop", detail: "Apps you open outside the cage, and an app showing its own fake password window: Deadfall's tripwire and behavior rules cover both. It can still read your clipboard and ask macOS to open another app, which runs outside the cage.")
         }
     }
@@ -219,9 +280,20 @@ struct CageView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(s.name).font(.headline)
                 Text(s.target.path).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                Text((s.running ? "Running in the cage" : "Ended") + (s.offline ? ", no internet." : ", online.")).font(.caption).foregroundStyle(.tertiary)
+                Text((s.running ? "Running in the cage" : "Ended") + ", " + s.internet.title.lowercased() + ".").font(.caption).foregroundStyle(.tertiary)
                 if !s.taken.isEmpty {
                     Text("Went for: \(s.taken.joined(separator: ", ")). It got trash.").font(.callout).foregroundStyle(Palette.flare)
+                }
+                if s.internet == .fake {
+                    if s.requests.isEmpty {
+                        Text("No web requests yet.").font(.caption).foregroundStyle(.tertiary)
+                    } else {
+                        VStack(alignment: .leading, spacing: 5) {
+                            ForEach(s.requests.suffix(12)) { request($0) }
+                            if s.requests.count > 12 { Text("and \(s.requests.count - 12) earlier").font(.caption).foregroundStyle(.tertiary) }
+                        }
+                        .padding(.top, 4)
+                    }
                 }
             }
             Spacer(minLength: 12)
@@ -237,5 +309,28 @@ struct CageView: View {
             }
         }
         .padding(.vertical, 12)
+    }
+
+    private func request(_ r: FakeInternet.Request) -> some View {
+        HStack(spacing: 8) {
+            Text(r.method).font(.caption.monospaced().weight(.semibold))
+                .foregroundStyle(r.sent.isEmpty ? Color.secondary : Palette.flare).frame(width: 64, alignment: .leading)
+            Text(r.url).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            Spacer(minLength: 8)
+            if !r.sent.isEmpty {
+                Text("sent " + r.sent.count.formatted(.byteCount(style: .file))).font(.caption).foregroundStyle(Palette.flare)
+                Button("Save…") { save(r) }.buttonStyle(.borderless).font(.caption)
+                    .help("Save what the app tried to send, to look at it. It's only trash from the cage.")
+            }
+            if r.answeredBy == "INetSim" { Text("INetSim").font(.caption).foregroundStyle(.tertiary) }
+        }
+    }
+
+    private func save(_ r: FakeInternet.Request) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "sent to \(r.host).bin"
+        panel.message = "What the caged app tried to send to \(r.host). It held only trash from the cage."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        try? r.sent.write(to: url)
     }
 }

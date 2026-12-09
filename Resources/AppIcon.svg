@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<defs>
+  <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+  <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5E8A72"/><stop offset="0.62" stop-color="#2B4637"/><stop offset="1" stop-color="#18281F"/></linearGradient>
+  <radialGradient id="sky" cx="0.5" cy="0.02" r="0.8"><stop offset="0" stop-color="#fff" stop-opacity="0.26"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+  <linearGradient id="floor" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#15241B" stop-opacity="0"/><stop offset="0.1" stop-color="#15241B" stop-opacity="0.8"/><stop offset="1" stop-color="#0D1711"/></linearGradient>
+  <linearGradient id="front" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8F887C"/><stop offset="1" stop-color="#46423C"/></linearGradient>
+  <linearGradient id="top" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#E0DBD0"/><stop offset="1" stop-color="#ABA497"/></linearGradient>
+  <linearGradient id="bark" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2E1D0E"/><stop offset="0.32" stop-color="#9A774C"/><stop offset="0.55" stop-color="#6B4C2B"/><stop offset="1" stop-color="#23160A"/></linearGradient>
+  <radialGradient id="berry" cx="0.36" cy="0.3" r="0.75"><stop offset="0" stop-color="#FFA88C"/><stop offset="0.4" stop-color="#E02E2E"/><stop offset="1" stop-color="#6A0A10"/></radialGradient>
+  <radialGradient id="glow"><stop offset="0" stop-color="#FF7A3D" stop-opacity="0.6"/><stop offset="1" stop-color="#FF7A3D" stop-opacity="0"/></radialGradient>
+  <linearGradient id="warm" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#FF8A4C" stop-opacity="0.5"/><stop offset="0.5" stop-color="#FF8A4C" stop-opacity="0"/></linearGradient>
+  <filter id="stone" x="0" y="0" width="100%" height="100%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.05" numOctaves="5" seed="4" result="n"/>
+    <feDiffuseLighting in="n" surfaceScale="3" lighting-color="#fff" result="l"><feDistantLight azimuth="235" elevation="58"/></feDiffuseLighting>
+    <feComposite in="l" in2="SourceGraphic" operator="in" result="lit"/>
+    <feBlend in="SourceGraphic" in2="lit" mode="multiply" result="tex"/>
+    <feTurbulence type="fractalNoise" baseFrequency="0.7" numOctaves="1" seed="9" result="s"/>
+    <feColorMatrix in="s" type="matrix" values="0 0 0 0 0.12  0 0 0 0 0.11  0 0 0 0 0.1  0 0 0 9 -5.2" result="dots"/>
+    <feComposite in="dots" in2="SourceGraphic" operator="in" result="speck"/>
+    <feMerge><feMergeNode in="tex"/><feMergeNode in="speck"/></feMerge>
+  </filter>
+  <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="16"/></filter>
+  <filter id="soft4" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="4"/></filter>
+</defs>
+<g clip-path="url(#tile)">
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <rect width="1024" height="1024" fill="url(#sky)"/>
+  <rect y="784" width="1024" height="240" fill="url(#floor)"/>
+  <circle cx="560" cy="760" r="200" fill="url(#glow)"/>
+  <ellipse cx="500" cy="812" rx="360" ry="26" fill="#000" opacity="0.55" filter="url(#soft)"/>
+  <ellipse cx="236" cy="806" rx="90" ry="14" fill="#000" opacity="0.7" filter="url(#soft4)"/>
+  <g transform="translate(748 818) rotate(5)">
+    <rect x="-19" y="-212" width="38" height="216" rx="15" fill="url(#bark)"/>
+    <ellipse cx="4" cy="-120" rx="9" ry="6" fill="#23160A" opacity="0.8"/>
+    <rect x="-19" y="-212" width="38" height="16" rx="8" fill="#C9A570"/>
+  </g>
+  <circle cx="556" cy="766" r="42" fill="url(#berry)"/>
+  <ellipse cx="541" cy="749" rx="13" ry="9" fill="#fff" opacity="0.8" filter="url(#soft4)"/>
+  <g transform="rotate(-16 510 640)">
+    <g filter="url(#stone)">
+      <path d="M186 600 L214 546 L310 528 L520 522 L770 530 L826 548 L844 600 L780 588 L600 580 L420 590 L250 584 Z" fill="url(#top)"/>
+      <path d="M186 600 L250 584 L420 590 L600 580 L780 588 L844 600 L850 664 L836 724 L700 734 L520 728 L330 736 L196 726 L180 664 Z" fill="url(#front)"/>
+    </g>
+    <path d="M186 600 L250 584 L420 590 L600 580 L780 588 L844 600 L850 664 L836 724 L700 734 L520 728 L330 736 L196 726 L180 664 Z" fill="url(#warm)"/>
+    <path d="M190 598 L250 583 L420 589 L600 579 L780 587 L842 599" stroke="#fff" stroke-opacity="0.55" stroke-width="4" fill="none" stroke-linejoin="round"/>
+  </g>
+</g>
+</svg>

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<defs>
+  <clipPath id="tile"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+  <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2F6575"/><stop offset="1" stop-color="#10303A"/></linearGradient>
+  <radialGradient id="sky" cx="0.5" cy="0.25" r="0.7"><stop offset="0" stop-color="#fff" stop-opacity="0.2"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+  <linearGradient id="brass" x1="264" y1="0" x2="760" y2="0" gradientUnits="userSpaceOnUse">
+    <stop offset="0" stop-color="#4E330A"/><stop offset="0.13" stop-color="#A87A26"/><stop offset="0.28" stop-color="#FBE6A6"/><stop offset="0.38" stop-color="#E2B552"/><stop offset="0.62" stop-color="#94681C"/><stop offset="0.84" stop-color="#D1A246"/><stop offset="1" stop-color="#5A3C0C"/>
+  </linearGradient>
+  <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.18"/><stop offset="0.55" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.25"/></linearGradient>
+  <radialGradient id="mouth" cx="0.5" cy="0.2" r="0.8"><stop offset="0" stop-color="#1E1404"/><stop offset="1" stop-color="#5A3E12"/></radialGradient>
+  <radialGradient id="ball" cx="0.35" cy="0.3" r="0.8"><stop offset="0" stop-color="#F3D58A"/><stop offset="0.5" stop-color="#A07424"/><stop offset="1" stop-color="#3C2706"/></radialGradient>
+  <pattern id="twist" width="22" height="22" patternUnits="userSpaceOnUse" patternTransform="rotate(40)">
+    <rect width="22" height="22" fill="#B02A26"/><rect width="9" height="22" fill="#E2584A"/><rect x="9" width="2" height="22" fill="#6A1010"/>
+  </pattern>
+  <linearGradient id="cordShade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.25"/><stop offset="0.45" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.35"/></linearGradient>
+  <filter id="drop" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="34" stdDeviation="30" flood-color="#03121A" flood-opacity="0.6"/></filter>
+  <filter id="soft6" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
+</defs>
+<g clip-path="url(#tile)">
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <rect width="1024" height="1024" fill="url(#sky)"/>
+  <path d="M60 222 L512 252 L964 214" stroke="#041A22" stroke-width="24" fill="none" opacity="0.4" transform="translate(0 22)" filter="url(#soft6)"/>
+  <g transform="rotate(10 512 282)" filter="url(#drop)">
+    <circle cx="512" cy="282" r="34" fill="none" stroke="url(#brass)" stroke-width="20"/>
+    <circle cx="512" cy="766" r="36" fill="url(#ball)"/>
+    <path d="M512 316 C602 316 652 380 660 472 C668 564 692 632 762 682 C784 698 778 724 750 728 L274 728 C246 724 240 698 262 682 C332 632 356 564 364 472 C372 380 422 316 512 316 Z" fill="url(#brass)"/>
+    <path d="M512 316 C602 316 652 380 660 472 C668 564 692 632 762 682 C784 698 778 724 750 728 L274 728 C246 724 240 698 262 682 C332 632 356 564 364 472 C372 380 422 316 512 316 Z" fill="url(#shade)"/>
+    <ellipse cx="512" cy="726" rx="244" ry="26" fill="url(#mouth)"/>
+    <ellipse cx="512" cy="726" rx="244" ry="26" fill="none" stroke="#F6D98E" stroke-width="5" opacity="0.7"/>
+    <path d="M420 380 C392 440 392 540 380 620" stroke="#fff" stroke-width="22" stroke-linecap="round" fill="none" opacity="0.55" filter="url(#soft6)"/>
+    <path d="M300 660 L724 660" stroke="#5A3C0C" stroke-width="6" opacity="0.35"/>
+  </g>
+  <path d="M60 222 L512 252 L964 214" stroke="url(#twist)" stroke-width="24" fill="none" stroke-linejoin="round"/>
+  <path d="M60 222 L512 252 L964 214" stroke="url(#cordShade)" stroke-width="24" fill="none" stroke-linejoin="round"/>
+</g>
+</svg>
