@@ -88,7 +88,7 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
   - New threat intel is checked against everything ever seen with one SQL join, without rescanning.
   - VirusTotal answers are cached per hash for a week, so repeat lookups cost no API credits.
 - **Other apps.** Settings › Apps connects three apps you may already use. Each is off until you set it up.
-  - **Little Snitch:** caught programs go on a list that Deadfall writes as a Little Snitch rule group (`.lsrules`) denying them every connection. **Open in Little Snitch** hands it over, and Little Snitch asks before adding it.
+  - **Shortcuts:** pick one of your shortcuts and it runs for every catch, with the details (title, program, rule, severity, action, date) as a JSON input it can read with Get Dictionary from Input. Text yourself, flash a light, log it anywhere.
   - **Telegram:** make a bot with @BotFather, paste its token (kept in the keychain), send the bot `/start`, and every catch arrives as a message on your phone.
   - **Obsidian:** pick a folder in your vault and each catch becomes a note with properties (date, program, rule, severity, action) you can sort and query.
 - **VirusTotal lookups** show what Bitdefender, Norton, Kaspersky, ESET and about 60 other engines say about a file. Only the hash is sent, never the file.

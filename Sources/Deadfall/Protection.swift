@@ -341,8 +341,7 @@ final class Protection {
             }
             if i.level >= .medium {
                 Integrations.shared.report(.init(title: i.title, detail: i.detail, program: i.exe, rule: i.rule, severity: i.severity,
-                                                 action: i.action, date: i.date,
-                                                 blockable: (i.frozen || i.action == "ended") && !i.platform && !i.exe.isEmpty))
+                                                 action: i.action, date: i.date))
             }
         }
     }

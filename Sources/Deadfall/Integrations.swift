@@ -2,7 +2,7 @@ import AppKit
 import Foundation
 
 /// Other apps Deadfall tells when it catches something. Each is off until you set it up in Settings › Apps.
-/// - Little Snitch: a rule group that denies caught programs any connection, opened in Little Snitch for you to approve.
+/// - Shortcuts: a shortcut of yours runs for every catch, with what was caught as its input.
 /// - Telegram: a message from your own bot, so a catch reaches your phone. The bot token stays in the keychain.
 /// - Obsidian: a note per catch in a folder of your vault, with properties you can query.
 @Observable @MainActor
@@ -17,52 +17,45 @@ final class Integrations {
         var severity: String = ""
         var action: String = ""
         var date = Date()
-        /// Programs a firewall may block: not Apple's own, which would break the Mac.
-        var blockable = false
     }
 
     private let defaults = UserDefaults.standard
 
     /// Called for every catch. Never throws or blocks: a broken integration must not get in the way of protection.
     func report(_ c: Catch) {
-        if snitchAuto, c.blockable, !c.program.isEmpty { block(c.program) }
+        if let name = shortcutName { Self.runShortcut(name, with: c) }
         if telegramReady { Task { _ = await sendTelegram("🪤 \(c.title)\n\(c.detail)" + (c.program.isEmpty ? "" : "\n\(c.program)")) } }
         if let folder = obsidianFolder { try? Self.writeNote(c, in: URL(filePath: folder)) }
     }
 
-    // MARK: Little Snitch
+    // MARK: Shortcuts
 
-    static let snitchID = "at.obdev.littlesnitch"
-    var snitchInstalled: Bool { NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.snitchID) != nil }
-    var snitchBlocked: [String] = UserDefaults.standard.stringArray(forKey: "snitchBlocked") ?? [] {
-        didSet { defaults.set(snitchBlocked, forKey: "snitchBlocked") }
-    }
-    var snitchAuto = UserDefaults.standard.bool(forKey: "snitchAuto") { didSet { defaults.set(snitchAuto, forKey: "snitchAuto") } }
-    static let rulesFile = Paths.support.appending(path: "Deadfall blocks.lsrules")
-
-    func block(_ program: String) { if !snitchBlocked.contains(program) { snitchBlocked.append(program) } }
-    func unblock(_ program: String) { snitchBlocked.removeAll { $0 == program } }
-
-    /// Little Snitch's rule group format: one deny rule per program, every connection, both ways.
-    nonisolated static func lsrules(_ programs: [String]) -> Data {
-        let rules: [[String: Any]] = programs.flatMap { p in ["outgoing", "incoming"].map { dir in
-            ["action": "deny", "process": p, "remote": "any", "direction": dir,
-             "notes": "Deadfall caught this program going for bait or a guarded file."] } }
-        let group: [String: Any] = ["name": "Deadfall: caught programs",
-                                    "description": "Programs Deadfall caught. They may not connect to anything.",
-                                    "rules": rules]
-        return (try? JSONSerialization.data(withJSONObject: group, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])) ?? Data()
+    static let shortcutsID = "com.apple.shortcuts"
+    var shortcutName = UserDefaults.standard.string(forKey: "shortcutName") {
+        didSet { defaults.set(shortcutName, forKey: "shortcutName") }
     }
 
-    /// Little Snitch opens the rule group and asks before adding it; nothing changes without your yes.
-    func openInLittleSnitch() -> String? {
-        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.snitchID) else { return "Little Snitch isn't installed." }
-        do {
-            try FileManager.default.createDirectory(at: Paths.support, withIntermediateDirectories: true)
-            try Self.lsrules(snitchBlocked).write(to: Self.rulesFile, options: .atomic)
-        } catch { return "Deadfall couldn't write the rules: \(error.localizedDescription)" }
-        NSWorkspace.shared.open([Self.rulesFile], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
-        return nil
+    /// Your shortcuts, by name, from macOS's own `shortcuts` tool.
+    nonisolated static func shortcutNames() -> [String] {
+        sh("/usr/bin/shortcuts", ["list"]).out.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    }
+
+    /// What a shortcut gets as input: a JSON file a shortcut can read with "Get Dictionary from Input".
+    nonisolated static func shortcutInput(_ c: Catch) -> Data {
+        let fields = ["title": c.title, "detail": c.detail, "program": c.program, "rule": c.rule,
+                      "severity": c.severity, "action": c.action, "date": c.date.formatted(.iso8601)]
+        return (try? JSONSerialization.data(withJSONObject: fields, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])) ?? Data()
+    }
+
+    /// Runs the shortcut in the background; the name goes to `shortcuts` as one argument, never through a shell.
+    @discardableResult
+    nonisolated static func runShortcut(_ name: String, with c: Catch) -> Task<Bool, Never> {
+        Task.detached {
+            let input = FileManager.default.temporaryDirectory.appending(path: "deadfall-catch-\(UUID().uuidString).json")
+            defer { try? FileManager.default.removeItem(at: input) }
+            guard (try? shortcutInput(c).write(to: input)) != nil else { return false }
+            return sh("/usr/bin/shortcuts", ["run", name, "--input-path", input.path]).ok
+        }
     }
 
     // MARK: Telegram

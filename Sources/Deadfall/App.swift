@@ -499,12 +499,11 @@ enum SelfTest {
         } else { check(false, "fake internet starts") }
         check(FakeInternet.endpoint("10.0.0.5:8080") != nil && FakeInternet.endpoint("inetsim") == nil, "INetSim addresses are host:port")
 
-        // Integrations: Little Snitch's rule format, Obsidian notes, Telegram tokens
-        let lsr = (try? JSONSerialization.jsonObject(with: Integrations.lsrules(["/Applications/Bad.app/Contents/MacOS/Bad"]))) as? [String: Any]
-        let lsRules = lsr?["rules"] as? [[String: String]] ?? []
-        check(lsr?["name"] is String && lsRules.count == 2 && lsRules.allSatisfy { $0["action"] == "deny" && $0["remote"] == "any"
-              && $0["process"] == "/Applications/Bad.app/Contents/MacOS/Bad" } && Set(lsRules.compactMap { $0["direction"] }) == ["incoming", "outgoing"],
-              "Little Snitch rules deny the caught program both ways")
+        // Integrations: what a shortcut gets, Obsidian notes, Telegram tokens
+        let sc = (try? JSONSerialization.jsonObject(with: Integrations.shortcutInput(.init(title: "T", detail: "D", program: "/a b/c", rule: "decoy",
+                                                                                         severity: "critical", action: "frozen")))) as? [String: String]
+        check(sc?["title"] == "T" && sc?["program"] == "/a b/c" && sc?["action"] == "frozen" && sc?["date"]?.hasSuffix("Z") == true,
+              "a shortcut gets the catch as JSON")
         let vault = dir.appending(path: "Vault"), notes = vault.appending(path: "Deadfall")
         try? FileManager.default.createDirectory(at: vault.appending(path: ".obsidian"), withIntermediateDirectories: true)
         let c = Integrations.Catch(title: #"Stealer: went for "Login Data" / keys"#, detail: "Froze it.", program: "/tmp/a \"b\"", rule: "decoy",

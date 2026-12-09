@@ -425,39 +425,40 @@ private struct AppsSettings: View {
     @State private var token = ""
     @State private var telegramBusy = false
     @State private var telegramNote: String?
-    @State private var snitchNote: String?
+    @State private var shortcutNote: String?
+    @State private var shortcuts: [String] = []
     @State private var obsidianNote: String?
 
     var body: some View {
         @Bindable var i = Integrations.shared
         Form {
             Section {
-                AppHeader(bundleID: Integrations.snitchID, name: "Little Snitch",
-                          detail: "Cut programs Deadfall catches off the network, at the firewall.")
-                if i.snitchInstalled {
-                    Toggle("Add every program Deadfall catches to the list", isOn: $i.snitchAuto)
-                    ForEach(i.snitchBlocked, id: \.self) { p in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(appName(p))
-                                Text(p).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                            }
-                            Spacer()
-                            Button("Remove") { i.unblock(p) }.buttonStyle(.borderless)
-                        }
-                    }
-                    HStack {
-                        Button("Add a program…") { if let exe = pickProgram() { i.block(exe) } }
-                        Spacer()
-                        Button("Open in Little Snitch") { snitchNote = i.openInLittleSnitch() }.disabled(i.snitchBlocked.isEmpty)
-                    }
-                    Text(snitchNote ?? (i.snitchBlocked.isEmpty ? "Nothing on the list yet." :
-                        "Little Snitch shows the rules and asks before adding them. Open them again after the list changes."))
-                        .font(.caption).foregroundStyle(snitchNote == nil ? Color.secondary : Palette.flare)
-                } else {
-                    Text("Little Snitch isn't installed.").foregroundStyle(.secondary)
+                AppHeader(bundleID: Integrations.shortcutsID, name: "Shortcuts",
+                          detail: "Run a shortcut of yours for every catch: text yourself, flash a light, log it anywhere.")
+                Picker("Run for every catch", selection: $i.shortcutName) {
+                    Text("Nothing").tag(String?.none)
+                    ForEach(shortcuts, id: \.self) { Text($0).tag(String?.some($0)) }
+                    if let n = i.shortcutName, !shortcuts.contains(n) { Text(n).tag(String?.some(n)) }
                 }
+                Text("The shortcut gets the catch as a JSON file: title, detail, program, rule, severity, action and date. Read it with Get Dictionary from Input.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button("New shortcut…") { NSWorkspace.shared.open(URL(string: "shortcuts://create-shortcut")!) }
+                    Button("Refresh list") { loadShortcuts() }
+                    Spacer()
+                    Button("Run it with a test catch") {
+                        guard let n = i.shortcutName else { return }
+                        shortcutNote = "Running…"
+                        let run = Integrations.runShortcut(n, with: .init(title: "Deadfall test catch", detail: "This is how a catch will look.",
+                                                                          program: "/Applications/Example.app/Contents/MacOS/Example",
+                                                                          rule: "decoy", severity: "critical", action: "frozen"))
+                        Task { shortcutNote = await run.value ? "It ran." : "It didn't run. Open it in Shortcuts to see why." }
+                    }
+                    .disabled(i.shortcutName == nil)
+                }
+                if let n = shortcutNote { Text(n).font(.caption).foregroundStyle(.secondary) }
             }
+            .task { loadShortcuts() }
 
             Section {
                 AppHeader(bundleID: "ru.keepcoder.Telegram", name: "Telegram",
@@ -529,14 +530,7 @@ private struct AppsSettings: View {
         .formStyle(.grouped)
     }
 
-    private func pickProgram() -> String? {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.applicationBundle, .unixExecutable]
-        panel.directoryURL = URL(filePath: "/Applications")
-        panel.message = "Choose a program Little Snitch should cut off."
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
-        return url.pathExtension == "app" ? Bundle(url: url)?.executableURL?.path : url.path
-    }
+    private func loadShortcuts() { Task.detached { let names = Integrations.shortcutNames(); await MainActor.run { shortcuts = names } } }
 
     private func pickFolder() -> URL? {
         let panel = NSOpenPanel()

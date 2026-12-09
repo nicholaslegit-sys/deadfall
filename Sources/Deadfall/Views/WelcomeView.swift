@@ -34,8 +34,8 @@ struct WelcomeView: View {
                   kind: .essential, done: model.openAtLogin),
             .init(id: "drill", title: "Run the fire drill", detail: "Harmless fake malware tries thirteen tricks, and you watch each one get caught.",
                   kind: .recommended, done: UserDefaults.standard.bool(forKey: "drillRan")),
-            .init(id: "apps", title: "Send catches to Telegram, Obsidian or Little Snitch", detail: "A message on your phone, a note in your vault, a block at the firewall.",
-                  kind: .optional, done: i.telegramReady || i.obsidianFolder != nil || !i.snitchBlocked.isEmpty),
+            .init(id: "apps", title: "Send catches to Telegram, Obsidian or Shortcuts", detail: "A message on your phone, a note in your vault, or any shortcut you like.",
+                  kind: .optional, done: i.telegramReady || i.obsidianFolder != nil || i.shortcutName != nil),
             .init(id: "intel", title: "Add a VirusTotal key", detail: "Free. Lets Deadfall ask dozens of engines about a file it isn't sure of.",
                   kind: .optional, done: Secrets.get("virustotal") != nil),
         ]
