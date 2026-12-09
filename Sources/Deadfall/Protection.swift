@@ -335,8 +335,9 @@ final class Protection {
             if i.frozen && tripwire.alarm == .fullScreen && resolutions[i.id] == nil {
                 Alarm.show(i, protection: self)
             } else if i.level >= .medium {
+                let caught = i.frozen || i.action == "ended"
                 notify(i.title, i.frozen ? "Deadfall froze it. Open Deadfall to decide what happens next."
-                                : i.action == "ended" ? "Deadfall ended it. " + i.detail : i.detail)
+                                : caught ? "Deadfall ended it. " + i.detail : i.detail, caught: caught)
             }
         }
     }
@@ -488,10 +489,11 @@ final class Protection {
     }
 }
 
-func notify(_ title: String, _ body: String) {
+/// `caught` plays Deadfall's own sound, made by scripts/make-sound.swift, for something it froze or ended.
+func notify(_ title: String, _ body: String, caught: Bool = false) {
     let c = UNMutableNotificationContent()
     c.title = title
     c.body = body
-    c.sound = .default
+    c.sound = caught ? UNNotificationSound(named: UNNotificationSoundName("Tripped.caf")) : .default
     UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
 }

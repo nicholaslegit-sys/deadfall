@@ -582,6 +582,11 @@ enum SelfTest {
             }
         }
 
+        if Bundle.main.url(forResource: "deadfalld", withExtension: nil) != nil {      // running from the built app
+            let sound = Bundle.main.url(forResource: "Tripped", withExtension: "caf").flatMap { NSSound(contentsOf: $0, byReference: true) }
+            check((0.5..<30).contains(sound?.duration ?? 0), "the caught-bait sound ships, short enough for a notification")
+        }
+
         if let helper = Bundle.main.url(forResource: "deadfalld", withExtension: nil) {
             let req = Protection.helperRequirement(helper) ?? ""
             let v = Process()

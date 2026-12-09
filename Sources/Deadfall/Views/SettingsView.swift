@@ -67,6 +67,8 @@ private struct TripwireSettings: View {
                         Text("Notification").tag(Tripwire.Alarm.notification)
                         Text("Full-screen red alert").tag(Tripwire.Alarm.fullScreen)
                     }
+                    Button("Play sound", systemImage: "speaker.wave.2.fill") { NSSound(named: "Tripped")?.play() }.labelStyle(.iconOnly)
+                        .help("The sound Deadfall plays when it catches something")
                     Button("Preview full screen") { Alarm.show(Alarm.sample, protection: p, preview: true) }
                 }
             } footer: {

@@ -177,6 +177,7 @@ enum Alarm {
         w.setFrame(screen.frame, display: true)
         w.makeKeyAndOrderFront(nil)
         NSApp.activate()
+        NSSound(named: "Tripped")?.play()
         panel = w
     }
 

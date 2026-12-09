@@ -19,6 +19,7 @@ cp "$BIN/deadfalld" "$APP/Contents/Resources/deadfalld"
 cp "$BIN/deadfall-drill" "$APP/Contents/Resources/deadfall-drill"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 [ -f Resources/AppIcon.icns ] && cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+[ -f Resources/Tripped.caf ] && cp Resources/Tripped.caf "$APP/Contents/Resources/Tripped.caf"
 
 IDENTITY="${DEADFALL_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/Apple Development/{print $2; exit}')}"
 IDENTITY="${IDENTITY:--}"
