@@ -66,7 +66,7 @@ final class Drill {
         let start = Date().addingTimeInterval(-2)
         func helper(_ rule: String) -> String? {
             guard let i = p.incidents.first(where: { $0.rule == rule && $0.date >= start }) else { return nil }
-            p.settle(i, as: "drill")
+            p.settle(i.id, as: "drill")
             return (i.frozen ? "Frozen by the helper: " : "Flagged by the helper: ") + i.title + "."
         }
         var pid: pid_t = 0, started = false

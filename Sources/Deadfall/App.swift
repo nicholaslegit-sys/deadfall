@@ -23,6 +23,10 @@ struct DeadfallApp: App {
         .windowBackgroundDragBehavior(.enabled)
         .defaultSize(width: 1160, height: 780)
 
+        Settings {
+            SettingsView().environment(model)
+        }
+
         MenuBarExtra {
             MenuBarPanel().environment(model)
         } label: {
@@ -520,6 +524,61 @@ enum SelfTest {
                 check(Set(Cage.taken(home: home)) == ["Chrome passwords", "Chrome encryption key", "Exodus wallet", "SSH key", "AWS keys"],
                       "the cage reports exactly what the caged app read, nothing else (\(Cage.taken(home: home)))")
                 try? FileManager.default.removeItem(at: home)
+            }
+        }
+
+        // Tripwire settings: decoys, bait you place, and what reaches the helper
+        MainActor.assumeIsolated {
+            let fm = FileManager.default
+            let bait = dir.appending(path: "bait")
+            for c in Decoy.Content.allCases {
+                let d = Decoy(id: "t-\(c)", label: "t", symbol: "x", group: "Your bait", relativePath: bait.appending(path: "\(c)").path, content: c)
+                check(d.create() && fm.fileExists(atPath: d.path) && d.ours, "decoy \(c) is written")
+                check(((try? fm.contentsOfDirectory(atPath: bait.path)) ?? []).allSatisfy { !$0.hasPrefix(".deadfall-") }, "decoy \(c) leaves no temp file")
+                let used = (try? fm.attributesOfItem(atPath: d.path)[.modificationDate] as? Date) ?? Date()
+                check(-used.timeIntervalSinceNow > 86_400, "decoy \(c) looks like it's been in use")
+                let size = (try? fm.attributesOfItem(atPath: d.path)[.size] as? Int) ?? 0
+                check(size > 100, "decoy \(c) has realistic content (\(size) bytes)")
+                d.remove()
+                check(!fm.fileExists(atPath: d.path) && !Decoy.created.contains(d.path), "decoy \(c) is removed")
+            }
+            let real = bait.appending(path: "real.txt")
+            try? "mine".write(to: real, atomically: true, encoding: .utf8)
+            let r = Decoy(id: "t-real", label: "t", symbol: "x", group: "Your bait", relativePath: real.path, content: .secrets)
+            check(!r.create() && !r.create(replacing: true) && (try? String(contentsOf: real, encoding: .utf8)) == "mine", "a real file is never replaced by bait")
+            check(Set(Decoy.catalog.map(\.id)).count == Decoy.catalog.count && Decoy.catalog.count >= 16, "decoy catalog ids are unique")
+            check(Persona.current.email.contains("@") && Persona.current.sites.count == 4, "this Mac has its own decoy persona")
+            check(TrustedApp.owner(of: "/Applications/Foo.app/Contents/Frameworks/Foo Helper.app/Contents/MacOS/Foo Helper") == "/Applications/Foo.app"
+                  && TrustedApp.owner(of: "/usr/local/bin/x") == "/usr/local/bin/x", "trust goes to the outer app")
+            let aws = Decoy.catalog.first { $0.id == "aws" }!, kube = Decoy.catalog.first { $0.id == "kube" }!
+            check(Tripwire.canaryProblem("[default]\naws_access_key_id = AKIAABCDEFGHIJKLMNOP\naws_secret_access_key = abc\n", for: aws) == nil
+                  && Tripwire.canaryProblem("hello", for: aws) != nil
+                  && Tripwire.canaryProblem("apiVersion: v1\nclusters:\n- x\nusers:\n- y", for: kube) == nil, "canary keys are checked before use")
+
+            var t = Tripwire()
+            t.customGuards = [GuardedFile(id: "g", label: "notes", root: bait.path + "/", custom: true)]
+            t.guardApps["g"] = [TrustedApp(path: "/Applications/Safari.app", team: "")]
+            t.trusted = [TrustedApp(path: "/Applications/Backup.app", team: "ABCDE12345")]
+            t.response = .askThenEnd
+            t.endAfterMinutes = 5
+            t.learnUntil = Date(timeIntervalSince1970: 2_000_000_000)
+            let args = t.helperArgs(decoys: ["/Users/u/.aws/credentials"])
+            check(!args.joined().contains("Exodus") || fm.fileExists(atPath: "/Applications/Exodus.app"), "a wallet guard is sent only when that wallet is here")
+            var off = t
+            off.disabledGuards = ["g"]
+            check(!off.helperArgs(decoys: []).joined().contains(bait.path), "a guard switched off isn't sent")
+            off.response = .alert
+            check(off.helperArgs(decoys: []).contains("alert"), "alert-only reaches the helper")
+            if let helper = Bundle.main.url(forResource: "deadfalld", withExtension: nil) {
+                let out = sh(helper.path, args + ["--check-config"]).out
+                let c = (try? JSONSerialization.jsonObject(with: Data(out.utf8))) as? [String: Any] ?? [:]
+                let guards = c["guards"] as? [[String: Any]] ?? []
+                check(c["decoys"] as? [String] == ["/Users/u/.aws/credentials"] && c["endAfter"] as? Double == 300
+                      && c["alertUntil"] as? Double == 2_000_000_000 && c["response"] as? String == "freeze"
+                      && (c["trusted"] as? [[String]])?.first == ["/Applications/Backup.app", "ABCDE12345"]
+                      && guards.contains { $0["root"] as? String == bait.path + "/" && $0["apps"] as? [String] == ["/Applications/Safari.app"] }
+                      && guards.contains { ($0["root"] as? String ?? "").hasSuffix("/Library/Keychains/") && $0["anySigned"] as? Bool == true },
+                      "the helper reads Tripwire settings exactly as the app writes them (\(out))")
             }
         }
 

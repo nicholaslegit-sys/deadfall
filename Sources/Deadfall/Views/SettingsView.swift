@@ -1,0 +1,417 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+
+struct SettingsView: View {
+    var body: some View {
+        TabView {
+            Tab("Tripwire", systemImage: "scope") { TripwireSettings() }
+            Tab("Guarded files", systemImage: "lock.doc.fill") { GuardedSettings() }
+            Tab("General", systemImage: "gearshape") { GeneralSettings() }
+        }
+        .frame(width: 660, height: 640)
+    }
+}
+
+/// Settings reach the root helper only when it's reinstalled, which takes the admin password.
+private struct ApplyBanner: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        let p = model.protection
+        if p.needsApply {
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: "slider.horizontal.3").foregroundStyle(Palette.brass).font(.title2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Changes take effect when you apply them.").font(.headline)
+                        Text("macOS asks for your password once.").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if p.busy { ProgressView().controlSize(.small) }
+                    Button("Apply") { Task { await p.turnOn() } }.buttonStyle(.glassProminent).disabled(p.busy)
+                }
+                if let m = p.message { Text(m).foregroundStyle(Palette.flare) }
+            }
+        } else if p.state == .off {
+            Section {
+                Label("These take effect when you turn on real-time protection.", systemImage: "info.circle").foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+// MARK: - Tripwire
+
+private struct TripwireSettings: View {
+    @Environment(AppModel.self) private var model
+    @State private var canaryFor: Decoy?
+    @State private var problem: String?
+
+    var body: some View {
+        @Bindable var p = model.protection
+        let t = p.tripwire
+        Form {
+            ApplyBanner()
+
+            Section {
+                Picker("When something trips", selection: $p.tripwire.response) {
+                    ForEach(Tripwire.Response.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.radioGroup)
+                if t.response == .askThenEnd {
+                    Stepper("End it after \(t.endAfterMinutes) minute\(t.endAfterMinutes == 1 ? "" : "s") with no answer",
+                            value: $p.tripwire.endAfterMinutes, in: 1...240)
+                }
+                HStack {
+                    Picker("Alarm", selection: $p.tripwire.alarm) {
+                        Text("Notification").tag(Tripwire.Alarm.notification)
+                        Text("Full-screen red alert").tag(Tripwire.Alarm.fullScreen)
+                    }
+                    Button("Preview full screen") { Alarm.show(Alarm.sample, protection: p, preview: true) }
+                }
+            } footer: {
+                Text(t.response == .alert ? "Nothing is frozen. You get an alert and decide yourself."
+                     : t.response == .end ? "Ends the process and everything it started, without asking. Strongest, but a false alarm closes an app."
+                     : "Frozen processes stay paused, using no CPU and sending nothing, until you choose.")
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("Learning mode") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if t.learning, let u = t.learnUntil {
+                            Text("Learning until \(u.formatted(date: .abbreviated, time: .shortened)).").font(.headline)
+                            Text("Deadfall alerts but freezes nothing. Each alert from an app you know offers Trust this app.").foregroundStyle(.secondary)
+                        } else {
+                            Text("Alert only, for a day.").font(.headline)
+                            Text("Finds the apps on this Mac that read these files for a good reason, such as a backup tool, before anything gets frozen.").foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if t.learning {
+                        Button("Stop learning") { p.tripwire.learnUntil = nil }
+                    } else {
+                        Button("Learn for 24 hours") { p.tripwire.learnUntil = Date().addingTimeInterval(86_400) }
+                    }
+                }
+            }
+
+            decoys(p)
+            trusted(p)
+        }
+        .formStyle(.grouped)
+        .sheet(item: $canaryFor) { d in CanarySheet(decoy: d) }
+        .alert("Couldn't add that", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            Button("OK") {}
+        } message: { Text(problem ?? "") }
+    }
+
+    @ViewBuilder private func decoys(_ p: Protection) -> some View {
+        let groups = ["Browsers", "Wallets", "Developer keys", "Messaging", "Your bait"]
+        ForEach(groups, id: \.self) { group in
+            let items = p.decoys.filter { $0.group == group }
+            if !items.isEmpty {
+                Section {
+                    ForEach(items) { d in decoyRow(d, p) }
+                } header: {
+                    if group == groups[0] {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Decoys").font(.title3.weight(.semibold))
+                            Text("Each belongs to \(Persona.current.name), a made-up person unique to this Mac, so stealers can't recognize Deadfall's bait by its contents.")
+                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                .padding(.bottom, 6)
+                            Text(group)
+                        }
+                    } else {
+                        Text(group)
+                    }
+                }
+            }
+        }
+        Section {
+            Menu("Add your own bait…") {
+                ForEach(Bait.all, id: \.title) { b in Button(b.title) { add(b, p) } }
+            }
+            .fixedSize()
+        } footer: {
+            Text("Put it where you'd keep such a file but never open it yourself. A folder a cloud drive syncs works once you trust that drive's app.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func decoyRow(_ d: Decoy, _ p: Protection) -> some View {
+        let fm = FileManager.default
+        let on = Binding(get: { !p.tripwire.disabledDecoys.contains(d.id) && !d.conflicts },
+                         set: { if $0 { p.tripwire.disabledDecoys.remove(d.id) } else { p.tripwire.disabledDecoys.insert(d.id) } })
+        let status = d.conflicts ? "Its app is on this Mac, so this decoy stays off."
+            : (fm.fileExists(atPath: d.path) && !d.ours) ? "A real file is there, so Deadfall leaves it alone."
+            : d.ours ? (p.tripwire.canaries[d.id] != nil ? "Set, with your canary key" : "Set")
+            : "Placed when protection is on"
+        return HStack(spacing: 12) {
+            Image(systemName: d.symbol).frame(width: 22).foregroundStyle(d.conflicts ? Palette.dusk : Palette.cyan)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(d.label)
+                Text(d.shown).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Text(status).font(.caption).foregroundStyle(.tertiary)
+            }
+            Spacer()
+            if d.takesCanary && !d.conflicts {
+                Button(p.tripwire.canaries[d.id] == nil ? "Canary key…" : "Edit canary…") { canaryFor = d }.controlSize(.small)
+            }
+            if d.group == "Your bait" {
+                Button("Remove") {
+                    d.remove()
+                    p.tripwire.customDecoys.removeAll { $0.id == d.id }
+                }
+                .controlSize(.small)
+            } else {
+                Toggle("", isOn: on).labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(d.conflicts)
+            }
+        }
+    }
+
+    private func add(_ b: Bait, _ p: Protection) {
+        let panel = NSSavePanel()
+        panel.title = "Where should the bait go?"
+        panel.nameFieldStringValue = b.name
+        panel.directoryURL = Paths.home.appending(path: "Documents")
+        panel.showsHiddenFiles = true
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard !FileManager.default.fileExists(atPath: url.path) else {
+            problem = "Something is already at \(url.lastPathComponent). Deadfall never replaces a real file with bait."
+            return
+        }
+        let d = Decoy(id: "custom-" + UUID().uuidString, label: b.title + ": " + url.lastPathComponent, symbol: b.symbol,
+                      group: "Your bait", relativePath: url.path, content: b.content)
+        if d.create() { p.tripwire.customDecoys.append(d) } else { problem = "Deadfall couldn't write to that folder." }
+    }
+
+    @ViewBuilder private func trusted(_ p: Protection) -> some View {
+        Section {
+            if p.tripwire.trusted.isEmpty {
+                Text("None yet. Backup and sync tools that copy your whole home folder belong here.").foregroundStyle(.secondary)
+            }
+            ForEach(p.tripwire.trusted) { a in
+                AppRow(app: a) { p.tripwire.trusted.removeAll { $0 == a } }
+            }
+            Button("Add an app…") {
+                if let a = pickApp() { if !p.tripwire.trusted.contains(a) { p.tripwire.trusted.append(a) } }
+                else if pickedBroken { problem = "That app's signature is broken, so Deadfall can't tell it apart from a tampered copy." }
+            }
+        } header: {
+            Text("Trusted apps")
+        } footer: {
+            Text("They may read decoys, browser passwords and guarded files. Trust is tied to the developer who signed the app, so a different program at the same place isn't trusted.")
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Templates for bait you place yourself.
+private struct Bait {
+    let title: String, name: String, symbol: String, content: Decoy.Content
+    static let all = [
+        Bait(title: "Passwords note", name: "Passwords.txt", symbol: "note.text", content: .secrets),
+        Bait(title: "Wallet recovery file", name: "wallet backup.json", symbol: "bitcoinsign.circle", content: .electrum),
+        Bait(title: "SSH private key", name: "id_ed25519_backup", symbol: "terminal.fill", content: .ssh),
+        Bait(title: "AWS keys", name: "aws-credentials-old", symbol: "cloud.fill", content: .aws),
+        Bait(title: "Kubernetes config", name: "kubeconfig-prod", symbol: "helm", content: .kube),
+    ]
+}
+
+@MainActor private var pickedBroken = false
+
+/// Picks an app or a program and pins it to its signer. nil when cancelled or the signature is broken.
+@MainActor private func pickApp() -> TrustedApp? {
+    pickedBroken = false
+    let panel = NSOpenPanel()
+    panel.title = "Choose an app or program"
+    panel.allowedContentTypes = [.application, .unixExecutable]
+    panel.directoryURL = URL(fileURLWithPath: "/Applications")
+    panel.treatsFilePackagesAsDirectories = false
+    guard panel.runModal() == .OK, let url = panel.url else { return nil }
+    guard let a = TrustedApp.from(url.path) else { pickedBroken = true; return nil }
+    return a
+}
+
+private struct AppRow: View {
+    let app: TrustedApp
+    let remove: () -> Void
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: app.path)).resizable().frame(width: 24, height: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(app.name)
+                Text(app.pinned ? "Signed by developer \(app.team)" : "No developer signature: trusted by its location only")
+                    .font(.caption).foregroundStyle(app.pinned ? Color.secondary : Palette.brass)
+            }
+            Spacer()
+            Button("Remove", action: remove).controlSize(.small)
+        }
+    }
+}
+
+private struct CanarySheet: View {
+    let decoy: Decoy
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+
+    var body: some View {
+        let p = model.protection
+        let problem = text.isEmpty ? nil : Tripwire.canaryProblem(text, for: decoy)
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Canary key for \(decoy.label)").font(.title2.weight(.semibold))
+            Text("A canary key is a real-looking credential that does nothing except tell you when someone tries it. If a stealer takes your decoy and uses the key, you get an email, even if it slipped past Deadfall.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Link("Make a free one at canarytokens.org", destination: URL(string: "https://canarytokens.org/generate")!)
+            Text("Choose \(decoy.content == .aws ? "AWS API key" : "Kubeconfig"), then paste what it gives you here.").font(.callout).foregroundStyle(.secondary)
+            TextEditor(text: $text)
+                .font(.callout.monospaced())
+                .frame(height: 180)
+                .scrollContentBackground(.hidden)
+                .padding(6)
+                .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary))
+            if let problem { Text(problem).font(.callout).foregroundStyle(Palette.flare) }
+            HStack {
+                if p.tripwire.canaries[decoy.id] != nil {
+                    Button("Use fake keys again") { save(nil) }
+                }
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save") { save(text) }.keyboardShortcut(.defaultAction).buttonStyle(.glassProminent)
+                    .disabled(text.isEmpty || problem != nil)
+            }
+        }
+        .padding(24)
+        .frame(width: 560)
+        .onAppear { text = p.tripwire.canaries[decoy.id] ?? "" }
+    }
+
+    /// The decoy is rewritten beside itself and renamed into place, so the helper doesn't see Deadfall open it.
+    private func save(_ key: String?) {
+        model.protection.tripwire.canaries[decoy.id] = key.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) + "\n" }
+        if decoy.ours { decoy.create(replacing: true) }
+        dismiss()
+    }
+}
+
+// MARK: - Guarded files
+
+private struct GuardedSettings: View {
+    @Environment(AppModel.self) private var model
+    @State private var problem: String?
+
+    var body: some View {
+        let p = model.protection
+        Form {
+            ApplyBanner()
+            Section {
+                ForEach(GuardedFile.builtIn) { g in row(g, p) }
+            } header: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Guarded files").font(.title3.weight(.semibold))
+                    Text("Your real secrets. Only the app they belong to, and Apple's own services, may open them; anything else is frozen. Apple's copy and script tools, such as cp, osascript, curl and python, count as outsiders, because stealers use them.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.bottom, 6)
+            }
+            Section("Yours") {
+                ForEach(p.tripwire.customGuards) { g in row(g, p) }
+                Button("Guard a file or folder…") { addGuard(p) }
+            }
+        }
+        .formStyle(.grouped)
+        .alert("Couldn't add that", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+            Button("OK") {}
+        } message: { Text(problem ?? "") }
+    }
+
+    private func row(_ g: GuardedFile, _ p: Protection) -> some View {
+        let present = g.present
+        let on = Binding(get: { !p.tripwire.disabledGuards.contains(g.id) && present },
+                         set: { if $0 { p.tripwire.disabledGuards.remove(g.id) } else { p.tripwire.disabledGuards.insert(g.id) } })
+        let apps = p.tripwire.guardApps[g.id] ?? []
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 12) {
+                Image(systemName: g.symbol).frame(width: 22).foregroundStyle(present ? Palette.lichen : Palette.dusk)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(g.label.prefix(1).uppercased() + g.label.dropFirst())
+                    Text(g.shown).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    Text(!present ? "Not on this Mac" : "Only " + (g.custom ? GuardedFile.list(apps.map(\.name) + ["Apple's own services"]) : g.allowed) + " may read it")
+                        .font(.caption).foregroundStyle(.tertiary)
+                }
+                Spacer()
+                if g.custom {
+                    Button("Allow an app…") {
+                        guard let a = pickApp() else {
+                            if pickedBroken { problem = "That app's signature is broken, so Deadfall can't tell it apart from a tampered copy." }
+                            return
+                        }
+                        if !apps.contains(a) { p.tripwire.guardApps[g.id, default: []].append(a) }
+                    }
+                    .controlSize(.small)
+                    Button("Remove") {
+                        p.tripwire.customGuards.removeAll { $0.id == g.id }
+                        p.tripwire.guardApps[g.id] = nil
+                    }
+                    .controlSize(.small)
+                } else {
+                    Toggle("", isOn: on).labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(!present)
+                }
+            }
+            ForEach(apps) { a in
+                AppRow(app: a) { p.tripwire.guardApps[g.id]?.removeAll { $0 == a } }.padding(.leading, 34)
+            }
+        }
+    }
+
+    private func addGuard(_ p: Protection) {
+        let panel = NSOpenPanel()
+        panel.title = "Choose a file or folder to guard"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.showsHiddenFiles = true
+        panel.directoryURL = Paths.home
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let dir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+        let root = url.standardizedFileURL.path + (dir ? "/" : "")
+        let home = Paths.home.path + "/"
+        guard root.hasPrefix(home), root != home else {
+            problem = "Choose something inside your home folder, other than the whole folder: guarding everything would freeze your own apps."
+            return
+        }
+        guard !p.tripwire.guards.contains(where: { $0.path == root }) else { return }
+        p.tripwire.customGuards.append(GuardedFile(id: "custom-" + UUID().uuidString, label: url.lastPathComponent,
+                                                  symbol: dir ? "folder.fill" : "doc.fill", root: root, custom: true))
+    }
+}
+
+// MARK: - General
+
+private struct GeneralSettings: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        @Bindable var s = model.scanner
+        @Bindable var pv = model.privacy
+        let p = model.protection
+        Form {
+            Section("Scanning") {
+                Toggle("Quick scan and update threat intel every day", isOn: Binding(
+                    get: { model.dailyScan && model.dailyUpdate }, set: { model.dailyScan = $0; model.dailyUpdate = $0 }))
+                Toggle("Include ClamAV in scans", isOn: $s.includeClamAV)
+                Toggle("Check new downloads automatically", isOn: Binding(get: { p.watchDownloads }, set: { p.watchDownloads = $0 }))
+            }
+            Section("Alerts") {
+                Toggle("Alert me when something starts using the mic or camera, or an unsigned program watches the keyboard", isOn: $pv.alerts)
+            }
+            Section {
+                Toggle("Open Deadfall at login", isOn: Binding(get: { model.openAtLogin }, set: { model.openAtLogin = $0 }))
+            } footer: {
+                Text("So daily scans and mic and camera alerts keep running after a restart.").foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+    }
+}

@@ -8,11 +8,32 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
 
 - **Tripwire (real-time).** A root helper reads Apple's Endpoint Security stream through `eslogger`. It freezes a process (SIGSTOP on its whole group) when it:
   - opens a decoy;
+  - reads a guarded file without being its own app (see below);
   - reads a browser's password or cookie store without being that browser;
   - fakes a password prompt, tests a login password with `dscl`, or asks the keychain for a browser's Safe Storage key;
   - or does one of nine other things AMOS-, Poseidon- and Banshee-style stealers do.
 
   You then choose: end it, or let it continue.
+- **Tripwire settings (⌘,).**
+  - **Decoys:** 16 of them, grouped as browsers, wallets (Exodus, Electrum, Atomic, Ledger Live, Trezor Suite, Bitcoin Core), developer keys (AWS, SSH, Kubernetes, GitHub CLI, Google Cloud) and messaging (Telegram). Each has its own switch. A decoy stays off when its real app is on the Mac.
+  - **Believable bait:** each Mac gets its own made-up person, with a name, email and sites, and decoys are backdated. Their dates move weekly so they look in use.
+  - **Your own bait:** place a passwords note, wallet file, SSH key, AWS keys or kubeconfig wherever you like.
+  - **Canary keys:** paste a free canarytokens.org AWS key or kubeconfig as a decoy's content. You get an email if a thief tries it, even if it got past Deadfall.
+  - **Decoy rewrites:** Deadfall writes each decoy beside its spot and renames it into place, so it never opens a decoy the helper watches.
+  - **When something trips:** freeze and ask (the default), freeze then end it after N minutes with no answer, alert only, or end it at once.
+  - **Alarm:** a notification, or a full-screen red alert.
+  - **Learning mode:** alerts only for 24 hours. Alerts about decoys, guarded files and browser stores offer **Trust this app**.
+  - **Trusted apps,** such as backup tools, may read decoys, browser stores and guarded files. Trust is pinned to the developer team that signed the app.
+  - **Applying:** settings reach the root helper when you apply them, with one admin password prompt.
+- **Guarded files.** These are your real secrets, and only their own app and Apple's services may open them:
+  - the login keychain (signed apps may read it too, since many use it through macOS);
+  - Apple Notes;
+  - Telegram (both the Mac app and Telegram Desktop);
+  - Exodus, Electrum, Atomic, Ledger Live, Trezor Suite and Bitcoin Core wallets.
+
+  Each guard applies only when that app is installed. You can guard any file or folder in your home and choose which apps may read it.
+
+  Apple's copy and script tools (`cp`, `osascript`, `curl`, `python3`…) count as outsiders, because stealers drive them.
 - **Ransomware guard.** The same helper freezes any process that rewrites 8 or more files in Documents, Desktop, Pictures or iCloud Drive with ciphertext within 20 seconds. Ciphertext here means high entropy with no known file-format header. Zip-based documents, images, media, hidden folders and Apple's own services don't count.
 - **Cage.** Drop a sketchy app or script on the Cage page to run it inside Apple's own sandbox (`sandbox-exec`), with no entitlement needed.
   - Its home folder is a fake one stocked with trash browser passwords, cookies, keychain, wallets, SSH and AWS keys.

@@ -69,7 +69,7 @@ struct OverviewView: View {
         case .needsAccess: return "The helper needs Full Disk Access before it can see who touches them."
         case .starting: return "The helper is starting up."
         case .failed(let m): return m
-        case .off: return "Turn it on to lay \(p.decoys.filter { !$0.conflicts }.count) decoy password files and wallets where infostealers look, and freeze anything that touches them."
+        case .off: return "Turn it on to lay \(p.enabledDecoys.filter(\.placeable).count) decoy password files and wallets where infostealers look, and freeze anything that touches them."
         }
     }
 
@@ -96,7 +96,7 @@ struct OverviewView: View {
 
     private var snares: some View {
         let p = model.protection
-        let baits = (p.state == .off ? p.decoys.filter { !$0.conflicts } : p.activeDecoys).map { ($0.label, $0.symbol) }
+        let baits = (p.state == .off ? p.enabledDecoys.filter(\.placeable) : p.activeDecoys).map { ($0.label, $0.symbol) }
         let tripped = p.open.first
         let index = tripped.flatMap { i in p.activeDecoys.firstIndex { $0.path == i.target } } ?? baits.count / 2
         let mode: TripwireView.Mode = tripped != nil ? .tripped(index) : p.state == .on ? .armed : p.state == .off ? .packed : .blind

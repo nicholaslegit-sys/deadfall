@@ -3,6 +3,7 @@ import SwiftUI
 enum Behaviors {
     static let all: [(title: String, detail: String, freezes: Bool)] = [
         ("Decoy touched", "Anything opening the bait files below.", true),
+        ("Guarded file read", "Anything but its own app, or a program you trust, reading your keychain, Notes, Telegram session, wallet data or files you guarded.", true),
         ("Browser passwords or cookies read", "Any program other than the browser itself reading Chrome, Firefox, Safari, Brave, Edge, Opera or Vivaldi credential stores.", true),
         ("Fake password prompt", "A script showing a password dialog, the way AMOS and Poseidon capture your login.", true),
         ("Login password tested", "dscl authonly, used to confirm a stolen password works.", true),
@@ -41,10 +42,19 @@ struct RealtimeView: View {
                 default:
                     Button("Turn off") { confirmingOff = true }.buttonStyle(.glass)
                 }
+                SettingsLink { Text("Tripwire settings…") }.buttonStyle(.glass)
                 if p.busy { ProgressView().controlSize(.small) }
             }
             .disabled(p.busy)
             if let m = p.message { Text(m).foregroundStyle(Palette.flare) }
+            if p.needsApply {
+                Ledger {
+                    LedgerRow(symbol: "slider.horizontal.3", tint: Palette.brass, title: "Your Tripwire settings changed.",
+                              value: "The helper keeps its old settings until you apply them. macOS asks for your password once.") {
+                        Button("Apply") { Task { await p.turnOn() } }.buttonStyle(.glassProminent).disabled(p.busy)
+                    }
+                }
+            }
 
             if p.state == .needsAccess { accessSteps }
             incidents
@@ -105,7 +115,8 @@ struct RealtimeView: View {
             VStack(alignment: .leading, spacing: 0) {
                 Divider()
                 ForEach(p.incidents.prefix(60)) { i in
-                    IncidentRow(incident: i, resolution: p.resolutions[i.id]) { end in Task { await p.resolve(i, end: end) } }
+                    IncidentRow(incident: i, resolution: p.resolutions[i.id], trusted: p.trusts(i),
+                                trust: { p.trust(i) }) { end in Task { await p.resolve(i, end: end) } }
                     Divider()
                 }
             }
@@ -171,13 +182,13 @@ struct RealtimeView: View {
     private var decoys: some View {
         let p = model.protection
         return VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(text: "Decoys", detail: "Fake but realistic files in apps you don't use. Nothing legitimate on this Mac opens them, so any reader is suspect.")
+            SectionTitle(text: "Decoys", detail: "Fake but realistic files in apps you don't use. Nothing legitimate on this Mac opens them, so any reader is suspect. Choose them in Tripwire settings.")
             Ledger {
-                ForEach(Array(p.decoys.enumerated()), id: \.element.id) { i, d in
+                ForEach(Array(p.enabledDecoys.enumerated()), id: \.element.id) { i, d in
                     let exists = FileManager.default.fileExists(atPath: d.path)
                     LedgerRow(symbol: d.symbol, tint: d.conflicts ? Palette.flare : (exists ? Palette.rainbow[i % Palette.rainbow.count] : Palette.dusk), title: d.label,
                               value: d.conflicts ? "That app is installed now, so this decoy could catch it. Remove it."
-                                     : "~/" + d.relativePath) {
+                                     : d.shown) {
                         if d.conflicts && exists {
                             Button("Remove") { d.remove() }.buttonStyle(.glass)
                         } else {
@@ -209,7 +220,14 @@ struct RealtimeView: View {
 struct IncidentRow: View {
     let incident: Incident
     let resolution: String?
+    var trusted = false
+    var trust: (() -> Void)? = nil
     let respond: (Bool) -> Void
+
+    /// Rules about reading files, where a false alarm is an app with a good reason; never Apple's tools, which stealers drive.
+    private var trustable: Bool {
+        ["decoy", "guarded-file", "browser-credentials"].contains(incident.rule) && !incident.exe.isEmpty && !incident.platform
+    }
 
     var body: some View {
         let i = incident
@@ -227,13 +245,17 @@ struct IncidentRow: View {
                 Text(i.date.relative).font(.caption).foregroundStyle(.tertiary)
             }
             Spacer(minLength: 12)
-            if i.frozen && resolution == nil {
-                VStack(alignment: .trailing, spacing: 6) {
+            VStack(alignment: .trailing, spacing: 6) {
+                if i.frozen && resolution == nil {
                     Button("End it") { respond(true) }.buttonStyle(.glassProminent).tint(Palette.flare)
                     Button("Let it continue") { respond(false) }.buttonStyle(.glass)
+                } else {
+                    Text(label).foregroundStyle(.secondary)
                 }
-            } else {
-                Text(label).foregroundStyle(.secondary)
+                if trustable, let trust {
+                    if trusted { Text("Trusted").font(.caption).foregroundStyle(.secondary) }
+                    else { Button("Trust this app") { trust() }.buttonStyle(.glass).help("Lets \(appName(i.exe)) read decoys and guarded files once you apply settings") }
+                }
             }
         }
         .padding(.vertical, 12)
@@ -245,7 +267,8 @@ struct IncidentRow: View {
         case "resumed": "Let continue"
         case "gone": "Already gone"
         case "drill": "Fire drill"
-        default: incident.action == "freeze-failed" ? "Couldn't freeze" : "Alert"
+        case "auto-ended": "Ended, no answer"
+        default: incident.action == "freeze-failed" ? "Couldn't freeze" : incident.action == "ended" ? "Ended at once" : "Alert"
         }
     }
 }

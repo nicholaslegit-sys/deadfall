@@ -8,108 +8,211 @@ import Security
 
 /// Bait files placed exactly where infostealers look, in apps this Mac doesn't use,
 /// so nothing legitimate ever opens them.
-struct Decoy: Identifiable {
-    enum Content { case logins, cookies, localState, wallet, electrum, aws, ssh }
+struct Decoy: Identifiable, Codable, Hashable {
+    enum Content: String, Codable, CaseIterable {
+        case logins, cookies, localState, wallet, electrum, aws, ssh, kube, gh, gcloud, ledger, leveldb, telegram, bitcoin, secrets
+    }
 
     let id: String
     let label: String
     let symbol: String
-    let relativePath: String
-    let owner: String?          // installing this app would make the decoy collide with real data
+    let group: String
+    let relativePath: String        // from the home folder, or absolute for bait you placed yourself
+    var owners: [String] = []       // installing any of these would make the decoy collide with real data
     let content: Content
 
-    var path: String { Paths.home.path + "/" + relativePath }
-    var conflicts: Bool { owner.map { FileManager.default.fileExists(atPath: $0) } ?? false }
+    var path: String { relativePath.hasPrefix("/") ? relativePath : Paths.home.path + "/" + relativePath }
+    var shown: String { relativePath.hasPrefix("/") ? (relativePath as NSString).abbreviatingWithTildeInPath : "~/" + relativePath }
+    var conflicts: Bool { owners.contains { FileManager.default.fileExists(atPath: $0) } }
+    var ours: Bool { Self.created.contains(path) }
+    /// Whether turning protection on places it: its app isn't here and no real file is in the way.
+    var placeable: Bool { !conflicts && (ours || !FileManager.default.fileExists(atPath: path)) }
+    /// A canary key only makes sense where real keys of that kind live.
+    var takesCanary: Bool { content == .aws || content == .kube }
 
-    static let all: [Decoy] = [
-        .init(id: "arc-logins", label: "Arc saved passwords", symbol: "key.fill",
-              relativePath: "Library/Application Support/Arc/User Data/Default/Login Data", owner: "/Applications/Arc.app", content: .logins),
-        .init(id: "arc-cookies", label: "Arc cookies", symbol: "globe",
-              relativePath: "Library/Application Support/Arc/User Data/Default/Cookies", owner: "/Applications/Arc.app", content: .cookies),
-        .init(id: "arc-key", label: "Arc encryption key", symbol: "lock.fill",
-              relativePath: "Library/Application Support/Arc/User Data/Local State", owner: "/Applications/Arc.app", content: .localState),
-        .init(id: "yandex-logins", label: "Yandex saved passwords", symbol: "key.fill",
-              relativePath: "Library/Application Support/Yandex/YandexBrowser/Default/Ya Passman Data", owner: "/Applications/Yandex.app", content: .logins),
-        .init(id: "exodus", label: "Exodus wallet seed", symbol: "bitcoinsign.circle.fill",
-              relativePath: "Library/Application Support/Exodus/exodus.wallet/seed.seco", owner: "/Applications/Exodus.app", content: .wallet),
-        .init(id: "electrum", label: "Electrum wallet", symbol: "bitcoinsign.circle",
-              relativePath: ".electrum/wallets/default_wallet", owner: "/Applications/Electrum.app", content: .electrum),
-        .init(id: "aws", label: "AWS access keys", symbol: "cloud.fill",
-              relativePath: ".aws/credentials", owner: "/opt/homebrew/bin/aws", content: .aws),
-        .init(id: "ssh", label: "Old SSH private key", symbol: "terminal.fill",
-              relativePath: ".ssh/id_rsa_legacy", owner: nil, content: .ssh),
-    ]
+    static var created: Set<String> { Set(UserDefaults.standard.stringArray(forKey: "decoysCreated") ?? []) }
+    static func canary(_ id: String) -> String? { Tripwire.saved.canaries[id] }
+
+    static let catalog: [Decoy] = {
+        let arc = "Library/Application Support/Arc/User Data/", support = "Library/Application Support/"
+        func tool(_ name: String) -> [String] { ["/opt/homebrew/bin/" + name, "/usr/local/bin/" + name] }
+        return [
+            .init(id: "arc-logins", label: "Arc saved passwords", symbol: "key.fill", group: "Browsers",
+                  relativePath: arc + "Default/Login Data", owners: ["/Applications/Arc.app"], content: .logins),
+            .init(id: "arc-cookies", label: "Arc cookies", symbol: "globe", group: "Browsers",
+                  relativePath: arc + "Default/Cookies", owners: ["/Applications/Arc.app"], content: .cookies),
+            .init(id: "arc-key", label: "Arc encryption key", symbol: "lock.fill", group: "Browsers",
+                  relativePath: arc + "Local State", owners: ["/Applications/Arc.app"], content: .localState),
+            .init(id: "yandex-logins", label: "Yandex saved passwords", symbol: "key.fill", group: "Browsers",
+                  relativePath: support + "Yandex/YandexBrowser/Default/Ya Passman Data", owners: ["/Applications/Yandex.app"], content: .logins),
+            .init(id: "exodus", label: "Exodus wallet seed", symbol: "bitcoinsign.circle.fill", group: "Wallets",
+                  relativePath: support + "Exodus/exodus.wallet/seed.seco", owners: ["/Applications/Exodus.app"], content: .wallet),
+            .init(id: "electrum", label: "Electrum wallet", symbol: "bitcoinsign.circle", group: "Wallets",
+                  relativePath: ".electrum/wallets/default_wallet", owners: ["/Applications/Electrum.app"], content: .electrum),
+            .init(id: "atomic", label: "Atomic Wallet", symbol: "atom", group: "Wallets",
+                  relativePath: support + "atomic/Local Storage/leveldb/000003.log", owners: ["/Applications/Atomic Wallet.app"], content: .leveldb),
+            .init(id: "ledger", label: "Ledger Live accounts", symbol: "lock.rectangle.stack.fill", group: "Wallets",
+                  relativePath: support + "Ledger Live/app.json", owners: ["/Applications/Ledger Live.app", "/Applications/Ledger Wallet.app"], content: .ledger),
+            .init(id: "trezor", label: "Trezor Suite", symbol: "shield.lefthalf.filled", group: "Wallets",
+                  relativePath: support + "@trezor/suite-desktop/Local Storage/leveldb/000003.log", owners: ["/Applications/Trezor Suite.app"], content: .leveldb),
+            .init(id: "bitcoin", label: "Bitcoin Core wallet", symbol: "bitcoinsign.square.fill", group: "Wallets",
+                  relativePath: support + "Bitcoin/wallets/wallet.dat", owners: ["/Applications/Bitcoin-Qt.app"] + tool("bitcoind"), content: .bitcoin),
+            .init(id: "aws", label: "AWS access keys", symbol: "cloud.fill", group: "Developer keys",
+                  relativePath: ".aws/credentials", owners: tool("aws"), content: .aws),
+            .init(id: "ssh", label: "Old SSH private key", symbol: "terminal.fill", group: "Developer keys",
+                  relativePath: ".ssh/id_rsa_legacy", content: .ssh),
+            .init(id: "kube", label: "Kubernetes config", symbol: "helm", group: "Developer keys",
+                  relativePath: ".kube/config", owners: tool("kubectl") + ["/Applications/Docker.app", "/Applications/OrbStack.app"], content: .kube),
+            .init(id: "gh", label: "GitHub CLI token", symbol: "chevron.left.forwardslash.chevron.right", group: "Developer keys",
+                  relativePath: ".config/gh/hosts.yml", owners: tool("gh"), content: .gh),
+            .init(id: "gcloud", label: "Google Cloud credentials", symbol: "cloud.sun.fill", group: "Developer keys",
+                  relativePath: ".config/gcloud/application_default_credentials.json", owners: tool("gcloud"), content: .gcloud),
+            .init(id: "telegram", label: "Telegram Desktop session", symbol: "paperplane.fill", group: "Messaging",
+                  relativePath: support + "Telegram Desktop/tdata/key_datas", owners: ["/Applications/Telegram Desktop.app", "/Applications/Telegram.app"], content: .telegram),
+        ]
+    }()
 
     func data() -> Data? {
+        if takesCanary, let key = Self.canary(id) { return Data(key.utf8) }
+        let me = Persona.current
         func rand(_ n: Int) -> Data { Data((0..<n).map { _ in UInt8.random(in: 0...255) }) }
         func token(_ n: Int, _ alphabet: String = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") -> String {
             String((0..<n).map { _ in alphabet.randomElement()! })
         }
+        let alnum = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
         let words = ["orbit", "lantern", "maple", "copper", "violet", "harbor", "tundra", "ember", "quartz", "falcon",
-                     "meadow", "signal", "willow", "cobalt", "summit", "pebble"]
+                     "meadow", "signal", "willow", "cobalt", "summit", "pebble", "canyon", "glacier", "saddle", "thistle"]
+        func phrase() -> String { (0..<12).map { _ in words.randomElement()! }.joined(separator: " ") }
+        func json(_ o: Any) -> Data? { try? JSONSerialization.data(withJSONObject: o, options: [.prettyPrinted]) }
         switch content {
         case .logins, .cookies: return nil        // written as SQLite by create()
         case .localState:
-            return try? JSONSerialization.data(withJSONObject: [
-                "os_crypt": ["encrypted_key": "RFBBUEk" + rand(220).base64EncodedString()],
-                "profile": ["info_cache": ["Default": ["name": "Personal", "user_name": "j.ellis@example.com"]]]])
+            return json(["os_crypt": ["encrypted_key": "RFBBUEk" + rand(220).base64EncodedString()],
+                         "profile": ["info_cache": ["Default": ["name": me.name.components(separatedBy: " ")[0], "user_name": me.email]]]])
         case .wallet: return rand(4096)
         case .electrum:
-            return try? JSONSerialization.data(withJSONObject: [
-                "seed_version": 59, "wallet_type": "standard", "use_encryption": false,
-                "keystore": ["type": "bip32", "seed": (0..<12).map { _ in words.randomElement()! }.joined(separator: " "),
-                             "xprv": "xprv9s21ZrQH143K" + token(95, "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")]])
+            return json(["seed_version": 59, "wallet_type": "standard", "use_encryption": false,
+                         "keystore": ["type": "bip32", "seed": phrase(),
+                                      "xprv": "xprv9s21ZrQH143K" + token(95, "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz")]])
         case .aws:
-            return Data("""
-            [default]
-            aws_access_key_id = AKIA\(token(16))
-            aws_secret_access_key = \(rand(30).base64EncodedString())
-            region = us-east-1
-
-            """.utf8)
+            return Data("[default]\naws_access_key_id = AKIA\(token(16))\naws_secret_access_key = \(rand(30).base64EncodedString())\nregion = us-east-1\n".utf8)
         case .ssh:
             let body = rand(1200).base64EncodedString(options: .lineLength64Characters)
             return Data("-----BEGIN OPENSSH PRIVATE KEY-----\n\(body)\n-----END OPENSSH PRIVATE KEY-----\n".utf8)
+        case .kube:
+            let cluster = token(8, "abcdefghijklmnopqrstuvwxyz0123456789")
+            return Data("""
+            apiVersion: v1
+            kind: Config
+            clusters:
+            - cluster:
+                certificate-authority-data: \(rand(600).base64EncodedString())
+                server: https://\(cluster).k8s.\(me.handle).dev:6443
+              name: production
+            contexts:
+            - context:
+                cluster: production
+                user: \(me.handle)-admin
+              name: production
+            current-context: production
+            users:
+            - name: \(me.handle)-admin
+              user:
+                token: \(token(64, alnum))
+
+            """.utf8)
+        case .gh:
+            return Data("github.com:\n    user: \(me.handle)\n    oauth_token: gho_\(token(36, alnum))\n    git_protocol: https\n".utf8)
+        case .gcloud:
+            return json(["type": "authorized_user", "client_id": "\(token(12, "0123456789"))-\(token(32, "abcdefghijklmnopqrstuvwxyz0123456789")).apps.googleusercontent.com",
+                         "client_secret": "GOCSPX-" + token(28, alnum), "refresh_token": "1//0" + token(98, alnum + "-_"), "account": me.email])
+        case .ledger:
+            return json(["data": ["user": ["id": UUID().uuidString.lowercased()], "settings": ["counterValue": "USD", "language": "en"],
+                                  "accounts": "encrypted:" + rand(1800).base64EncodedString()]])
+        case .leveldb:
+            return Data("\u{1}_file://\u{0}\u{1}encryptedMnemonic\u{0}".utf8) + rand(900) + Data("\u{1}_file://\u{0}\u{1}accounts\u{0}".utf8) + rand(1200)
+        case .telegram: return Data("TDF$".utf8) + rand(1500)
+        case .bitcoin:
+            var d = rand(8192)
+            d.replaceSubrange(12..<16, with: [0x62, 0x31, 0x05, 0x00])      // Berkeley DB's B-tree magic, as in wallet.dat
+            return d
+        case .secrets:
+            return Data("""
+            Accounts, keep safe
+
+            Email: \(me.email)
+            Password: \(token(4, "ABCDEFGHJKLMNPQRSTUVWXYZ"))\(token(6, "abcdefghijkmnopqrstuvwxyz"))!\(Int.random(in: 10...99))
+            Coinbase 2FA backup: \(token(16))
+            Wallet recovery phrase: \(phrase())
+
+            """.utf8)
         }
     }
 
-    /// Creates the decoy unless a real file is already there. Returns whether the decoy exists afterwards.
+    /// Places the decoy unless a real file is there. It's written beside its spot and renamed into place, so the
+    /// helper, which watches the spot for opens, never sees Deadfall itself open it. Returns whether it exists afterwards.
     @discardableResult
-    func create() -> Bool {
+    func create(replacing: Bool = false) -> Bool {
         let fm = FileManager.default
         let url = URL(fileURLWithPath: path)
-        var ours = Set(UserDefaults.standard.stringArray(forKey: "decoysCreated") ?? [])
-        if fm.fileExists(atPath: path) { return ours.contains(path) }       // never overwrite real data
+        if fm.fileExists(atPath: path) && !(ours && replacing) { return ours }       // never overwrite real data
         try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let tmp = url.deletingLastPathComponent().appending(path: ".deadfall-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: tmp) }
+        let me = Persona.current
+        func blob(_ n: Int) -> Data { Data("v10".utf8) + Data((0..<n).map { _ in UInt8.random(in: 0...255) }) }
         switch content {
         case .logins:
-            writeSQLite(url, ["CREATE TABLE logins(origin_url TEXT, username_value TEXT, password_value BLOB, date_created INTEGER)"],
-                        rows: [("https://accounts.google.com/", "j.ellis@example.com"), ("https://www.coinbase.com/", "jellis"),
-                               ("https://github.com/login", "jellis-dev")].map { site, user in
-                            ("INSERT INTO logins VALUES(?,?,?,?)", [site, user, Data("v10".utf8) + Data((0..<32).map { _ in UInt8.random(in: 0...255) }), 13_380_000_000_000_000])
-                        })
+            writeSQLite(tmp, ["CREATE TABLE logins(origin_url TEXT, username_value TEXT, password_value BLOB, date_created INTEGER)"],
+                        rows: me.sites.map { ("INSERT INTO logins VALUES(?,?,?,?)", ["https://\($0)/", $0.contains("github") ? me.handle : me.email, blob(32), 13_380_000_000_000_000]) })
         case .cookies:
-            writeSQLite(url, ["CREATE TABLE cookies(host_key TEXT, name TEXT, encrypted_value BLOB, path TEXT, expires_utc INTEGER)"],
-                        rows: [".google.com", ".coinbase.com", ".github.com"].map { host in
-                            ("INSERT INTO cookies VALUES(?,?,?,?,?)", [host, "session", Data("v10".utf8) + Data((0..<48).map { _ in UInt8.random(in: 0...255) }), "/", 13_400_000_000_000_000])
-                        })
+            writeSQLite(tmp, ["CREATE TABLE cookies(host_key TEXT, name TEXT, encrypted_value BLOB, path TEXT, expires_utc INTEGER)"],
+                        rows: me.sites.map { ("INSERT INTO cookies VALUES(?,?,?,?,?)", ["." + $0.replacingOccurrences(of: "www.", with: ""), "session", blob(48), "/", 13_400_000_000_000_000]) })
         default:
-            guard let d = data() else { return false }
-            fm.createFile(atPath: path, contents: d, attributes: [.posixPermissions: content == .ssh ? 0o600 : 0o644])
+            let secret: [Content] = [.ssh, .aws, .kube, .gh, .gcloud, .secrets]
+            guard let d = data(), fm.createFile(atPath: tmp.path, contents: d, attributes: [.posixPermissions: secret.contains(content) ? 0o600 : 0o644])
+            else { return false }
         }
-        guard fm.fileExists(atPath: path) else { return false }
-        ours.insert(path)
-        UserDefaults.standard.set(Array(ours), forKey: "decoysCreated")
+        guard fm.fileExists(atPath: tmp.path), rename(tmp.path, path) == 0 else { return false }
+        let used = Date().addingTimeInterval(-.random(in: 2...60) * 86_400)            // looks like it's been in use a while
+        try? fm.setAttributes([.modificationDate: used, .creationDate: used.addingTimeInterval(-.random(in: 30...400) * 86_400)], ofItemAtPath: path)
+        UserDefaults.standard.set(Array(Self.created.union([path])), forKey: "decoysCreated")
         return true
     }
 
-    func remove() {
-        var ours = Set(UserDefaults.standard.stringArray(forKey: "decoysCreated") ?? [])
-        guard ours.contains(path) else { return }
-        try? FileManager.default.removeItem(atPath: path)
-        ours.remove(path)
-        UserDefaults.standard.set(Array(ours), forKey: "decoysCreated")
+    /// Real wallets and browser files change as they're used; nudging the decoys' dates keeps them looking lived-in.
+    func freshen() {
+        guard ours else { return }
+        try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-.random(in: 0...3) * 86_400)], ofItemAtPath: path)
     }
+
+    func remove() {
+        guard ours else { return }
+        try? FileManager.default.removeItem(atPath: path)
+        UserDefaults.standard.set(Array(Self.created.subtracting([path])), forKey: "decoysCreated")
+    }
+}
+
+/// The made-up person the decoys belong to, different on every Mac, so the bait can't be recognized by its contents.
+struct Persona: Codable {
+    let name: String
+    let email: String
+    let handle: String
+    let sites: [String]
+
+    static let current: Persona = {
+        if let d = UserDefaults.standard.data(forKey: "decoyPersona"), let p = try? JSONDecoder().decode(Persona.self, from: d) { return p }
+        let first = ["Jordan", "Avery", "Morgan", "Riley", "Casey", "Quinn", "Taylor", "Rowan", "Elliot", "Harper", "Sam", "Jamie"].randomElement()!
+        let last = ["Ellis", "Navarro", "Brooks", "Whitaker", "Lindqvist", "Okafor", "Moreau", "Castillo", "Hale", "Sato", "Fischer", "Reyes"].randomElement()!
+        let n = Int.random(in: 7...98)
+        let p = Persona(name: "\(first) \(last)",
+                        email: "\(first).\(last)\(n)@\(["gmail.com", "icloud.com", "outlook.com", "proton.me"].randomElement()!)".lowercased(),
+                        handle: "\(first.prefix(1))\(last)\(n)".lowercased(),
+                        sites: Array(["accounts.google.com", "www.coinbase.com", "github.com", "www.binance.com", "www.kraken.com",
+                                      "login.live.com", "www.paypal.com", "www.amazon.com", "app.uniswap.org", "x.com"].shuffled().prefix(4)))
+        UserDefaults.standard.set(try? JSONEncoder().encode(p), forKey: "decoyPersona")
+        return p
+    }()
 }
 
 // MARK: - Incidents written by the root helper
@@ -151,9 +254,22 @@ final class Protection {
         didSet { UserDefaults.standard.set(watchDownloads, forKey: "watchDownloads"); configureDownloadWatch() }
     }
 
-    let decoys = Decoy.all
-    var activeDecoys: [Decoy] { decoys.filter { FileManager.default.fileExists(atPath: $0.path) && !$0.conflicts } }
+    var tripwire = Tripwire.saved { didSet { tripwire.save() } }
+    var decoys: [Decoy] { Decoy.catalog + tripwire.customDecoys }
+    var enabledDecoys: [Decoy] { decoys.filter { !tripwire.disabledDecoys.contains($0.id) } }
+    var activeDecoys: [Decoy] { decoys.filter { $0.ours && !$0.conflicts && FileManager.default.fileExists(atPath: $0.path) } }
     var open: [Incident] { incidents.filter { $0.frozen && resolutions[$0.id] == nil } }
+    /// The helper's arguments as installed, read from its LaunchDaemon plist.
+    private(set) var installedArgs: [String] = []
+    /// Settings changed since the helper was installed; applying them asks for the password once.
+    var needsApply: Bool {
+        guard state != .off else { return false }
+        let placed = enabledDecoys.filter(\.placeable).map(\.path)
+        return installedArgs != baseArgs + tripwire.helperArgs(decoys: placed)
+    }
+    private var baseArgs: [String] {
+        [Paths.daemonBinary, "--home", Paths.home.path, "--uid", String(getuid()), "--bundle", Bundle.main.bundleIdentifier ?? "local.deadfall.app"]
+    }
 
     private var seen = Set<String>()
     private var incidentsSize = -1
@@ -169,7 +285,22 @@ final class Protection {
         }
         configureDownloadWatch()
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        // Real files change as they're used; once a week the decoys' dates move so they keep looking lived-in.
+        let week: TimeInterval = 7 * 86_400
+        if -(UserDefaults.standard.object(forKey: "decoysFreshened") as? Date ?? .distantPast).timeIntervalSinceNow > week {
+            activeDecoys.forEach { $0.freshen() }
+            UserDefaults.standard.set(Date(), forKey: "decoysFreshened")
+        }
     }
+
+    /// Lets an app read decoys and guarded files from now on, pinned to whoever signed it.
+    func trust(_ i: Incident) {
+        let path = TrustedApp.owner(of: i.exe)
+        guard !trusts(i) else { return }
+        tripwire.trusted.append(TrustedApp.from(path) ?? TrustedApp(path: path, team: i.team))
+    }
+
+    func trusts(_ i: Incident) -> Bool { tripwire.trusted.contains { $0.path == TrustedApp.owner(of: i.exe) } }
 
     // MARK: Status
 
@@ -188,16 +319,25 @@ final class Protection {
         } else {
             state = .starting
         }
+        installedArgs = (NSDictionary(contentsOfFile: Paths.daemonPlist)?["ProgramArguments"] as? [String]) ?? []
 
         let size = (try? fm.attributesOfItem(atPath: Paths.incidents.path)[.size] as? Int) ?? 0
         guard size != incidentsSize else { return }
         incidentsSize = size
         guard let text = try? String(contentsOf: Paths.incidents, encoding: .utf8) else { return }
         let decoder = JSONDecoder()
-        incidents = text.split(separator: "\n").compactMap { try? decoder.decode(Incident.self, from: Data($0.utf8)) }.reversed()
+        let all = text.split(separator: "\n").compactMap { try? decoder.decode(Incident.self, from: Data($0.utf8)) }
+        // The helper ended a frozen process nobody answered for: that's the earlier incident's outcome, not news.
+        for m in all where m.rule == "auto-end" && resolutions[m.target] == nil { settle(m.target, as: "auto-ended") }
+        incidents = all.filter { $0.rule != "auto-end" }.reversed()
         for i in incidents where !seen.contains(i.id) {
             seen.insert(i.id)
-            if i.level >= .medium { notify(i.title, i.frozen ? "Deadfall froze it. Open Deadfall to decide what happens next." : i.detail) }
+            if i.frozen && tripwire.alarm == .fullScreen && resolutions[i.id] == nil {
+                Alarm.show(i, protection: self)
+            } else if i.level >= .medium {
+                notify(i.title, i.frozen ? "Deadfall froze it. Open Deadfall to decide what happens next."
+                                : i.action == "ended" ? "Deadfall ended it. " + i.detail : i.detail)
+            }
         }
     }
 
@@ -206,14 +346,13 @@ final class Protection {
     func turnOn() async {
         busy = true; message = nil
         defer { busy = false }
-        let placed = decoys.filter { !$0.conflicts && $0.create() }.map(\.path)
+        decoys.filter { tripwire.disabledDecoys.contains($0.id) }.forEach { $0.remove() }
+        let placed = enabledDecoys.filter { !$0.conflicts && $0.create() }.map(\.path)
         guard let helper = Bundle.main.url(forResource: "deadfalld", withExtension: nil) else {
             message = "The helper is missing from the app bundle. Rebuild with scripts/build.sh."
             return
         }
-        var args = [Paths.daemonBinary, "--home", Paths.home.path, "--uid", String(getuid()),
-                    "--bundle", Bundle.main.bundleIdentifier ?? "local.deadfall.app"]
-        for p in placed { args += ["--decoy", p] }
+        let args = baseArgs + tripwire.helperArgs(decoys: placed)
         let plist: [String: Any] = [
             "Label": Paths.daemonLabel, "ProgramArguments": args, "RunAtLoad": true, "KeepAlive": true,
             "ThrottleInterval": 10, "ProcessType": "Interactive", "StandardErrorPath": "/Library/Logs/deadfalld.log",
@@ -302,11 +441,11 @@ final class Protection {
             let target = i.scope == "group" ? "-- -\(i.pgid)" : "\(i.pid)"
             _ = await runAsAdmin(["kill -\(end ? 9 : 19) \(target)"])
         }
-        settle(i, as: err == ESRCH ? "gone" : (end ? "ended" : "resumed"))
+        settle(i.id, as: err == ESRCH ? "gone" : (end ? "ended" : "resumed"))
     }
 
-    func settle(_ i: Incident, as how: String) {
-        resolutions[i.id] = how
+    func settle(_ id: String, as how: String) {
+        resolutions[id] = how
         UserDefaults.standard.set(resolutions, forKey: "resolutions")
     }
 

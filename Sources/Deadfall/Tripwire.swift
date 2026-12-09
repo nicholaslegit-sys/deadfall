@@ -1,0 +1,228 @@
+import SwiftUI
+import AppKit
+
+/// A program allowed to read decoys or guarded files: an app bundle or one executable, pinned to who signed it.
+struct TrustedApp: Codable, Hashable, Identifiable {
+    let path: String
+    let team: String            // developer team; "" when unsigned or ad-hoc, so only the path is checked
+    var id: String { path }
+    var name: String { ((path as NSString).lastPathComponent as NSString).deletingPathExtension }
+    var pinned: Bool { !team.isEmpty }
+
+    /// Reads the signature now, so trust can't be inherited by different code placed at the same path later.
+    static func from(_ path: String) -> TrustedApp? {
+        switch signature(of: URL(fileURLWithPath: path)) {
+        case .developer(let team): TrustedApp(path: path, team: team)
+        case .apple, .adhoc, .unsigned: TrustedApp(path: path, team: "")
+        case .broken: nil
+        }
+    }
+
+    /// The app bundle a process belongs to, or the executable itself.
+    static func owner(of exe: String) -> String {
+        guard let r = exe.range(of: ".app/") else { return exe }
+        return String(exe[..<r.lowerBound]) + ".app"
+    }
+
+    var arg: [String: String] { ["path": path, "team": team] }
+}
+
+/// Real secrets only their own app, and Apple's services, may read.
+struct GuardedFile: Codable, Hashable, Identifiable {
+    let id: String
+    let label: String
+    var symbol = "lock.doc.fill"
+    let root: String                // from home unless absolute; a folder ends in "/"
+    var apps: [String] = []         // the apps that own it
+    var anySigned = false           // any app with a developer signature may read it too
+    var custom = false
+
+    var path: String { root.hasPrefix("/") ? root : Paths.home.path + "/" + root }
+    var shown: String { root.hasPrefix("/") ? (root as NSString).abbreviatingWithTildeInPath : "~/" + root }
+    /// Built-in guards apply only where the app and its data are actually on this Mac.
+    var present: Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: path) && (custom || apps.isEmpty || apps.contains { fm.fileExists(atPath: $0) })
+    }
+    var allowed: String {
+        let names = Array(Set(apps.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension })).sorted()
+        let who = names.isEmpty ? [] : [names.joined(separator: " or ")]
+        return Self.list(who + (anySigned ? ["apps with a developer signature"] : []) + ["Apple's own services"])
+    }
+    static func list(_ items: [String]) -> String { ListFormatter.localizedString(byJoining: items) }
+
+    static let builtIn: [GuardedFile] = {
+        let support = "Library/Application Support/"
+        return [
+            .init(id: "keychain", label: "login keychain", symbol: "key.horizontal.fill", root: "Library/Keychains/", anySigned: true),
+            .init(id: "notes", label: "Apple Notes", symbol: "note.text", root: "Library/Group Containers/group.com.apple.notes/"),
+            .init(id: "telegram", label: "Telegram session", symbol: "paperplane.fill", root: support + "Telegram Desktop/",
+                  apps: ["/Applications/Telegram.app", "/Applications/Telegram Desktop.app"]),
+            .init(id: "telegram-mac", label: "Telegram for Mac data", symbol: "paperplane.circle.fill",
+                  root: "Library/Group Containers/6N38VWS5BX.ru.keepcoder.Telegram/", apps: ["/Applications/Telegram.app"]),
+            .init(id: "exodus", label: "Exodus wallet", symbol: "bitcoinsign.circle.fill", root: support + "Exodus/", apps: ["/Applications/Exodus.app"]),
+            .init(id: "electrum", label: "Electrum wallet", symbol: "bitcoinsign.circle", root: ".electrum/", apps: ["/Applications/Electrum.app"]),
+            .init(id: "atomic", label: "Atomic Wallet", symbol: "atom", root: support + "atomic/", apps: ["/Applications/Atomic Wallet.app"]),
+            .init(id: "ledger", label: "Ledger Live", symbol: "lock.rectangle.stack.fill", root: support + "Ledger Live/",
+                  apps: ["/Applications/Ledger Live.app", "/Applications/Ledger Wallet.app"]),
+            .init(id: "trezor", label: "Trezor Suite", symbol: "shield.lefthalf.filled", root: support + "@trezor/", apps: ["/Applications/Trezor Suite.app"]),
+            .init(id: "bitcoin", label: "Bitcoin Core wallets", symbol: "bitcoinsign.square.fill", root: support + "Bitcoin/wallets/",
+                  apps: ["/Applications/Bitcoin-Qt.app", "/Applications/Bitcoin Core.app"]),
+        ]
+    }()
+
+    /// What the helper gets. Apps are pinned to the team that signed them when this is applied.
+    var arg: [String: Any] {
+        let trusted = apps.filter { FileManager.default.fileExists(atPath: $0) }.compactMap(TrustedApp.from)
+        return ["label": label, "root": path, "apps": trusted.map(\.arg), "anySigned": anySigned]
+    }
+}
+
+/// Everything the Tripwire and Guarded files settings change. Saved as one value.
+struct Tripwire: Codable, Equatable {
+    enum Response: String, Codable, CaseIterable, Identifiable {
+        case ask, askThenEnd, alert, end
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .ask: "Freeze it and ask me"
+            case .askThenEnd: "Freeze it, end it if I don't answer"
+            case .alert: "Only alert me"
+            case .end: "End it right away"
+            }
+        }
+    }
+    enum Alarm: String, Codable { case notification, fullScreen }
+
+    var disabledDecoys: Set<String> = []
+    var customDecoys: [Decoy] = []
+    var disabledGuards: Set<String> = []
+    var customGuards: [GuardedFile] = []
+    var guardApps: [String: [TrustedApp]] = [:]     // apps added to a custom guard, pinned when added
+    var trusted: [TrustedApp] = []
+    var response = Response.ask
+    var endAfterMinutes = 10
+    var learnUntil: Date?
+    var alarm = Alarm.notification
+    var canaries: [String: String] = [:]
+
+    static var saved: Tripwire {
+        UserDefaults.standard.data(forKey: "tripwire").flatMap { try? JSONDecoder().decode(Tripwire.self, from: $0) } ?? Tripwire()
+    }
+    func save() { UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: "tripwire") }
+
+    var guards: [GuardedFile] { GuardedFile.builtIn + customGuards }
+    var learning: Bool { (learnUntil ?? .distantPast) > Date() }
+
+    /// The helper's arguments for these settings, after the decoys that were placed.
+    func helperArgs(decoys placed: [String]) -> [String] {
+        func json(_ o: Any) -> String { String(decoding: (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data(), as: UTF8.self) }
+        var a: [String] = []
+        for p in placed { a += ["--decoy", p] }
+        for g in guards where !disabledGuards.contains(g.id) && g.present {
+            var arg = g.arg
+            if g.custom { arg["apps"] = (guardApps[g.id] ?? []).map(\.arg) }
+            a += ["--guard", json(arg)]
+        }
+        for t in trusted { a += ["--trust", json(t.arg)] }
+        switch response {
+        case .ask: break
+        case .askThenEnd: a += ["--end-after", String(max(1, endAfterMinutes) * 60)]
+        case .alert: a += ["--response", "alert"]
+        case .end: a += ["--response", "end"]
+        }
+        // Kept after it passes, so an expired learning period doesn't ask for another password.
+        if let u = learnUntil { a += ["--alert-until", String(Int(u.timeIntervalSince1970))] }
+        return a
+    }
+
+    /// Canary tokens are real credentials that phone home when used; check one at least looks like what it replaces.
+    static func canaryProblem(_ text: String, for d: Decoy) -> String? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch d.content {
+        case .aws:
+            return t.range(of: #"aws_access_key_id\s*=\s*AKIA[0-9A-Z]{16}"#, options: .regularExpression) != nil
+                && t.contains("aws_secret_access_key") ? nil : "Paste the whole AWS credentials file canarytokens.org gives you, from [default] down."
+        case .kube:
+            return t.contains("apiVersion") && t.contains("clusters:") && t.contains("users:") ? nil : "Paste the whole kubeconfig canarytokens.org gives you."
+        default: return "This decoy doesn't take a canary key."
+        }
+    }
+}
+
+// MARK: - Full-screen alarm
+
+private final class AlarmPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
+@MainActor
+enum Alarm {
+    private static var panel: NSPanel?
+
+    /// Covers the screen in red until you choose. `preview` shows it without touching any process.
+    static func show(_ i: Incident, protection: Protection, preview: Bool = false) {
+        dismiss()
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        let w = AlarmPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        w.level = .screenSaver
+        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.isReleasedWhenClosed = false
+        w.contentView = NSHostingView(rootView: AlarmView(incident: i, preview: preview) { end in
+            dismiss()
+            if let end, !preview { Task { await protection.resolve(i, end: end) } }
+        })
+        w.setFrame(screen.frame, display: true)
+        w.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+        panel = w
+    }
+
+    static func dismiss() {
+        panel?.orderOut(nil)
+        panel = nil
+    }
+
+    static var sample: Incident {
+        Incident(id: "preview", time: ISO8601DateFormatter().string(from: Date()), severity: "critical", rule: "decoy",
+                 title: "Installer took the bait", detail: "It opened your AWS keys decoy, the way infostealers sweep for credentials. It's frozen.",
+                 pid: 4242, pgid: 4242, scope: "group", exe: "/Users/you/Downloads/Installer.app/Contents/MacOS/Installer",
+                 team: "", platform: false, target: Paths.home.path + "/.aws/credentials", action: "frozen")
+    }
+}
+
+private struct AlarmView: View {
+    let incident: Incident
+    let preview: Bool
+    let done: (Bool?) -> Void      // true end, false let it continue, nil decide later
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(red: 0.55, green: 0.02, blue: 0.08), Color(red: 0.22, green: 0.0, blue: 0.04)],
+                           startPoint: .top, endPoint: .bottom).opacity(0.94)
+            VStack(spacing: 22) {
+                Image(systemName: "exclamationmark.octagon.fill").font(.system(size: 88)).foregroundStyle(.white)
+                Text(preview ? "This is what a trip looks like." : "Deadfall froze something.")
+                    .font(.system(size: 22, weight: .semibold)).foregroundStyle(.white.opacity(0.8))
+                Text(incident.title).font(.system(size: 44, weight: .bold)).foregroundStyle(.white).multilineTextAlignment(.center)
+                Text(incident.detail).font(.title3).foregroundStyle(.white.opacity(0.85)).multilineTextAlignment(.center).frame(maxWidth: 720)
+                if !incident.exe.isEmpty {
+                    Text(incident.exe).font(.callout.monospaced()).foregroundStyle(.white.opacity(0.7)).textSelection(.enabled)
+                }
+                HStack(spacing: 14) {
+                    Button("End it") { done(true) }.buttonStyle(.glassProminent).tint(.white).foregroundStyle(Color(red: 0.55, green: 0.02, blue: 0.08))
+                    Button("Let it continue") { done(false) }.buttonStyle(.glass)
+                    Button("Decide later") { done(nil) }.buttonStyle(.glass)
+                }
+                .controlSize(.extraLarge)
+                .padding(.top, 10)
+                Text(preview ? "Preview only. No process was touched." : "It stays paused, using no CPU and sending nothing, until you choose.")
+                    .font(.callout).foregroundStyle(.white.opacity(0.6))
+            }
+            .padding(60)
+        }
+        .ignoresSafeArea()
+    }
+}

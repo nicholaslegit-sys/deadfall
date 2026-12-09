@@ -21,12 +21,42 @@ let watchedEvents = ["open", "close", "exec", "btm_launch_item_add", "xp_malware
 
 // MARK: - Configuration (from the root-owned LaunchDaemon plist)
 
+/// A program allowed to read something: by path (an app bundle or one executable), and by who signed it.
+/// team "" means any signature or none, "*" means any developer signature, otherwise that exact team.
+struct Allow {
+    let path: String
+    let team: String
+    init(_ d: [String: Any]) { path = d["path"] as? String ?? ""; team = d["team"] as? String ?? "" }
+    func matches(_ p: Proc) -> Bool {
+        guard !path.isEmpty, p.exe == path || p.exe.hasPrefix(path.hasSuffix("/") ? path : path + "/") else { return false }
+        return team.isEmpty || (team == "*" ? !p.teamID.isEmpty : team == p.teamID)
+    }
+}
+
+/// Real files the user guarded: only the listed apps, and Apple's own services, may open them.
+struct Guard {
+    let label: String
+    let root: String            // a file, or a folder ending in "/"
+    let apps: [Allow]
+    let anySigned: Bool         // any developer-signed app may read it too (the keychain: many apps use it)
+}
+
+func jsonArg(_ s: String) -> [String: Any] {
+    (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any] ?? [:]
+}
+
 struct Config {
     var home = ""
     var uid: uid_t = 0
     var bundle = "local.deadfall.app"
     var decoys = Set<String>()
+    var guards: [Guard] = []
+    var trusted: [Allow] = []           // apps the user trusts to read decoys and guarded files, such as backup tools
+    var response = "freeze"             // what a freezing rule does: freeze, end, or alert
+    var endAfter: TimeInterval = 0      // end a frozen process nobody answered for after this long; 0 never
+    var alertUntil: TimeInterval = 0    // learning mode: alert only until this time (seconds since 1970)
     var selftest = false
+    var checkConfig = false
 
     init(_ argv: [String]) {
         var i = 1
@@ -37,7 +67,19 @@ struct Config {
             case "--uid": uid = uid_t(value) ?? 0; i += 1
             case "--bundle": bundle = value; i += 1
             case "--decoy": decoys.insert(value); i += 1
+            case "--guard":
+                let d = jsonArg(value)
+                if let root = d["root"] as? String, !root.isEmpty {
+                    guards.append(Guard(label: d["label"] as? String ?? "guarded file", root: root,
+                                        apps: (d["apps"] as? [[String: Any]] ?? []).map(Allow.init), anySigned: d["anySigned"] as? Bool ?? false))
+                }
+                i += 1
+            case "--trust": trusted.append(Allow(jsonArg(value))); i += 1
+            case "--response": if ["freeze", "end", "alert"].contains(value) { response = value }; i += 1
+            case "--end-after": endAfter = TimeInterval(value) ?? 0; i += 1
+            case "--alert-until": alertUntil = TimeInterval(value) ?? 0; i += 1
             case "--selftest": selftest = true
+            case "--check-config": checkConfig = true
             default: break
             }
             i += 1
@@ -107,11 +149,12 @@ struct Engine {
     let cfg: Config
     let writes = WriteWatch()
 
-    // Spotlight, Time Machine, Quick Look and XProtect read every file on disk.
+    // Spotlight, Time Machine, Quick Look, XProtect and iCloud's sync daemons read every file in their reach.
     // Trusted only when they run from the sealed, read-only system volume.
     static let sealedRoots = ["/System/", "/usr/libexec/", "/usr/sbin/", "/Library/Apple/"]
     static let indexers = ["mds", "mdworker", "mdsync", "corespotlightd", "backupd",
-                           "com.apple.quicklook.ThumbnailsAgent", "QuickLookUIService", "XProtect"]
+                           "com.apple.quicklook.ThumbnailsAgent", "QuickLookUIService", "XProtect",
+                           "bird", "cloudd", "fileproviderd", "revisiond"]
 
     // Apple-signed tools that infostealers drive to copy and pack stolen files.
     static let stealerTools: Set<String> = ["osascript", "cp", "ditto", "sqlite3", "zip", "python3", "perl",
@@ -186,7 +229,7 @@ struct Engine {
     }
 
     func onOpen(_ p: Proc, _ path: String) -> Verdict? {
-        guard !isTrustedIndexer(p) else { return nil }
+        guard !isTrustedIndexer(p), !cfg.trusted.contains(where: { $0.matches(p) }) else { return nil }
         if cfg.decoys.contains(path) {
             return Verdict(rule: "decoy", severity: .critical, title: "\(p.name) took the bait",
                            detail: "It opened a decoy that nothing legitimate on this Mac uses. Infostealers sweep this exact location.",
@@ -200,6 +243,15 @@ struct Engine {
             return Verdict(rule: "browser-credentials", severity: .critical, title: "\(p.name) read \(s.label) passwords or cookies",
                            detail: "\(p.exe) opened \(s.label)'s credential store. Only \(s.label) itself should read it.",
                            freeze: true, target: path)
+        }
+        for g in cfg.guards where path == g.root || (g.root.hasSuffix("/") && path.hasPrefix(g.root)) {
+            if p.platform && !Self.stealerTools.contains(p.name) { return nil }      // Apple system services
+            if g.apps.contains(where: { $0.matches(p) }) { return nil }
+            if g.anySigned && !p.teamID.isEmpty { return nil }
+            let who = g.apps.isEmpty ? (g.anySigned ? "signed apps and Apple's own services" : "Apple's own services")
+                                     : g.apps.map { (($0.path as NSString).lastPathComponent as NSString).deletingPathExtension }.joined(separator: ", ")
+            return Verdict(rule: "guarded-file", severity: .critical, title: "\(p.name) read your \(g.label)",
+                           detail: "\(p.exe) opened \(path). You guarded it so only \(who) may read it.", freeze: true, target: path)
         }
         return nil
     }
@@ -433,19 +485,60 @@ func surfaceApp(_ cfg: Config) {
     try? p.run()
 }
 
+/// What a freezing rule does right now: the user's choice, or alert only while learning mode lasts.
+func responseMode(_ cfg: Config, _ now: Date = Date()) -> String {
+    now.timeIntervalSince1970 < cfg.alertUntil ? "alert" : cfg.response
+}
+
+/// Ends what freeze() stopped. SIGKILL works on stopped processes.
+func end(_ scope: String, _ id: Int32) {
+    switch scope {
+    case "group": killpg(id, SIGKILL)
+    case "scripts": for s in pids(named: "osascript") { let g = getpgid(s); if g > 1 { killpg(g, SIGKILL) } }
+    default: kill(id, SIGKILL)
+    }
+}
+
+func stillFrozen(_ pid: Int32) -> Bool {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size && info.pbi_status == UInt32(SSTOP)
+}
+
+func record(_ fields: [String: Any]) {
+    if var data = try? JSONSerialization.data(withJSONObject: fields) {
+        data.append(0x0A)
+        append(incidentsPath, data)
+    }
+}
+
 func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
     var froze = false, id = p.pid, scope = "process"
     let repeatHit = frozenGroups.contains(getpgid(p.pid))
-    if v.freeze { (froze, id, scope) = freeze(p) }
-    let record: [String: Any] = [
-        "id": UUID().uuidString, "time": iso.string(from: Date()), "severity": v.severity.rawValue,
+    let mode = responseMode(cfg)
+    if v.freeze && mode != "alert" { (froze, id, scope) = freeze(p) }
+    if froze && mode == "end" { end(scope, id) }
+    let incident = UUID().uuidString
+    let action = froze ? (mode == "end" ? "ended" : "frozen") : (v.freeze && mode != "alert" ? "freeze-failed" : "alert")
+    var fields: [String: Any] = [
+        "id": incident, "time": iso.string(from: Date()), "severity": v.severity.rawValue,
         "rule": v.rule, "title": v.title, "detail": v.detail, "pid": p.pid, "pgid": id, "scope": scope,
-        "exe": p.exe, "team": p.teamID, "platform": p.platform, "target": v.target,
-        "action": froze ? "frozen" : (v.freeze ? "freeze-failed" : "alert"),
+        "exe": p.exe, "team": p.teamID, "platform": p.platform, "target": v.target, "action": action,
     ]
-    if var data = try? JSONSerialization.data(withJSONObject: record) {
-        data.append(0x0A)
-        append(incidentsPath, data)
+    record(fields)
+    if action == "frozen" && cfg.endAfter > 0 {
+        // Nobody answered in time: end it, and say so with a line the app reads as this incident's outcome.
+        DispatchQueue.global().asyncAfter(deadline: .now() + cfg.endAfter) {
+            guard scope == "scripts" || stillFrozen(id) else { return }      // resumed by the user, or already gone
+            end(scope, id)
+            fields["id"] = UUID().uuidString
+            fields["time"] = iso.string(from: Date())
+            fields["rule"] = "auto-end"
+            fields["severity"] = Severity.low.rawValue
+            fields["target"] = incident
+            fields["action"] = "ended"
+            record(fields)
+        }
     }
     if (v.severity == .critical || v.severity == .high) && !repeatHit { surfaceApp(cfg) }
 }
@@ -455,7 +548,7 @@ func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
 /// Byte patterns that make a line worth decoding. Everything else is skipped with memmem,
 /// which keeps the cost of watching every file open on the system low.
 func needles(_ cfg: Config) -> [[UInt8]] {
-    var n = Array(cfg.decoys) + Engine.credentialFiles + watchedEvents.filter { !["open", "close"].contains($0) }.map { "\"\($0)\"" }
+    var n = Array(cfg.decoys) + cfg.guards.map(\.root) + Engine.credentialFiles + watchedEvents.filter { !["open", "close"].contains($0) }.map { "\"\($0)\"" }
     n += n.map { $0.replacingOccurrences(of: "/", with: "\\/") }            // JSON may escape slashes
     return Array(Set(n)).map { Array($0.utf8) }
 }
@@ -544,12 +637,43 @@ func selftest() -> Never {
     precondition(open("/tmp/evil", "/Users/u/.aws/credentials")?.freeze == true)
     precondition(open("/System/Library/Frameworks/CoreServices.framework/mdworker_shared", "/Users/u/.aws/credentials", platform: true) == nil)
     precondition(open("/tmp/mdworker", "/Users/u/.aws/credentials")?.rule == "decoy", "indexer name outside the sealed volume is not trusted")
+    precondition(open("/System/Library/PrivateFrameworks/CloudDocsDaemon.framework/Versions/A/Support/bird", "/Users/u/.aws/credentials", platform: true) == nil,
+                 "iCloud Drive syncing bait you placed in Documents isn't a theft")
     // Browser credential stores
     precondition(open("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", chrome, team: "EQHXZ8M8AV") == nil)
     precondition(open("/usr/bin/sqlite3", chrome, platform: true)?.rule == "browser-credentials")
     precondition(open("/Users/u/Downloads/Installer.app/Contents/MacOS/Installer", chrome)?.freeze == true)
     precondition(open("/usr/libexec/someappleservice", chrome, platform: true) == nil)
     precondition(open("/usr/bin/sqlite3", "/Users/u/Library/Application Support/Google/Chrome/Default/History", platform: true) == nil)
+    // Guarded files, trusted apps and responses
+    let g = Engine(cfg: Config(["deadfalld", "--home", "/Users/u", "--decoy", "/Users/u/.aws/credentials",
+        "--guard", #"{"label":"Exodus wallet","root":"/Users/u/Library/Application Support/Exodus/","apps":[{"path":"/Applications/Exodus.app","team":"*"}]}"#,
+        "--guard", #"{"label":"login keychain","root":"/Users/u/Library/Keychains/","apps":[],"anySigned":true}"#,
+        "--trust", #"{"path":"/Applications/Backup.app","team":"BACKUP1234"}"#,
+        "--response", "end", "--end-after", "300", "--alert-until", "2000000000"]))
+    func gopen(_ exe: String, _ path: String, team: String = "", platform: Bool = false) -> Verdict? {
+        g.evaluate(["process": ["audit_token": ["pid": 4242], "executable": ["path": exe], "team_id": team, "is_platform_binary": platform],
+                    "event": ["open": ["fflag": 1, "file": ["path": path]]]])?.1
+    }
+    let wallet = "/Users/u/Library/Application Support/Exodus/exodus.wallet/seed.seco"
+    precondition(gopen("/Applications/Exodus.app/Contents/MacOS/Exodus", wallet, team: "EXODUS1234") == nil, "the wallet app reads its own data")
+    precondition(gopen("/Applications/Exodus.app/Contents/MacOS/Exodus", wallet) != nil, "an unsigned binary inside the bundle is not the app")
+    precondition(gopen("/tmp/stealer", wallet)?.rule == "guarded-file")
+    precondition(gopen("/bin/cp", wallet, platform: true)?.freeze == true, "Apple's copy tools are how stealers grab files")
+    precondition(gopen("/usr/libexec/secd", wallet, platform: true) == nil)
+    precondition(gopen("/Users/u/Library/Application Support/Exodus2/x", "/Users/u/Library/Application Support/Exodus2/x") == nil, "a sibling folder isn't guarded")
+    let keychain = "/Users/u/Library/Keychains/login.keychain-db"
+    precondition(gopen("/Applications/Slack.app/Contents/MacOS/Slack", keychain, team: "BQR82RBBHL") == nil, "signed apps may use the keychain")
+    precondition(gopen("/usr/bin/sqlite3", keychain, platform: true)?.rule == "guarded-file")
+    precondition(gopen("/Users/u/Downloads/x", keychain)?.freeze == true)
+    precondition(gopen("/Applications/Backup.app/Contents/MacOS/backupd", "/Users/u/.aws/credentials", team: "BACKUP1234") == nil, "a trusted backup app may read decoys")
+    precondition(gopen("/Applications/Backup.app/Contents/MacOS/backupd", "/Users/u/.aws/credentials", team: "OTHER12345")?.rule == "decoy", "trust is pinned to the signer")
+    precondition(gopen("/Applications/Backup.app/Contents/MacOS/backupd", keychain, team: "BACKUP1234") == nil)
+    precondition(g.cfg.endAfter == 300 && responseMode(g.cfg, Date(timeIntervalSince1970: 1_900_000_000)) == "alert"
+                 && responseMode(g.cfg, Date(timeIntervalSince1970: 2_100_000_000)) == "end", "learning mode, then the chosen response")
+    precondition(responseMode(Config(["deadfalld", "--response", "bogus"])) == "freeze")
+    let gpats = needles(g.cfg)
+    precondition(#"{"file":{"path":"\/Users\/u\/Library\/Keychains\/login.keychain-db"}}"#.withCString { interesting($0, strlen($0), gpats) })
     // Exec behaviors
     precondition(exec("/usr/bin/osascript", ["osascript", "-e", "display dialog \"Update\" default answer \"\" with hidden answer"])?.rule == "fake-password-prompt")
     precondition(exec("/usr/bin/dscl", ["dscl", ".", "authonly", "u", "pw"])?.freeze == true)
@@ -604,6 +728,14 @@ func selftest() -> Never {
 
 let cfg = Config(CommandLine.arguments)
 if cfg.selftest { selftest() }
+if cfg.checkConfig {
+    // Prints the settings as parsed, so the app's self-test can prove both sides read the arguments the same way.
+    let d: [String: Any] = ["decoys": cfg.decoys.sorted(), "trusted": cfg.trusted.map { [$0.path, $0.team] },
+                            "guards": cfg.guards.map { ["root": $0.root, "apps": $0.apps.map(\.path), "anySigned": $0.anySigned] as [String: Any] },
+                            "response": cfg.response, "endAfter": cfg.endAfter, "alertUntil": cfg.alertUntil]
+    print(String(decoding: try! JSONSerialization.data(withJSONObject: d, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self))
+    exit(0)
+}
 guard getuid() == 0 else {
     FileHandle.standardError.write("deadfalld must run as root (it is started by its LaunchDaemon)\n".data(using: .utf8)!)
     exit(64)
