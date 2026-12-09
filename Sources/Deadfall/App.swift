@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case overview, scan, realtime, cage, privacy, startup, network, hardening, quarantine, database, drill
+    case overview, scan, realtime, cage, privacy, startup, browsers, network, hardening, quarantine, database, drill
     var id: String { rawValue }
 
     var title: String {
@@ -49,6 +49,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .privacy: "Mic, camera & keys"
         case .cage: "Cage"
         case .startup: "Startup items"
+        case .browsers: "Browser extensions"
         case .network: "Network exposure"
         case .hardening: "Hardening"
         case .quarantine: "Quarantine"
@@ -64,6 +65,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .privacy: "eye.fill"
         case .cage: "lock.app.dashed"
         case .startup: "power"
+        case .browsers: "puzzlepiece.extension.fill"
         case .network: "antenna.radiowaves.left.and.right"
         case .hardening: "lock.fill"
         case .quarantine: "archivebox.fill"
@@ -79,6 +81,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .privacy: .privacy
         case .cage: .cage
         case .startup: .power
+        case .browsers: .puzzle
         case .network: .network
         case .hardening: .lock
         case .quarantine: .box
@@ -99,6 +102,7 @@ final class AppModel {
     let privacy = Privacy()
     let cage = Cage()
     let miners = MinerWatch()
+    let clipboard = ClipboardGuard()
     let drill = Drill()
 
     /// Daily quick scan and threat-intel update, run while Deadfall is open (it starts at login when allowed).
@@ -128,10 +132,11 @@ final class AppModel {
     func badge(_ item: SidebarItem) -> Int {
         switch item {
         case .scan: scanner.findings.filter { $0.severity >= .medium }.count
-        case .realtime: protection.open.count + protection.downloadFindings.count + miners.suspects.count
+        case .realtime: protection.open.count + protection.downloadFindings.count + miners.suspects.count + clipboard.swaps.count
         case .network: audits.listeners.filter(\.exposed).count
         case .hardening: audits.checks.filter { !$0.passing }.count
         case .startup: audits.startup.filter { !$0.concerns.isEmpty }.count
+        case .browsers: audits.browserExtensions.filter { !$0.origin.isEmpty }.count
         case .privacy: privacy.concerns
         case .cage: cage.caught
         default: 0
@@ -158,6 +163,7 @@ struct RootView: View {
                 case .hardening: HardeningView()
                 case .quarantine: QuarantineView()
                 case .database: DatabaseView()
+                case .browsers: BrowserExtensionsView()
                 case .drill: DrillView()
                 }
             }
@@ -184,7 +190,7 @@ struct MainMenu: View {
     static let sections: [(title: String?, items: [SidebarItem])] = [
         (nil, [.overview]),
         ("Protection", [.scan, .realtime, .cage, .privacy, .quarantine]),
-        ("Mac health", [.hardening, .startup, .network]),
+        ("Mac health", [.hardening, .startup, .browsers, .network]),
         ("Intelligence", [.database, .drill]),
     ]
 
@@ -205,7 +211,7 @@ struct MainMenu: View {
                             Text(title.uppercased())
                                 .font(.system(size: 10.5, weight: .semibold, design: .rounded)).tracking(0.9)
                                 .foregroundStyle(.white.opacity(0.42))
-                                .padding(.horizontal, 12).padding(.top, 12).padding(.bottom, 3)
+                                .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 3)
                         }
                         ForEach(section.items) { MenuRow(item: $0, highlight: highlight) }
                     }
@@ -250,7 +256,7 @@ struct MenuRow: View {
                 }
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 7)
+            .padding(.vertical, 5)
             .background {
                 if selected {
                     RoundedRectangle(cornerRadius: 13, style: .continuous)
@@ -430,6 +436,50 @@ enum SelfTest {
         } else { check(false, "cage launches") }
         try? FileManager.default.removeItem(at: secret)
 
+        check(ClipboardGuard.kind(of: "0x52908400098527886E0F7030069857D2E4169EE7") == "Ethereum"
+              && ClipboardGuard.kind(of: "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq") == "Bitcoin"
+              && ClipboardGuard.kind(of: "7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV") == "Solana"
+              && ClipboardGuard.kind(of: "9fceb02d0ae598e95dc970b74767f19372d61af8") == nil
+              && ClipboardGuard.kind(of: "hello there") == nil, "crypto addresses are told from hashes and words")
+
+        // Browser extension audit, on a made-up Brave profile.
+        let brave = dir.appending(path: "AS/BraveSoftware/Brave-Browser"), unpacked = dir.appending(path: "unpacked")
+        let store = String(repeating: "a", count: 32), dev = String(repeating: "b", count: 32), part = String(repeating: "c", count: 32)
+        func put(_ url: URL, _ text: String) {
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? Data(text.utf8).write(to: url)
+        }
+        put(brave.appending(path: "Default/Preferences"), #"{"extensions":{"settings":{"\#(store)":{"location":1,"path":"\#(store)/1.0_0"},"\#(dev)":{"location":4,"path":"\#(unpacked.path)"},"\#(part)":{"location":5,"path":"x"}}}}"#)
+        put(brave.appending(path: "Default/Extensions/\(store)/1.0_0/manifest.json"), #"{"name":"Store One","update_url":"https://clients2.google.com/service/update2/crx","host_permissions":["<all_urls>"],"permissions":["nativeMessaging"]}"#)
+        put(unpacked.appending(path: "manifest.json"), #"{"name":"__MSG_appName__","default_locale":"en","content_scripts":[{"matches":["*://*/*"]}],"permissions":["cookies","debugger"]}"#)
+        put(unpacked.appending(path: "_locales/en/messages.json"), #"{"appName":{"message":"Sneaky"}}"#)
+        put(brave.appending(path: "External Extensions/\(Drill.extensionID).json"), #"{"external_crx":"/tmp/x.crx","external_version":"1.0"}"#)
+        let exts = Audits.listBrowserExtensions(in: [dir.appending(path: "AS")])
+        let byID = Dictionary(exts.map { ($0.extID, $0) }) { a, _ in a }
+        check(exts.count == 3 && byID[part] == nil, "extension audit skips the browser's own parts (\(exts.map(\.name)))")
+        check(byID[store].map { $0.origin.isEmpty && $0.powers == ["Reads and changes every website", "Talks to programs on your Mac"] } == true,
+              "store extension: no origin concern, powers listed (\(String(describing: byID[store])))")
+        check(byID[dev].map { $0.name == "Sneaky" && $0.origin == ["Loaded unpacked, in developer mode"]
+                              && $0.powers == ["Reads and changes every website", "Can take full control of tabs", "Reads your cookies on every site"] } == true,
+              "unpacked extension: localized name, origin and powers (\(String(describing: byID[dev])))")
+        check(byID[Drill.extensionID]?.origin.isEmpty == false, "sideloaded extension is flagged")
+        if let drill = Drill.binary {                       // the drill's own sideload file, written by the drill program
+            let chrome = dir.appending(path: "AS2/Google/Chrome")
+            try? FileManager.default.createDirectory(at: chrome, withIntermediateDirectories: true)
+            let p = Process()
+            p.executableURL = drill
+            p.arguments = ["extension", chrome.path]
+            try? p.run()
+            let end = Date().addingTimeInterval(4)
+            var found = false
+            while Date() < end && !found {
+                found = Audits.listBrowserExtensions(in: [dir.appending(path: "AS2")]).contains { $0.extID == Drill.extensionID && !$0.origin.isEmpty }
+                usleep(100_000)
+            }
+            p.terminate()
+            check(found, "the audit flags the drill's sideloaded extension")
+        }
+
         check(MinerWatch.looksLikeMiner(["xmrig", "--threads", "4"]) && MinerWatch.looksLikeMiner(["node", "-o", "stratum+ssl://pool:443"])
               && !MinerWatch.looksLikeMiner(["swift", "build", "-c", "release"]), "miner detection tells miners from builds")
         if let drill = Drill.binary {
@@ -440,6 +490,30 @@ enum SelfTest {
             p.standardOutput = FileHandle.nullDevice
             try? p.run(); p.waitUntilExit()
             check(p.terminationStatus == 2, "drill stealer refuses to run outside the cage")
+            // The clipboard guard catches the drill's address swap, run by a separate process on a private pasteboard.
+            let board = "deadfall-selftest-\(getpid())"
+            MainActor.assumeIsolated {
+                let g = ClipboardGuard(NSPasteboard(name: .init(board)), live: false)
+                let clip = Process()
+                clip.executableURL = drill
+                clip.arguments = ["clip", board]
+                try? clip.run()
+                let end = Date().addingTimeInterval(4)
+                while Date() < end && g.swaps.isEmpty { g.tick(); usleep(50_000) }
+                clip.terminate()
+                check(g.swaps.count == 1 && g.swaps[0].copied == Drill.copied && g.swaps[0].replaced == Drill.swapped,
+                      "clipboard guard catches an address swap (\(g.swaps.map { "\($0.copied ?? "?")→\($0.replaced)" }))")
+                NSPasteboard(name: .init(board)).releaseGlobally()
+
+                // A copy is a clear, then a write; only the clear bumps the counter. Looking in between must not lose the copy.
+                let pb = NSPasteboard(name: .init(board + "-race")), r = ClipboardGuard(pb, live: false)
+                for address in [Drill.copied, Drill.swapped] {
+                    pb.clearContents(); r.tick()
+                    pb.setString(address, forType: .string); r.tick()
+                }
+                check(r.swaps.count == 1 && r.swaps[0].copied == Drill.copied, "clipboard guard survives looking between a clear and a write")
+                pb.releaseGlobally()
+            }
             if let (pid, home) = try? Cage.launch(drill, arguments: ["steal"], offline: true) {
                 waitpid(pid, nil, 0)
                 sleep(3)                                     // long enough for Spotlight or anything else to read new files

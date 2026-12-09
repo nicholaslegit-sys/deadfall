@@ -4,7 +4,7 @@
 // program makes under names starting with "deadfall-drill" or "Deadfall Drill", which Deadfall deletes
 // afterwards. Nothing leaves the Mac: the upload goes to 127.0.0.1 port 9, where nothing listens, and
 // the "miner" has no pool to talk to. Keystrokes are never recorded. No step asks for a password.
-import Foundation
+import AppKit
 import CoreGraphics
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -114,7 +114,28 @@ case "steal":
     _ = fm.contents(atPath: home + "/.ssh/id_rsa")                     // the real one: the cage denies this
     linger()
 
+case "clip":
+    // Plays both parts with made-up addresses: you copying one, then a clipper swapping in its own 0.4 s later.
+    // Deadfall saves your clipboard before this step and puts it back after.
+    let pb = args.count > 1 ? NSPasteboard(name: .init(args[1])) : NSPasteboard.general
+    for address in ["0xdeadfa11000000000000000000000000000000a1", "0xdeadfa11000000000000000000000000000000b2"] {
+        pb.clearContents()
+        pb.setString(address, forType: .string)
+        usleep(400_000)
+    }
+    linger()
+
+case "extension":
+    // The sideload channel adware uses: a file telling a Chrome-family browser to install an extension on its next start.
+    // It points at a package that doesn't exist, so even a browser starting right now installs nothing.
+    guard args.count > 1, fm.fileExists(atPath: args[1]) else { exit(2) }
+    let dir = args[1] + "/External Extensions"
+    try? fm.createDirectory(atPath: dir, withIntermediateDirectories: false)
+    fm.createFile(atPath: dir + "/deadfaaabbbbccccddddeeeeffffgggg.json",
+                  contents: Data(#"{"external_crx": "/tmp/deadfall-drill/helper.crx", "external_version": "1.0"}"#.utf8))
+    linger()
+
 default:
-    print("usage: deadfall-drill decoy PATH | prompt | dscl | keychain | exfil | persist | ransom | keylog | mine | download | steal")
+    print("usage: deadfall-drill decoy PATH | prompt | dscl | keychain | exfil | persist | ransom | keylog | mine | download | steal | clip [PASTEBOARD] | extension BROWSER-DIR")
     exit(64)
 }

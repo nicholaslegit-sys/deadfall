@@ -36,6 +36,7 @@ struct Hue: Equatable {
     static let lock = Hue(Palette.blue, Palette.violet)
     static let box = Hue(Palette.pink, Color(red: 0.85, green: 0.20, blue: 0.40))
     static let books = Hue(Color(red: 0.62, green: 0.40, blue: 1.0), Color(red: 0.95, green: 0.35, blue: 0.80))
+    static let puzzle = Hue(Palette.violet, Palette.cyan)
     static let drill = Hue(Palette.orange, Palette.flare)
     static let cage = Hue(Palette.pink, Palette.violet)
     static let privacy = Hue(Palette.cyan, Color(red: 0.25, green: 0.45, blue: 1.0))

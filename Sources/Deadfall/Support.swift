@@ -171,7 +171,7 @@ func spawnGroup(_ args: [String], env: [String: String] = ProcessInfo.processInf
     var actions: posix_spawn_file_actions_t?
     posix_spawn_file_actions_init(&actions)
     defer { posix_spawn_file_actions_destroy(&actions) }
-    if let cwd { posix_spawn_file_actions_addchdir_np(&actions, cwd) }
+    if let cwd { posix_spawn_file_actions_addchdir(&actions, cwd) }
     let cArgs = args.map { strdup($0) } + [nil], cEnv = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
     defer { (cArgs + cEnv).forEach { free($0) } }
     var pid: pid_t = 0

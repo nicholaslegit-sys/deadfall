@@ -24,12 +24,21 @@ final class Drill {
         .init(id: "keychain", title: "Ask for the browser key", does: "Asks the keychain for a Safe Storage key, by a name nothing has.", layer: "Behavior rules", needsHelper: true),
         .init(id: "exfil", title: "Upload stolen files", does: "Zips a note in /tmp and uploads it to this Mac's own discard port.", layer: "Behavior rules", needsHelper: true),
         .init(id: "persist", title: "Survive a restart", does: "Writes a startup item pointing at a program in /tmp that doesn't exist. Never loaded.", layer: "Startup items", needsHelper: false),
+        .init(id: "extension", title: "Sideload a browser extension", does: "Leaves a file telling a Chrome-family browser to install an extension from outside its store. It points at nothing, so nothing installs.", layer: "Browser extensions", needsHelper: false),
         .init(id: "ransom", title: "Encrypt files", does: "Makes twelve test files in Pictures, then overwrites them with random bytes.", layer: "Ransomware guard", needsHelper: true),
         .init(id: "keylog", title: "Log keystrokes", does: "Holds a listen-only keyboard tap for a few seconds. Nothing is recorded.", layer: "Mic, camera & keys", needsHelper: false),
+        .init(id: "clip", title: "Swap a copied crypto address", does: "Copies a made-up Ethereum address, then swaps in another, as clipper malware does. Your clipboard is put back after.", layer: "Clipboard guard", needsHelper: false),
         .init(id: "mine", title: "Mine crypto", does: "Keeps two cores busy, started with a mining pool address that points at this Mac.", layer: "Crypto miner watch", needsHelper: false),
     ]
 
     var steps = plan
+    nonisolated static let copied = "0xdeadfa11000000000000000000000000000000a1", swapped = "0xdeadfa11000000000000000000000000000000b2"
+    nonisolated static let extensionID = "deadfaaabbbbccccddddeeeeffffgggg"
+    static var browserDirs: [(name: String, dir: URL)] {
+        Audits.chromium.map { ($0.0, Paths.home.appending(path: "Library/Application Support").appending(path: $0.1)) }
+            .filter { FileManager.default.fileExists(atPath: $0.dir.appending(path: "Local State").path)       // a browser in use, not a stray folder
+                      && (try? FileManager.default.contentsOfDirectory(atPath: $0.dir.path)) != nil }       // that macOS lets Deadfall into
+    }
     var running = false
     var finished = false
     nonisolated static var binary: URL? { Bundle.main.url(forResource: "deadfall-drill", withExtension: nil) }
@@ -116,6 +125,39 @@ final class Drill {
                     ? .blocked("macOS refused the tap before Deadfall had to act: only apps you approve under Input Monitoring can read keys.")
                     : .caught("Mic, camera & keys listed it as an unsigned program watching the keyboard, with an End it button.")
             }
+        case "extension":
+            guard let browser = Self.browserDirs.first else {
+                let blocked = Audits.blockedBrowsers()
+                return .skipped(blocked.isEmpty ? "No Chrome-family browser is in use here."
+                                                : "macOS keeps Deadfall out of \(blocked.formatted()). Give Deadfall Full Disk Access to run this step.")
+            }
+            guard launch([browser.dir.path]) else { break }
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .seconds(1))
+                let list = await Task.detached { Audits.listBrowserExtensions() }.value
+                if let e = list.first(where: { $0.extID == Self.extensionID && !$0.origin.isEmpty }) {
+                    m.audits.browserExtensions = list
+                    return .caught("Browser extensions flagged it in \(browser.name): \(e.origin.joined(separator: ", ").lowercased()).")
+                }
+            }
+        case "clip":
+            let c = m.clipboard
+            guard c.allowed else { return .skipped("Deadfall isn't allowed to read the clipboard yet. Set it up on the Real-time protection page.") }
+            let saved = c.board.pasteboardItems?.map { item in item.types.compactMap { t in item.data(forType: t).map { (t, $0) } } } ?? []
+            defer {                                                     // put back what you had copied
+                c.board.clearContents()
+                c.board.writeObjects(saved.map { pairs in
+                    let item = NSPasteboardItem()
+                    for (type, data) in pairs { item.setData(data, forType: type) }
+                    return item
+                })
+                c.forget()
+            }
+            guard launch() else { break }
+            if let s = await within(6, { c.swaps.first { $0.replaced == Self.swapped } }) {
+                c.dismiss(s)
+                return .caught("The clipboard guard saw the copied address swapped for 0xdeadfa11…\(s.replaced.suffix(2)), alerted you, and offered to put it back.")
+            }
         case "mine":
             guard launch(["--algo", "rx/0", "-o", "stratum+tcp://127.0.0.1:3333", "--donate-level", "1"]) else { break }
             let me = pid
@@ -145,6 +187,12 @@ final class Drill {
             try? fm.removeItem(at: h.appending(path: path))
         }
         try? fm.removeItem(atPath: "/tmp/deadfall-drill")
+        for b in Self.browserDirs {
+            let dir = b.dir.appending(path: "External Extensions")
+            try? fm.removeItem(at: dir.appending(path: Self.extensionID + ".json"))
+            rmdir(dir.path)                                             // only if that left it empty
+        }
+        m.audits.browserExtensions = await Task.detached { Audits.listBrowserExtensions() }.value
         m.protection.downloadFindings.removeAll { $0.path.contains("deadfall-drill") }
         m.audits.startup = await Task.detached { Audits.listStartupItems() }.value
     }

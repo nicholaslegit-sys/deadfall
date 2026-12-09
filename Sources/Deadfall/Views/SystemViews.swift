@@ -122,3 +122,45 @@ struct StartupView: View {
         }
     }
 }
+
+struct BrowserExtensionsView: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let a = model.audits
+        let outside = a.browserExtensions.filter { !$0.origin.isEmpty }.count
+        Page(title: a.browserExtensions.isEmpty && !a.blockedBrowsers.isEmpty ? "Deadfall couldn't check your browsers." :
+                outside == 0 ? "Every browser extension came from a store." :
+                (outside == 1 ? "One browser extension came from outside a store." : "\(spelled(outside)) browser extensions came from outside a store."),
+             subtitle: "An extension that can read every website sees what you type there, passwords included, and can take over your logged-in sessions. Store extensions are at least reviewed; the rest aren't.") {
+            if !a.blockedBrowsers.isEmpty {
+                Text("macOS wouldn't let Deadfall look inside \(a.blockedBrowsers.formatted()), so their extensions weren't checked. Give Deadfall Full Disk Access in System Settings, then check again.")
+                    .foregroundStyle(Palette.brass).fixedSize(horizontal: false, vertical: true)
+            }
+            Ledger {
+                if a.browserExtensions.isEmpty && a.blockedBrowsers.isEmpty {
+                    LedgerRow(symbol: "puzzlepiece.extension", tint: Palette.lichen, title: "No extensions found.",
+                              value: "Covers Chrome, Brave, Edge, Vivaldi, Opera, Arc and Chromium.") { EmptyView() }
+                }
+                ForEach(a.browserExtensions) { e in
+                    HStack(alignment: .top, spacing: 14) {
+                        IconTile(symbol: e.origin.isEmpty ? "puzzlepiece.extension.fill" : "exclamationmark", hue: e.origin.isEmpty ? .good : .warn, size: 32)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(e.name).font(.headline)
+                            Text("\(e.browser)\(e.enabled ? "" : ", turned off"). \(e.extID)").font(.caption).foregroundStyle(.tertiary).textSelection(.enabled)
+                            if !e.powers.isEmpty { Text(e.powers.joined(separator: ". ") + ".").foregroundStyle(.secondary) }
+                            if !e.origin.isEmpty {
+                                Text(e.origin.joined(separator: ". ") + ". If you didn't add it, remove it on \(e.browser)'s Extensions page.")
+                                    .font(.callout).foregroundStyle(Palette.brass).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Spacer(minLength: 12)
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: e.folder)]) }.buttonStyle(.glass)
+                    }
+                    .padding(.vertical, 12)
+                }
+            }
+            Button("Check again") { Task { await a.refreshAll() } }.buttonStyle(.glass).disabled(a.loading)
+        }
+    }
+}

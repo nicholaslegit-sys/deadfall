@@ -22,7 +22,16 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
 - **Crypto miners.**
   - The helper freezes anything started with a mining pool address or as a known miner such as XMRig.
   - Even with the helper off, the app checks your processes every 5 seconds. It flags miner settings at once, and flags an unsigned program that keeps more than 1.5 cores busy for a minute.
-- **Fire drill.** A separate, ad-hoc-signed program (`deadfall-drill`) re-enacts eleven real malware behaviors, aimed only at fake data:
+- **Clipboard guard.** Clipper malware waits for you to copy a crypto address, then swaps in the attacker's.
+  - Deadfall checks the clipboard's change counter ten times a second and reads the text only after a change. It keeps nothing but the last crypto address it saw.
+  - It flags a different address of the same kind appearing within 2 seconds, or two changes inside a tenth of a second ending on an address. It alerts you and offers to put your address back.
+  - It covers Bitcoin, Ethereum, Monero, Tron, Litecoin, Dogecoin and Solana addresses.
+  - macOS asks before an app reads the clipboard in the background. Until you set Deadfall to Allow under Privacy & Security, Paste from Other Apps, it doesn't read it.
+- **Browser extensions.** For Chrome, Brave, Edge, Vivaldi, Opera, Arc and Chromium, Deadfall lists every extension with what it can do. That covers reading every site, talking to programs on the Mac, controlling tabs, rerouting traffic and reading cookies.
+  - It flags extensions that didn't come from a browser's store: loaded unpacked, forced on by policy, installed by another program, or updating from a server of their own.
+  - It also flags "External Extensions" files, which make a browser install an extension on its next start.
+  - macOS may keep Deadfall out of some browsers' folders. The page says which, and Full Disk Access lets it in.
+- **Fire drill.** A separate, ad-hoc-signed program (`deadfall-drill`) re-enacts thirteen real malware behaviors, aimed only at fake data:
   - dropping a stealer and the EICAR test file into Downloads;
   - stealing inside the cage;
   - sweeping decoys;
@@ -31,8 +40,10 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
   - asking for a browser key that doesn't exist;
   - uploading a zip to 127.0.0.1's discard port;
   - writing a startup item that's never loaded;
+  - leaving a file that tells a Chrome-family browser to install an extension from a package that doesn't exist;
   - encrypting its own test files;
   - tapping the keyboard without recording anything;
+  - copying a made-up crypto address and swapping in another, with your clipboard saved first and put back after;
   - and mining against a pool on this Mac, where none runs.
 
   The Fire drill page runs the steps one at a time, shows which protection caught each, then deletes everything the drill made.

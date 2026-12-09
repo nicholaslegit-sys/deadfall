@@ -55,6 +55,8 @@ final class Audits {
     var checks: [Check] = []
     var startup: [StartupItem] = []
     var extensions: [SystemExtension] = []
+    var browserExtensions: [BrowserExtension] = []
+    var blockedBrowsers: [String] = []
     var listeners: [Listener] = []
     var loading = false
     var fixMessage: String?
@@ -67,7 +69,9 @@ final class Audits {
         async let s = Task.detached { Self.listStartupItems() }.value
         async let e = Task.detached { Self.listExtensions() }.value
         async let l = Task.detached { Self.listListeners() }.value
-        (checks, startup, extensions, listeners) = await (c, s, e, l)
+        async let b = Task.detached { Self.listBrowserExtensions() }.value
+        (checks, startup, extensions, listeners, browserExtensions) = await (c, s, e, l, b)
+        blockedBrowsers = await Task.detached { Self.blockedBrowsers() }.value
         loading = false
     }
 
@@ -212,5 +216,117 @@ final class Audits {
             }
         }
         return result.sorted { ($0.exposed ? 0 : 1, $0.process) < ($1.exposed ? 0 : 1, $1.process) }
+    }
+}
+
+// MARK: - Browser extensions
+
+struct BrowserExtension: Identifiable {
+    var id: String { folder + extID }
+    let browser: String
+    let extID: String
+    let name: String
+    let folder: String          // its files, or the file telling the browser to install it
+    let enabled: Bool
+    let origin: [String]        // how it got here, when that's not a browser's store
+    let powers: [String]        // what it can do
+}
+
+extension Audits {
+    /// Chrome-family browsers' data folders under Application Support.
+    // ponytail: Chrome family only. Safari extensions come only through the App Store; add Firefox when someone uses it.
+    nonisolated static let chromium = [("Chrome", "Google/Chrome"), ("Brave", "BraveSoftware/Brave-Browser"), ("Edge", "Microsoft Edge"),
+                                       ("Vivaldi", "Vivaldi"), ("Opera", "com.operasoftware.Opera"), ("Arc", "Arc/User Data"), ("Chromium", "Chromium")]
+    nonisolated static let stores: Set<String> = ["clients2.google.com", "edge.microsoft.com", "extension-updates.opera.com"]
+
+    nonisolated static func listBrowserExtensions(in roots: [URL] = [Paths.home.appending(path: "Library/Application Support"),
+                                                                    URL(filePath: "/Library/Application Support")]) -> [BrowserExtension] {
+        let fm = FileManager.default
+        func json(_ url: URL) -> [String: Any] { (try? JSONSerialization.jsonObject(with: Data(contentsOf: url))) as? [String: Any] ?? [:] }
+        var out: [BrowserExtension] = []
+        for root in roots {
+            for (browser, rel) in chromium {
+                let dir = root.appending(path: rel)
+                // The channel adware uses: a file that makes the browser install an extension on its next start.
+                let sideloads = dir.appending(path: "External Extensions")
+                for f in (try? fm.contentsOfDirectory(atPath: sideloads.path)) ?? [] where f.hasSuffix(".json") {
+                    let j = json(sideloads.appending(path: f))
+                    let from = (j["external_crx"] as? String) ?? (j["external_update_url"] as? String).flatMap { URL(string: $0)?.host() } ?? "somewhere"
+                    out.append(BrowserExtension(browser: browser, extID: String(f.dropLast(5)), name: "Waiting to install from \(from)",
+                                                folder: sideloads.appending(path: f).path, enabled: true,
+                                                origin: ["Another program set it to install itself"], powers: []))
+                }
+                let profiles = [dir] + ((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+                for profile in profiles where fm.fileExists(atPath: profile.appending(path: "Preferences").path)
+                                              && !["System Profile", "Guest Profile"].contains(profile.lastPathComponent) {
+                    var settings: [String: Any] = [:]
+                    for file in ["Preferences", "Secure Preferences"] {
+                        let s = (json(profile.appending(path: file))["extensions"] as? [String: Any])?["settings"] as? [String: Any] ?? [:]
+                        settings.merge(s) { $1 }
+                    }
+                    for (id, value) in settings {
+                        guard let s = value as? [String: Any] else { continue }
+                        let location = s["location"] as? Int ?? 1
+                        guard ![5, 10].contains(location), s["was_installed_by_default"] as? Bool != true, s["was_installed_by_oem"] as? Bool != true
+                        else { continue }                                       // parts of the browser itself
+                        let path = s["path"] as? String ?? ""
+                        let folder = location == 4 ? URL(filePath: path) : profile.appending(path: "Extensions").appending(path: path)
+                        let manifest = s["manifest"] as? [String: Any] ?? json(folder.appending(path: "manifest.json"))
+                        guard !manifest.isEmpty, manifest["theme"] == nil else { continue }
+                        out.append(BrowserExtension(browser: browser, extID: id, name: localized(manifest, folder), folder: folder.path,
+                                                    enabled: s["state"] as? Int != 0 && (s["disable_reasons"] as? Int ?? 0) == 0
+                                                        && (s["disable_reasons"] as? [Any] ?? []).isEmpty,
+                                                    origin: origin(location, manifest), powers: powers(manifest)))
+                    }
+                }
+            }
+        }
+        return out.sorted { ($0.origin.isEmpty ? 1 : 0, -$0.powers.count, $0.name) < ($1.origin.isEmpty ? 1 : 0, -$1.powers.count, $1.name) }
+    }
+
+    /// Browsers whose folder macOS wouldn't let Deadfall look inside, so their extensions went unchecked.
+    nonisolated static func blockedBrowsers() -> [String] {
+        let support = Paths.home.appending(path: "Library/Application Support")
+        return chromium.filter { _, rel in
+            let dir = support.appending(path: rel).path
+            return FileManager.default.fileExists(atPath: dir) && (try? FileManager.default.contentsOfDirectory(atPath: dir)) == nil
+        }.map(\.0)
+    }
+
+    nonisolated private static func origin(_ location: Int, _ manifest: [String: Any]) -> [String] {
+        switch location {
+        case 4: return ["Loaded unpacked, in developer mode"]
+        case 8: return ["Loaded by a command-line switch"]
+        case 7, 9: return ["Forced on by a browser policy"]
+        case 2, 3, 6: return ["Installed by another program"]
+        default:
+            guard let update = manifest["update_url"] as? String else { return ["Installed from a file, not a store"] }
+            let host = URL(string: update)?.host() ?? update
+            return stores.contains(host) ? [] : ["Updates from \(host), not a browser's store"]
+        }
+    }
+
+    nonisolated private static func powers(_ m: [String: Any]) -> [String] {
+        let perms = (m["permissions"] as? [Any] ?? []).compactMap { $0 as? String }
+        let hosts = perms + (m["host_permissions"] as? [String] ?? [])
+            + (m["content_scripts"] as? [[String: Any]] ?? []).flatMap { $0["matches"] as? [String] ?? [] }
+        let everySite = hosts.contains { $0 == "<all_urls>" || $0.components(separatedBy: "://").dropFirst().first?.hasPrefix("*/") == true }
+        var out: [String] = everySite ? ["Reads and changes every website"] : []
+        let named = [("nativeMessaging", "Talks to programs on your Mac"), ("debugger", "Can take full control of tabs"),
+                     ("proxy", "Can reroute your traffic"), ("management", "Can turn other extensions off"),
+                     ("clipboardRead", "Reads your clipboard"), ("history", "Reads your history")]
+        out += named.filter { perms.contains($0.0) }.map(\.1)
+        if everySite && perms.contains("cookies") { out.append("Reads your cookies on every site") }
+        return out
+    }
+
+    /// Names like "__MSG_appName__" are looked up in the extension's default language.
+    nonisolated private static func localized(_ m: [String: Any], _ folder: URL) -> String {
+        let name = m["name"] as? String ?? "Unnamed"
+        guard name.hasPrefix("__MSG_"), name.hasSuffix("__") else { return name }
+        let key = name.dropFirst(6).dropLast(2).lowercased()
+        let file = folder.appending(path: "_locales/\(m["default_locale"] as? String ?? "en")/messages.json")
+        let messages = (try? JSONSerialization.jsonObject(with: Data(contentsOf: file))) as? [String: Any] ?? [:]
+        return (messages.first { $0.key.lowercased() == key }?.value as? [String: Any])?["message"] as? String ?? name
     }
 }

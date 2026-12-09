@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 @Observable @MainActor
 final class Cage {
     struct Bait { let label: String; let path: String }
-    static let bait: [Bait] = [
+    nonisolated static let bait: [Bait] = [
         .init(label: "Chrome passwords", path: "Library/Application Support/Google/Chrome/Default/Login Data"),
         .init(label: "Chrome cookies", path: "Library/Application Support/Google/Chrome/Default/Cookies"),
         .init(label: "Chrome encryption key", path: "Library/Application Support/Google/Chrome/Local State"),
@@ -28,11 +28,11 @@ final class Cage {
         .init(label: "AWS keys", path: ".aws/credentials"),
     ]
     /// Tools infostealers drive: keychain reads, password checks, fake prompts, persistence, escaping via another app, sudo.
-    static let blockedTools = ["/usr/bin/security", "/usr/bin/dscl", "/usr/bin/osascript", "/bin/launchctl",
+    nonisolated static let blockedTools = ["/usr/bin/security", "/usr/bin/dscl", "/usr/bin/osascript", "/bin/launchctl",
                                "/usr/bin/open", "/usr/bin/sudo", "/usr/libexec/security_authtrampoline"]
     /// Spotlight skips folders named *.noindex. Anywhere else it reads new files within a second,
     /// which would look like the caged app taking the trash.
-    static let root = Paths.support.appending(path: "Cage.noindex")
+    nonisolated static let root = Paths.support.appending(path: "Cage.noindex")
 
     struct Session: Identifiable {
         let id = UUID()

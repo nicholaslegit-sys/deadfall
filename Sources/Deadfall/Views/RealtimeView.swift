@@ -50,6 +50,7 @@ struct RealtimeView: View {
             incidents
             downloads
             miners
+            clipboard
             decoys
             behaviors
         }
@@ -138,6 +139,30 @@ struct RealtimeView: View {
                 LedgerRow(symbol: "bitcoinsign.circle.fill", tint: Palette.flare, title: "\(s.name), \(String(format: "%.1f", s.cores)) cores",
                           value: "\(s.reason) \(s.path)") {
                     Button("End it", role: .destructive) { m.end(s) }.buttonStyle(.glassProminent).tint(Palette.flare)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var clipboard: some View {
+        let c = model.clipboard
+        SectionTitle(text: "Clipboard", detail: "Clipper malware waits for you to copy a crypto address, then swaps in its own. Deadfall checks the clipboard after it changes and keeps only crypto addresses, nothing else you copy.")
+        Ledger {
+            if !c.allowed {
+                LedgerRow(symbol: "doc.on.clipboard", tint: Palette.brass, title: "Needs your OK to read the clipboard.",
+                          value: "macOS asks before an app reads the clipboard. In System Settings, under Paste from Other Apps, set Deadfall to Allow.") {
+                    Button("Set up") { c.setUp() }.buttonStyle(.glassProminent)
+                }
+            } else if c.swaps.isEmpty {
+                LedgerRow(symbol: "doc.on.clipboard", tint: Palette.lichen, title: "No swapped addresses.", value: "") { EmptyView() }
+            }
+            ForEach(c.swaps) { s in
+                LedgerRow(symbol: "arrow.left.arrow.right", tint: Palette.flare, title: "A copied \(s.kind) address was swapped",
+                          value: (s.copied.map { "You copied \($0)\n" } ?? "It changed too fast to see what you copied.\n") + "It became \(s.replaced). Don't paste it.") {
+                    HStack {
+                        if s.copied != nil { Button("Put mine back") { c.putBack(s) }.buttonStyle(.glassProminent) }
+                        Button("Dismiss") { c.dismiss(s) }.buttonStyle(.glass)
+                    }
                 }
             }
         }
