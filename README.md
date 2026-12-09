@@ -38,7 +38,9 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
 - **Cage.** Drop a sketchy app or script on the Cage page to run it inside Apple's own sandbox (`sandbox-exec`), with no entitlement needed.
   - Its home folder is a fake one stocked with trash browser passwords, cookies, keychain, wallets, SSH and AWS keys.
   - Your real home and drives are walled off.
-  - The keychain, Apple Events, `security`, `dscl`, `osascript`, `sudo`, `launchctl` and `open` are blocked. The internet is optional.
+  - The keychain, Apple Events, `security`, `dscl`, `osascript`, `sudo`, `launchctl` and `open` are blocked.
+  - Its internet is your choice: none, real, or a **fake internet** in the style of [INetSim](https://www.inetsim.org). With the fake one, the sandbox lets the app reach only a local web proxy inside Deadfall. Every request gets a harmless made-up answer (a page, a picture, an empty script, a dummy download) and is listed on the Cage page: method, address, and how much the app tried to send, which you can save and inspect. Plain HTTP is seen in full; for HTTPS only the site's name. Programs that honor the proxy settings (curl, Python, Go, most scripts) show up; an app that ignores them can't get online at all.
+  - If you run INetSim yourself, for example in a Linux VM or container (REMnux ships it), set its `service_bind_address` so the Mac can reach its HTTP service and enter `host:port` on the Cage page. Plain web requests are then handed to INetSim and its answers come back to the app.
   - Each trash file's last-read time starts at the year 2000, so Deadfall sees exactly what the app reached for and tells you it got trash.
 - **Crypto miners.**
   - The helper freezes anything started with a mining pool address or as a known miner such as XMRig.
@@ -85,6 +87,10 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
   - A fingerprint cleared by the current rules is never rule-scanned again, wherever it shows up.
   - New threat intel is checked against everything ever seen with one SQL join, without rescanning.
   - VirusTotal answers are cached per hash for a week, so repeat lookups cost no API credits.
+- **Other apps.** Settings › Apps connects three apps you may already use. Each is off until you set it up.
+  - **Little Snitch:** caught programs go on a list that Deadfall writes as a Little Snitch rule group (`.lsrules`) denying them every connection. **Open in Little Snitch** hands it over, and Little Snitch asks before adding it.
+  - **Telegram:** make a bot with @BotFather, paste its token (kept in the keychain), send the bot `/start`, and every catch arrives as a message on your phone.
+  - **Obsidian:** pick a folder in your vault and each catch becomes a note with properties (date, program, rule, severity, action) you can sort and query.
 - **VirusTotal lookups** show what Bitdefender, Norton, Kaspersky, ESET and about 60 other engines say about a file. Only the hash is sent, never the file.
 - **Hardening, network and startup audits** with one-click fixes. Startup items in your own LaunchAgents can be stopped and moved to Quarantine, and restored from there. Fixes that need admin rights go through the macOS password dialog; Deadfall never sees the password.
 
@@ -115,12 +121,15 @@ Requires macOS 26 and Xcode 26, plus `brew install yara` (ClamAV is optional).
 ```
 
 Other commands:
+- `./scripts/make-installer.sh` builds `build/Deadfall-<version>.pkg`. It installs the app, then a postinstall step turns on protection exactly as the app's Turn on button does: Deadfall, run as you, lays the decoys and prints the helper install script (`--install-script`), which Installer runs as root. The app then opens its welcome window. The package is signed only if a Developer ID Installer identity is in the keychain.
 - `Deadfall.app/Contents/MacOS/Deadfall --bench quick` times a scan from the terminal. It also takes `full` or a path.
 - `--selftest` runs the self-tests.
 - `swift scripts/make-icon.swift` renders `Resources/AppIcon.svg` into the app icon.
 - `swift scripts/make-sound.swift Resources/Tripped.caf` remakes the caught-bait sound.
 
 ## Turning on the tripwire
+
+The installer package does step 1 for you, and on first launch the **welcome window** walks through the rest and ticks each step off as it notices it done (Help › Welcome to Deadfall brings it back).
 
 1. Open Deadfall and click **Turn on protection**. macOS asks for an admin password to install the helper.
 2. In System Settings → Privacy & Security → Full Disk Access, add `/Library/PrivilegedHelperTools/local.deadfall.daemon`.

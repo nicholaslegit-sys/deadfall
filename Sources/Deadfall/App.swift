@@ -10,6 +10,11 @@ struct DeadfallApp: App {
     init() {
         if CommandLine.arguments.contains("--selftest") { exit(SelfTest.run()) }
         if CommandLine.arguments.contains("--bench") { exit(SelfTest.bench()) }
+        // The installer package's postinstall runs this as you, then runs what it prints as root.
+        if CommandLine.arguments.contains("--install-script") {
+            do { print(try Protection.installScript(.saved).joined(separator: "\n")); exit(0) }
+            catch { FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)); exit(1) }
+        }
         _model = State(initialValue: AppModel())
     }
 
@@ -22,6 +27,14 @@ struct DeadfallApp: App {
         .windowStyle(.hiddenTitleBar)
         .windowBackgroundDragBehavior(.enabled)
         .defaultSize(width: 1160, height: 780)
+        .commands { WelcomeCommand() }
+
+        Window("Welcome to Deadfall", id: "welcome") {
+            WelcomeView().environment(model)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
 
         Settings {
             SettingsView().environment(model)
@@ -148,8 +161,16 @@ final class AppModel {
     }
 }
 
+struct WelcomeCommand: Commands {
+    @Environment(\.openWindow) private var openWindow
+    var body: some Commands {
+        CommandGroup(before: .help) { Button("Welcome to Deadfall") { openWindow(id: "welcome") } }
+    }
+}
+
 struct RootView: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let item = model.selection ?? .overview
@@ -179,6 +200,7 @@ struct RootView: View {
         .background { Backdrop(hue: model.protection.open.isEmpty ? item.hue : .bad) }
         .tint(Palette.violet)
         .preferredColorScheme(.dark)
+        .task { if !UserDefaults.standard.bool(forKey: "welcomed") { openWindow(id: "welcome") } }
         .onChange(of: model.protection.open.count) { old, new in
             if new > old && !model.drill.running { model.selection = .realtime; NSApp.activate() }
         }
@@ -476,6 +498,26 @@ enum SelfTest {
             fake.stop(); inetsim.stop()
         } else { check(false, "fake internet starts") }
         check(FakeInternet.endpoint("10.0.0.5:8080") != nil && FakeInternet.endpoint("inetsim") == nil, "INetSim addresses are host:port")
+
+        // Integrations: Little Snitch's rule format, Obsidian notes, Telegram tokens
+        let lsr = (try? JSONSerialization.jsonObject(with: Integrations.lsrules(["/Applications/Bad.app/Contents/MacOS/Bad"]))) as? [String: Any]
+        let lsRules = lsr?["rules"] as? [[String: String]] ?? []
+        check(lsr?["name"] is String && lsRules.count == 2 && lsRules.allSatisfy { $0["action"] == "deny" && $0["remote"] == "any"
+              && $0["process"] == "/Applications/Bad.app/Contents/MacOS/Bad" } && Set(lsRules.compactMap { $0["direction"] }) == ["incoming", "outgoing"],
+              "Little Snitch rules deny the caught program both ways")
+        let vault = dir.appending(path: "Vault"), notes = vault.appending(path: "Deadfall")
+        try? FileManager.default.createDirectory(at: vault.appending(path: ".obsidian"), withIntermediateDirectories: true)
+        let c = Integrations.Catch(title: #"Stealer: went for "Login Data" / keys"#, detail: "Froze it.", program: "/tmp/a \"b\"", rule: "decoy",
+                                   severity: "critical", action: "frozen")
+        let n1 = try? Integrations.writeNote(c, in: notes), n2 = try? Integrations.writeNote(c, in: notes)
+        let note = n1.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        check(n1 != nil && n2 != nil && n1 != n2 && n1?.deletingLastPathComponent().path == notes.path && !(n1?.lastPathComponent.contains("/") ?? true),
+              "Obsidian notes get safe, unique names (\(n1?.lastPathComponent ?? "none"))")
+        check(note.hasPrefix("---\ndate: ") && note.contains(#"program: "/tmp/a \"b\"""#) && note.contains("tags: [deadfall]") && note.contains("# Stealer"),
+              "Obsidian notes carry quoted properties")
+        check(Integrations.vault(of: notes)?.path == vault.path && Integrations.vault(of: dir) == nil, "Obsidian vault found from a folder inside it")
+        check(Integrations.validToken("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw") && !Integrations.validToken("123:abc")
+              && !Integrations.validToken("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/../x"), "Telegram tokens are checked before use")
 
         check(ClipboardGuard.kind(of: "0x52908400098527886E0F7030069857D2E4169EE7") == "Ethereum"
               && ClipboardGuard.kind(of: "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq") == "Bitcoin"

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Builds build/Deadfall-<version>.pkg: a macOS Installer package that puts Deadfall.app in /Applications.
+# Builds build/Deadfall-<version>.pkg: a macOS Installer package that puts Deadfall.app in /Applications,
+# then turns on real-time protection (decoys and the root helper) and opens the app's welcome window.
 # Run scripts/build.sh first. Signs the package when a "Developer ID Installer" identity is in the keychain.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,8 +16,9 @@ ditto "$APP" "$WORK/root/Applications/Deadfall.app"
 # Not relocatable: otherwise Installer "updates" whatever copy of Deadfall it finds, such as one in build/, instead of /Applications.
 pkgbuild --analyze --root "$WORK/root" "$WORK/component.plist" >/dev/null
 plutil -replace 0.BundleIsRelocatable -bool NO "$WORK/component.plist"
-pkgbuild --quiet --root "$WORK/root" --component-plist "$WORK/component.plist" --identifier local.deadfall.app \
-         --version "$VERSION" --install-location / "$WORK/Deadfall-app.pkg"
+# COPYFILE_DISABLE: no ._postinstall metadata file beside the script
+COPYFILE_DISABLE=1 pkgbuild --quiet --root "$WORK/root" --component-plist "$WORK/component.plist" --identifier local.deadfall.app \
+         --version "$VERSION" --install-location / --scripts Resources/installer/scripts "$WORK/Deadfall-app.pkg"
 
 cp Resources/installer/welcome.html Resources/installer/conclusion.html "$WORK/resources/"
 # The icon, small, in the window's bottom-left corner. AppIcon.png has transparent margins, so it sits inset.

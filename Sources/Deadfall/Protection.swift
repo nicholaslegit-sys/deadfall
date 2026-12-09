@@ -265,9 +265,9 @@ final class Protection {
     var needsApply: Bool {
         guard state != .off else { return false }
         let placed = enabledDecoys.filter(\.placeable).map(\.path)
-        return installedArgs != baseArgs + tripwire.helperArgs(decoys: placed)
+        return installedArgs != Self.baseArgs + tripwire.helperArgs(decoys: placed)
     }
-    private var baseArgs: [String] {
+    private static var baseArgs: [String] {
         [Paths.daemonBinary, "--home", Paths.home.path, "--uid", String(getuid()), "--bundle", Bundle.main.bundleIdentifier ?? "local.deadfall.app"]
     }
 
@@ -339,6 +339,11 @@ final class Protection {
                 notify(i.title, i.frozen ? "Deadfall froze it. Open Deadfall to decide what happens next."
                                 : caught ? "Deadfall ended it. " + i.detail : i.detail, caught: caught)
             }
+            if i.level >= .medium {
+                Integrations.shared.report(.init(title: i.title, detail: i.detail, program: i.exe, rule: i.rule, severity: i.severity,
+                                                 action: i.action, date: i.date,
+                                                 blockable: (i.frozen || i.action == "ended") && !i.platform && !i.exe.isEmpty))
+            }
         }
     }
 
@@ -347,11 +352,24 @@ final class Protection {
     func turnOn() async {
         busy = true; message = nil
         defer { busy = false }
+        do {
+            let lines = try Self.installScript(tripwire)
+            let r = await runAsAdmin(lines)
+            if !r.ok { message = r.err.contains("-128") ? "Cancelled." : r.err.trimmingCharacters(in: .whitespacesAndNewlines) }
+        } catch { message = error.localizedDescription }
+        poll()
+    }
+
+    struct Problem: LocalizedError { let errorDescription: String? }
+
+    /// Lays the decoys, then returns the root script that installs the helper with these settings.
+    /// Turn on runs it behind macOS's password dialog; the installer package runs it as root (`--install-script`).
+    static func installScript(_ tripwire: Tripwire) throws -> [String] {
+        let decoys = Decoy.catalog + tripwire.customDecoys
         decoys.filter { tripwire.disabledDecoys.contains($0.id) }.forEach { $0.remove() }
-        let placed = enabledDecoys.filter { !$0.conflicts && $0.create() }.map(\.path)
+        let placed = decoys.filter { !tripwire.disabledDecoys.contains($0.id) && !$0.conflicts && $0.create() }.map(\.path)
         guard let helper = Bundle.main.url(forResource: "deadfalld", withExtension: nil) else {
-            message = "The helper is missing from the app bundle. Rebuild with scripts/build.sh."
-            return
+            throw Problem(errorDescription: "The helper is missing from the app bundle. Rebuild with scripts/build.sh.")
         }
         let args = baseArgs + tripwire.helperArgs(decoys: placed)
         let plist: [String: Any] = [
@@ -361,13 +379,12 @@ final class Protection {
         // The plist travels inside the script, never through a file another process could swap
         // while the password dialog is open; base64 keeps it free of shell metacharacters.
         guard let plistData = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0),
-              let requirement = Self.helperRequirement(helper) else {
-            message = "Couldn't read the helper's code signature. Rebuild with scripts/build.sh."
-            return
+              let requirement = helperRequirement(helper) else {
+            throw Problem(errorDescription: "Couldn't read the helper's code signature. Rebuild with scripts/build.sh.")
         }
         let dir = shellQuote(Paths.systemSupport.path)
         let incidents = shellQuote(Paths.incidents.path)
-        let r = await runAsAdmin([
+        return [
             "set -e",
             "mkdir -p \(dir)", "chown root:wheel \(dir)", "chmod 755 \(dir)",
             "if [ -L \(incidents) ]; then rm -f \(incidents); fi",
@@ -380,9 +397,7 @@ final class Protection {
             "/usr/bin/plutil -lint \(Paths.daemonPlist) >/dev/null",
             "launchctl bootout system/\(Paths.daemonLabel) 2>/dev/null || true",
             "launchctl bootstrap system \(Paths.daemonPlist)",
-        ])
-        if !r.ok { message = r.err.contains("-128") ? "Cancelled." : r.err.trimmingCharacters(in: .whitespacesAndNewlines) }
-        poll()
+        ]
     }
 
     /// The code requirement the installed helper must meet: same Apple developer team as this app and the

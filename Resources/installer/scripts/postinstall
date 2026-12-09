@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs as root once Deadfall.app is in /Applications. It turns on real-time protection the same way the app's
+# Turn on button does: Deadfall, run as you, lays its decoys and prints the install script; root runs it.
+# Any failure here leaves the app installed; the welcome window then offers Turn on instead.
+APP=/Applications/Deadfall.app
+NAME=$(/usr/bin/stat -f %Su /dev/console)
+ID=$(/usr/bin/id -u "$NAME" 2>/dev/null)
+if [ -z "$ID" ] || [ "$NAME" = root ] || [ "$NAME" = loginwindow ]; then
+  echo "Deadfall: no one is logged in, so protection waits for the app." ; exit 0
+fi
+as_user() { /bin/launchctl asuser "$ID" /usr/bin/sudo -u "$NAME" -H "$@"; }
+
+if SCRIPT=$(as_user "$APP/Contents/MacOS/Deadfall" --install-script); then
+  printf '%s\n' "$SCRIPT" | /bin/sh -e && echo "Deadfall: helper installed." || echo "Deadfall: the helper didn't install."
+else
+  echo "Deadfall: couldn't prepare the helper."
+fi
+as_user /usr/bin/open -a "$APP"
+exit 0

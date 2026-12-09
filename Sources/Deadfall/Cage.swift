@@ -110,6 +110,11 @@ final class Cage {
         if firstUpload {
             notify("\(sessions[i].name) tried to send something to \(r.host)",
                    "It's in Deadfall's cage, so it reached a fake internet. Nothing left this Mac. Open Deadfall to see what it sent.")
+            Integrations.shared.report(.init(title: "\(sessions[i].name) tried to send \(r.sent.count.formatted(.byteCount(style: .file))) to \(r.host)",
+                                             detail: "Caught in Deadfall's cage. It reached a fake internet; nothing left the Mac.",
+                                             program: Self.command(for: sessions[i].target)?.last ?? sessions[i].target.path,
+                                             rule: "cage-upload", severity: "high", action: "caged",
+                                             blockable: Self.command(for: sessions[i].target)?.count == 1))   // a script runs as sh: nothing to block
         }
     }
 
@@ -130,6 +135,11 @@ final class Cage {
             for label in Self.taken(home: s.home) where !s.taken.contains(label) {
                 sessions[i].taken.append(label)
                 notify("\(s.name) went for your \(label)", "It's in Deadfall's cage, so it got a trash file. Your real one was walled off.")
+                Integrations.shared.report(.init(title: "\(s.name) went for your \(label)",
+                                                 detail: "Caught in Deadfall's cage. It got a trash file; the real one was walled off.",
+                                                 program: Self.command(for: s.target)?.last ?? s.target.path,
+                                                 rule: "cage-bait", severity: "high", action: "caged",
+                                                 blockable: Self.command(for: s.target)?.count == 1))
             }
         }
     }

@@ -56,6 +56,7 @@ final class Drill {
             await cleanUp(m)
             running = false
             finished = true
+            UserDefaults.standard.set(true, forKey: "drillRan")      // the welcome checklist ticks this off
         }
     }
 

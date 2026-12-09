@@ -7,6 +7,7 @@ struct SettingsView: View {
         TabView {
             Tab("Tripwire", systemImage: "scope") { TripwireSettings() }
             Tab("Guarded files", systemImage: "lock.doc.fill") { GuardedSettings() }
+            Tab("Apps", systemImage: "square.grid.2x2") { AppsSettings() }
             Tab("General", systemImage: "gearshape") { GeneralSettings() }
         }
         .frame(width: 660, height: 640)
@@ -415,5 +416,148 @@ private struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+// MARK: - Apps
+
+private struct AppsSettings: View {
+    @State private var token = ""
+    @State private var telegramBusy = false
+    @State private var telegramNote: String?
+    @State private var snitchNote: String?
+    @State private var obsidianNote: String?
+
+    var body: some View {
+        @Bindable var i = Integrations.shared
+        Form {
+            Section {
+                AppHeader(bundleID: Integrations.snitchID, name: "Little Snitch",
+                          detail: "Cut programs Deadfall catches off the network, at the firewall.")
+                if i.snitchInstalled {
+                    Toggle("Add every program Deadfall catches to the list", isOn: $i.snitchAuto)
+                    ForEach(i.snitchBlocked, id: \.self) { p in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(appName(p))
+                                Text(p).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            }
+                            Spacer()
+                            Button("Remove") { i.unblock(p) }.buttonStyle(.borderless)
+                        }
+                    }
+                    HStack {
+                        Button("Add a program…") { if let exe = pickProgram() { i.block(exe) } }
+                        Spacer()
+                        Button("Open in Little Snitch") { snitchNote = i.openInLittleSnitch() }.disabled(i.snitchBlocked.isEmpty)
+                    }
+                    Text(snitchNote ?? (i.snitchBlocked.isEmpty ? "Nothing on the list yet." :
+                        "Little Snitch shows the rules and asks before adding them. Open them again after the list changes."))
+                        .font(.caption).foregroundStyle(snitchNote == nil ? Color.secondary : Palette.flare)
+                } else {
+                    Text("Little Snitch isn't installed.").foregroundStyle(.secondary)
+                }
+            }
+
+            Section {
+                AppHeader(bundleID: "ru.keepcoder.Telegram", name: "Telegram",
+                          detail: "Get a message on your phone when Deadfall catches something, from a bot only you talk to.")
+                if i.telegramReady {
+                    LabeledContent("Connected", value: i.telegramBot.isEmpty ? "Your bot" : "@" + i.telegramBot)
+                    HStack {
+                        Button("Send a test message") {
+                            Task { telegramNote = await i.sendTelegram("Deadfall test: this is how a catch will look.") ? "Sent." : "It didn't go through." }
+                        }
+                        Spacer()
+                        Button("Disconnect", role: .destructive) { i.disconnectTelegram(); telegramNote = nil }
+                    }
+                } else {
+                    if Secrets.get("telegram") == nil {
+                        Text("In Telegram, message @BotFather, send /newbot and follow along. Paste the token it gives you here. It's kept in your keychain.")
+                            .font(.callout).foregroundStyle(.secondary)
+                        SecureField("Bot token", text: $token)
+                    }
+                    HStack {
+                        Button(Secrets.get("telegram") == nil ? "Open BotFather" : "Open @\(i.telegramBot) in Telegram") {
+                            NSWorkspace.shared.open(URL(string: "tg://resolve?domain=" + (Secrets.get("telegram") == nil ? "BotFather" : i.telegramBot))!)
+                        }
+                        Spacer()
+                        if telegramBusy { ProgressView().controlSize(.small) }
+                        Button("Connect") {
+                            telegramBusy = true
+                            Task {
+                                telegramNote = await i.connectTelegram(token: Secrets.get("telegram") == nil ? token : nil)
+                                token = ""; telegramBusy = false
+                            }
+                        }
+                        .buttonStyle(.glassProminent)
+                        .disabled(telegramBusy || (Secrets.get("telegram") == nil && token.isEmpty))
+                    }
+                }
+                if let n = telegramNote { Text(n).font(.caption).foregroundStyle(.secondary) }
+            }
+
+            Section {
+                AppHeader(bundleID: "md.obsidian", name: "Obsidian",
+                          detail: "Keep a note for every catch in your vault, with properties you can sort and search.")
+                if let f = i.obsidianFolder {
+                    LabeledContent("Notes go to") {
+                        Text(Integrations.vault(of: URL(filePath: f)).map { "\($0.lastPathComponent) › " + URL(filePath: f).lastPathComponent }
+                             ?? URL(filePath: f).lastPathComponent)
+                    }
+                    HStack {
+                        Button("Write a test note") {
+                            obsidianNote = (try? Integrations.writeNote(.init(title: "Deadfall test note", detail: "This is how a catch will look.",
+                                                                              program: "/Applications/Example.app/Contents/MacOS/Example",
+                                                                              rule: "decoy", severity: "critical", action: "frozen"),
+                                                                        in: URL(filePath: f))) != nil ? "Written." : "Deadfall couldn't write there."
+                        }
+                        Button("Open in Obsidian") { i.openObsidianFolder() }
+                        Spacer()
+                        Button("Stop") { i.obsidianFolder = nil; obsidianNote = nil }
+                    }
+                } else {
+                    Button("Choose a folder in your vault…") {
+                        guard let url = pickFolder() else { return }
+                        i.obsidianFolder = url.path
+                        obsidianNote = Integrations.vault(of: url) == nil ? "That folder isn't inside an Obsidian vault, so Obsidian won't show the notes." : nil
+                    }
+                }
+                if let n = obsidianNote { Text(n).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func pickProgram() -> String? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.applicationBundle, .unixExecutable]
+        panel.directoryURL = URL(filePath: "/Applications")
+        panel.message = "Choose a program Little Snitch should cut off."
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        return url.pathExtension == "app" ? Bundle(url: url)?.executableURL?.path : url.path
+    }
+
+    private func pickFolder() -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
+        panel.prompt = "Use This Folder"
+        panel.message = "Choose a folder inside your Obsidian vault for Deadfall's notes, such as a new “Deadfall” folder."
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+}
+
+private struct AppHeader: View {
+    let bundleID: String, name: String, detail: String
+    var body: some View {
+        HStack(spacing: 12) {
+            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)
+            Image(nsImage: url.map { NSWorkspace.shared.icon(forFile: $0.path) } ?? NSImage(systemSymbolName: "app.dashed", accessibilityDescription: nil)!)
+                .resizable().frame(width: 36, height: 36)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.headline)
+                Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
