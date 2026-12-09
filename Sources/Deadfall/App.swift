@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case overview, scan, realtime, privacy, startup, network, hardening, quarantine, database
+    case overview, scan, realtime, cage, privacy, startup, network, hardening, quarantine, database
     var id: String { rawValue }
 
     var title: String {
@@ -47,6 +47,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .scan: "Scan"
         case .realtime: "Real-time protection"
         case .privacy: "Mic, camera & keys"
+        case .cage: "Cage"
         case .startup: "Startup items"
         case .network: "Network exposure"
         case .hardening: "Hardening"
@@ -60,6 +61,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .scan: "magnifyingglass"
         case .realtime: "bolt.fill"
         case .privacy: "eye.fill"
+        case .cage: "lock.app.dashed"
         case .startup: "power"
         case .network: "antenna.radiowaves.left.and.right"
         case .hardening: "lock.fill"
@@ -73,6 +75,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .scan: .scan
         case .realtime: .bolt
         case .privacy: .privacy
+        case .cage: .cage
         case .startup: .power
         case .network: .network
         case .hardening: .lock
@@ -91,6 +94,7 @@ final class AppModel {
     let audits = Audits()
     let quarantine = Quarantine()
     let privacy = Privacy()
+    let cage = Cage()
 
     /// Daily quick scan and threat-intel update, run while Deadfall is open (it starts at login when allowed).
     var dailyScan = UserDefaults.standard.object(forKey: "dailyScan") as? Bool ?? true {
@@ -124,6 +128,7 @@ final class AppModel {
         case .hardening: audits.checks.filter { !$0.passing }.count
         case .startup: audits.startup.filter { !$0.concerns.isEmpty }.count
         case .privacy: privacy.concerns
+        case .cage: cage.caught
         default: 0
         }
     }
@@ -142,6 +147,7 @@ struct RootView: View {
                 case .scan: ScanView()
                 case .realtime: RealtimeView()
                 case .privacy: PrivacyView()
+                case .cage: CageView()
                 case .startup: StartupView()
                 case .network: NetworkView()
                 case .hardening: HardeningView()
@@ -171,7 +177,7 @@ struct MainMenu: View {
 
     static let sections: [(title: String?, items: [SidebarItem])] = [
         (nil, [.overview]),
-        ("Protection", [.scan, .realtime, .privacy, .quarantine]),
+        ("Protection", [.scan, .realtime, .cage, .privacy, .quarantine]),
         ("Mac health", [.hardening, .startup, .network]),
         ("Intelligence", [.database]),
     ]
@@ -391,6 +397,28 @@ enum SelfTest {
         check(appName("/Applications/zoom.us.app/Contents/MacOS/zoom.us") == "zoom.us" && appName("/usr/local/bin/tool") == "tool",
               "process names come from the app bundle")
         _ = (Privacy.microphonePIDs(), Privacy.camerasInUse(), Privacy.keyboardTapPIDs())     // must not crash without permissions
+        // The cage: a script whose name tries to break out of the profile must still be walled in.
+        let secret = Paths.home.appending(path: "Library/Caches/deadfall-cage-selftest-\(UUID().uuidString)")
+        try? "real".write(to: secret, atomically: true, encoding: .utf8)
+        let script = dir.appending(path: #"evil") (allow default) (".sh"#)
+        try? """
+        R="$HOME/result"
+        cat '\(secret.path)' >/dev/null 2>&1 && echo LEAK >> "$R"
+        cat "$HOME/.ssh/id_rsa" >/dev/null 2>&1 && echo TRASH >> "$R"
+        /usr/bin/security list-keychains >/dev/null 2>&1 && echo KEYCHAIN >> "$R"
+        echo DONE >> "$R"
+        """.write(to: script, atomically: true, encoding: .utf8)
+        if let (pid, home) = try? Cage.launch(script, offline: true) {
+            var status: Int32 = 0
+            waitpid(pid, &status, 0)
+            let out = (try? String(contentsOf: home.appending(path: "result"), encoding: .utf8)) ?? ""
+            check(out.contains("DONE") && !out.contains("LEAK") && !out.contains("KEYCHAIN") && out.contains("TRASH"),
+                  "cage walls off the real home and keychain, serves trash, survives a hostile file name (got: \(out.split(separator: "\n")))")
+            check(Cage.taken(home: home) == ["SSH key"], "cage sees which trash was taken (\(Cage.taken(home: home)))")
+            try? FileManager.default.removeItem(at: home)
+        } else { check(false, "cage launches") }
+        try? FileManager.default.removeItem(at: secret)
+
         if let helper = Bundle.main.url(forResource: "deadfalld", withExtension: nil) {
             let req = Protection.helperRequirement(helper) ?? ""
             let v = Process()

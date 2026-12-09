@@ -14,6 +14,11 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
 
   You then choose: end it, or let it continue.
 - **Ransomware guard.** The same helper freezes any process that rewrites 8 or more files in Documents, Desktop, Pictures or iCloud Drive with ciphertext within 20 seconds. Ciphertext here means high entropy with no known file-format header. Zip-based documents, images, media, hidden folders and Apple's own services don't count.
+- **Cage.** Drop a sketchy app or script on the Cage page to run it inside Apple's own sandbox (`sandbox-exec`), with no entitlement needed.
+  - Its home folder is a fake one stocked with trash browser passwords, cookies, keychain, wallets, SSH and AWS keys.
+  - Your real home and drives are walled off.
+  - The keychain, Apple Events, `security`, `dscl`, `osascript`, `sudo`, `launchctl` and `open` are blocked. The internet is optional.
+  - Each trash file's last-read time starts at the year 2000, so Deadfall sees exactly what the app reached for and tells you it got trash.
 - **Mic, camera & keys.**
   - Names each process recording from the microphone, through CoreAudio's process objects.
   - Shows when a camera turns on.
