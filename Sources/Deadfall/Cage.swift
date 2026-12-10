@@ -64,6 +64,7 @@ final class Cage {
         var taken: [String] = []
         var requests: [FakeInternet.Request] = []
         var blocked: [Blocked] = []
+        var alarming: Bool { !taken.isEmpty || blocked.contains { $0.serious } }
         var name: String { target.deletingPathExtension().lastPathComponent }
     }
 
@@ -83,7 +84,7 @@ final class Cage {
     var inetsim = UserDefaults.standard.string(forKey: "inetsimAddress") ?? "" {
         didSet { UserDefaults.standard.set(inetsim, forKey: "inetsimAddress") }
     }
-    var caught: Int { sessions.filter { !$0.taken.isEmpty }.count }
+    var caught: Int { sessions.filter(\.alarming).count }
     private var timer: Timer?
 
     init() {
@@ -99,9 +100,9 @@ final class Cage {
     }
 
     @discardableResult
-    func open(_ target: URL, arguments: [String] = []) -> UUID? {
+    func open(_ target: URL, arguments: [String] = [], internet override: Internet? = nil) -> UUID? {
         problem = nil
-        let id = UUID(), mode = internet
+        let id = UUID(), mode = override ?? internet
         if mode == .fake, !inetsim.isEmpty, FakeInternet.endpoint(inetsim) == nil {
             problem = "“\(inetsim)” isn't an address Deadfall can use for INetSim. Write it as host:port, like 127.0.0.1:8080."
             return nil
@@ -390,12 +391,12 @@ struct CageView: View {
 
     private func row(_ s: Cage.Session) -> some View {
         HStack(alignment: .top, spacing: 14) {
-            IconTile(symbol: !s.taken.isEmpty ? "exclamationmark" : s.running ? "lock.app.dashed" : "checkmark",
-                     hue: !s.taken.isEmpty ? .bad : s.running ? .cage : .good, size: 32)
+            IconTile(symbol: s.alarming ? "exclamationmark" : s.running ? "lock.app.dashed" : "checkmark",
+                     hue: s.alarming ? .bad : s.running ? .cage : .good, size: 32)
             VStack(alignment: .leading, spacing: 4) {
                 Text(s.name).font(.headline)
                 Text(s.target.path).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                Text((s.running ? "Running in the cage" : "Ended") + ", " + s.internet.title.lowercased() + ".").font(.caption).foregroundStyle(.tertiary)
+                Text((s.running ? "Running in the cage" : "Ended") + ", " + s.internet.title.prefix(1).lowercased() + s.internet.title.dropFirst() + ".").font(.caption).foregroundStyle(.tertiary)
                 if !s.taken.isEmpty {
                     Text("Went for: \(s.taken.joined(separator: ", ")). It got trash.").font(.callout).foregroundStyle(Palette.flare)
                 }
@@ -425,9 +426,10 @@ struct CageView: View {
             Spacer(minLength: 12)
             VStack(alignment: .trailing, spacing: 8) {
                 if s.running { Button("Stop") { model.cage.stop(s) }.buttonStyle(.glass) }
-                if !s.taken.isEmpty, FileManager.default.fileExists(atPath: s.target.path) {
+                if s.alarming, FileManager.default.fileExists(atPath: s.target.path) {
                     Button("Quarantine app") {
-                        try? model.quarantine.add(Finding(path: s.target.path, name: "Went for \(s.taken.joined(separator: ", ")) in the cage",
+                        let went = s.taken + s.blocked.filter(\.serious).map(\.what)
+                        try? model.quarantine.add(Finding(path: s.target.path, name: "Went for \(went.joined(separator: ", ")) in the cage",
                                                           engine: "Cage", severity: .high))
                     }.buttonStyle(.glassProminent).tint(Palette.flare)
                 }

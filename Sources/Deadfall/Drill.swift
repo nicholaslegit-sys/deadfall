@@ -92,7 +92,7 @@ final class Drill {
                 return .caught("Download watch flagged \(f.fileName): \(f.name).")
             }
         case "steal":
-            guard let id = m.cage.open(drill, arguments: ["steal"]) else { return .missed(m.cage.problem ?? "The cage didn't start.") }
+            guard let id = m.cage.open(drill, arguments: ["steal"], internet: .cut) else { return .missed(m.cage.problem ?? "The cage didn't start.") }
             defer { if let s = m.cage.sessions.first(where: { $0.id == id }) { m.cage.dismiss(s) } }
             if let taken = await within(10, { m.cage.sessions.first { $0.id == id && !$0.taken.isEmpty }?.taken }) {
                 return .caught("The cage saw it reach for \(taken.joined(separator: ", ")) and gave it trash. Your real files were walled off.")

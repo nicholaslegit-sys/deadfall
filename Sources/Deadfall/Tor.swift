@@ -14,17 +14,20 @@ final class Tor {
     private var process: Process?
     private var port: UInt16?
     private var lastError: String?
+    private var stuck = false
 
     nonisolated static let bundle = "/Applications/Tor Browser.app/Contents"
     nonisolated static let requirement = #"anchor apple generic and certificate leaf[subject.OU] = "MADPSAYN6T""#
     nonisolated static let missing = "Install Tor Browser from torproject.org, or run Tor on port 9050."
+
+    nonisolated static let untrusted = "Tor Browser is here, but its tor didn't pass the Tor Project's signature check, so Deadfall won't run it. Reinstall Tor Browser, or run Tor on port 9050."
 
     init(dir: URL) { self.dir = dir }
 
     var status: String {
         switch state {
         case .off, .starting(0): "Starting Tor…"
-        case .starting(let n): "Tor is connecting (\(n)%)."
+        case .starting(let n): stuck ? "Tor is stuck at \(n)%. Check that this Mac is online and that your network allows Tor." : "Tor is connecting (\(n)%)."
         case .ready(_, own: true): "Tor is ready. Deadfall runs its own copy from Tor Browser."
         case .ready(_, own: false): "Using the Tor already running on this Mac."
         case .failed(let why): why
@@ -34,7 +37,7 @@ final class Tor {
     /// Why a caged app can't go out yet.
     var notReady: String {
         switch state {
-        case .starting(let n) where n > 0: "Tor is still connecting (\(n)%). Try again in a moment."
+        case .starting(let n) where n > 0: stuck ? "Tor is stuck at \(n)%. Check that this Mac is online and that your network allows Tor." : "Tor is still connecting (\(n)%). Try again in a moment."
         case .failed(let why): why
         default: "Tor is starting. Try again in a moment."
         }
@@ -49,7 +52,7 @@ final class Tor {
                 Self.trusted() ? (true, nil) : (false, [UInt16(9050), 9150].first(where: Self.listening))
             }.value
             guard state == .starting(0), process == nil else { return }       // stopped, or started again, meanwhile
-            if own { launch() } else if let running { state = .ready(port: running, own: false) } else { state = .failed(Self.missing) }
+            if own { launch() } else if let running { state = .ready(port: running, own: false) } else { state = .failed(FileManager.default.fileExists(atPath: Self.bundle + "/MacOS/Tor/tor") ? Self.untrusted : Self.missing) }
         }
     }
 
@@ -60,6 +63,7 @@ final class Tor {
         process = nil
         port = nil
         lastError = nil
+        stuck = false
         state = .off
     }
 
@@ -93,8 +97,9 @@ final class Tor {
         switch e {
         case .port(let n): port = n
         case .progress(100): if let port { state = .ready(port: port, own: true) }
-        case .progress(let n): state = .starting(n)
+        case .progress(let n): stuck = false; state = .starting(n)
         case .error(let why): lastError = why
+        case .stuck: stuck = true
         }
     }
 
@@ -104,13 +109,14 @@ final class Tor {
         state = .failed("Tor stopped. " + (lastError.map { "It said: \($0)" } ?? "It quit with code \(p.terminationStatus)."))
     }
 
-    enum Event: Equatable { case port(UInt16), progress(Int), error(String) }
+    enum Event: Equatable { case port(UInt16), progress(Int), error(String), stuck }
 
     /// One line of tor's log: the SOCKS port it opened, how far along connecting it is, or why it gave up.
     nonisolated static func event(_ line: String) -> Event? {
         if let r = line.range(of: "Opened Socks listener connection (ready) on 127.0.0.1:") { return UInt16(line[r.upperBound...]).map(Event.port) }
         if let r = line.range(of: "] Bootstrapped "), let n = Int(line[r.upperBound...].prefix { $0.isNumber }) { return .progress(n) }
         if let r = line.range(of: "[err] ") { return .error(String(line[r.upperBound...])) }
+        if line.contains("[warn] Problem bootstrapping") { return .stuck }
         return nil
     }
 

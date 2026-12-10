@@ -592,6 +592,7 @@ enum SelfTest {
               && Tor.event("Dec 10 01:59:19.000 [notice] Bootstrapped 95% (circuit_create): Establishing a Tor circuit") == .progress(95)
               && Tor.event("Dec 10 01:59:20.000 [notice] Bootstrapped 100% (done): Done") == .progress(100)
               && Tor.event("Dec 10 01:59:20.000 [err] Reading config failed--see warnings above.") == .error("Reading config failed--see warnings above.")
+              && Tor.event("Dec 10 02:00:01.000 [warn] Problem bootstrapping. Stuck at 5% (conn): Connecting to a relay. (Network is unreachable; NOROUTE)") == .stuck
               && Tor.event("Dec 10 01:59:12.099 [notice] Tor 0.4.9.12 running on Darwin") == nil, "tor's log is read for its port, progress and errors")
         check(!FileManager.default.fileExists(atPath: Tor.bundle) || Tor.trusted(), "Tor Browser's tor passes the Tor Project signature check")
 
