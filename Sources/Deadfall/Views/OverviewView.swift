@@ -164,7 +164,7 @@ struct OverviewView: View {
         }
         StatTile(symbol: "arrow.down.circle.fill", hue: p.watchDownloads ? .bolt : .idle, value: p.watchDownloads ? "On" : "Off", title: "Download watch",
                  detail: p.watchDownloads ? "New downloads are checked as they land." : "New downloads wait for your next scan.") {
-            Toggle("Download watch", isOn: Binding(get: { p.watchDownloads }, set: { p.watchDownloads = $0 }))
+            Toggle("Download watch", isOn: Binding(get: { p.watchDownloads }, set: { p.watchDownloads = $0 }).locked())
                 .labelsHidden().toggleStyle(.switch).controlSize(.small)
         }
     }

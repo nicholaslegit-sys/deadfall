@@ -13,7 +13,7 @@ struct DeadfallApp: App {
         if CommandLine.arguments.contains("--bench") { exit(SelfTest.bench()) }
         // The installer package's postinstall runs this as you, then runs what it prints as root.
         if CommandLine.arguments.contains("--install-script") {
-            do { print(try Protection.installScript(.saved).joined(separator: "\n")); exit(0) }
+            do { print(try Protection.installScript(Tripwire.inForce ?? .saved).joined(separator: "\n")); exit(0) }
             catch { FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)); exit(1) }
         }
         _model = State(initialValue: AppModel())
@@ -53,6 +53,30 @@ struct DeadfallApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     // Closing the window keeps Deadfall watching from the menu bar.
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+    /// One Apple Event (`quit app "Deadfall"`) would close Deadfall cleanly, and nothing would notice. Only Deadfall's
+    /// own Quit, the Dock, and logging out, restarting or shutting down may quit it. With the settings lock on,
+    /// quitting asks for your fingerprint too. // ponytail: a quit that claims a logout reason is believed from any
+    /// program on the system volume; the helper keeps protecting either way.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if let e = NSAppleEventManager.shared().currentAppleEvent, e.eventID == AEEventID(kAEQuitApplication) {
+            let pid = e.attributeDescriptor(forKeyword: AEKeyword(keySenderPIDAttr))?.int32Value ?? 0
+            let from = processPath(pid)
+            let why = e.paramDescriptor(forKeyword: AEKeyword(kAEQuitReason)) ?? e.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))
+            if why != nil && from.hasPrefix("/System/") { return .terminateNow }          // logout, restart, shutdown
+            guard pid == getpid() || Self.quitters.contains(from) else {
+                notify("Deadfall stayed open", "\(from.isEmpty ? "A program" : appName(from)) tried to quit it.")
+                return .terminateCancel
+            }
+        }
+        let lock = SettingsLock.shared
+        guard lock.locked else { return .terminateNow }
+        Task { sender.reply(toApplicationShouldTerminate: await lock.unlock("quit")) }
+        return .terminateLater
+    }
+
+    static let quitters: Set<String> = ["/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock",
+                                        "/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow"]
 }
 
 enum SidebarItem: String, CaseIterable, Identifiable {
@@ -136,8 +160,11 @@ final class AppModel {
     var dailyUpdate = UserDefaults.standard.object(forKey: "dailyUpdate") as? Bool ?? true {
         didSet { UserDefaults.standard.set(dailyUpdate, forKey: "dailyUpdate") }
     }
-    var openAtLogin = SMAppService.mainApp.status == .enabled {
-        didSet { try? openAtLogin ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister() }
+    private(set) var openAtLogin = SMAppService.mainApp.status == .enabled
+    func setOpenAtLogin(_ on: Bool) async {
+        guard await protection.lock.unlock("change whether it opens at login") else { return }
+        if on { try? SMAppService.mainApp.register() } else { try? await SMAppService.mainApp.unregister() }
+        openAtLogin = SMAppService.mainApp.status == .enabled
     }
     private var schedule: Timer?
 
@@ -823,6 +850,70 @@ enum SelfTest {
             }
         }
 
+        // The settings lock, with a made-up clock and a made-up Touch ID: nothing here asks for a real fingerprint.
+        MainActor.assumeIsolated {
+            var clock = Date(timeIntervalSince1970: 1_000_000), answer = false, asked = 0
+            let l = SettingsLock(now: { clock }, authenticate: { _ in asked += 1; return answer })
+            /// Main-actor async code, run to the end from here on the main thread.
+            func run(_ f: @escaping @MainActor () async -> Bool) -> Bool {
+                var out: Bool?
+                Task { out = await f() }
+                while out == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+                return out!
+            }
+            check(!l.locked && run { await l.unlock("x") } && asked == 0, "with the lock off, settings open without asking")
+            check(!run { await l.unlock("x", always: true) } && asked == 1, "trusting an app or letting a frozen one go asks even with the lock off")
+            check(!run { await l.setOn(true) } && !l.on && asked == 2, "turning the lock on asks first, and a no leaves it off")
+            answer = true
+            check(run { await l.setOn(true) } && l.on && !l.locked, "turning it on with your fingerprint leaves it open for now")
+            clock += 100; l.touch(); clock += 100
+            check(!l.locked, "using Deadfall keeps it open")
+            clock += SettingsLock.window
+            check(l.locked, "two minutes without use closes it")
+            asked = 0
+            check(run { await l.unlock("x") } && !l.locked && asked == 1, "unlocking asks once, then it's open")
+            check(run { await l.unlock("x") } && asked == 1, "and doesn't ask again while open")
+            NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+            check(l.locked, "switching to another app closes it")
+            answer = false
+            check(!run { await l.unlock("x") } && l.locked, "a failed fingerprint keeps it closed")
+            check(!run { await l.setOn(false) } && l.on, "turning the lock off asks too")
+            let fresh = SettingsLock(now: { clock }, authenticate: { _ in true })
+            fresh.on = true
+            check(fresh.locked, "with the lock on, Deadfall starts locked")
+        }
+
+        // The helper's heartbeat: protection counts as on only while its status is fresh
+        let beat = Date(timeIntervalSince1970: 2_000_000_000), stamp = ["time": ISO8601DateFormatter().string(from: beat)]
+        check(Protection.isFresh(stamp, now: beat + 30) && !Protection.isFresh(stamp, now: beat + 91) && Protection.isFresh(stamp, now: beat - 3600)
+              && !Protection.isFresh([:], now: beat) && !Protection.alive(["time": stamp["time"]!, "pid": Int(getpid())], now: beat + 1),
+              "a stale status, or a pid that isn't the helper, isn't protection")
+
+        // The root script: the marker first, the app made root's and checked before the helper is copied out of it,
+        // the settings written beside the plist, and the marker gone at the end
+        let lines = Protection.installLines(app: "/Applications/Deadfall.app", helper: "/Applications/Deadfall.app/Contents/Resources/deadfalld",
+                                            plist: Data("p".utf8), settings: Data("s".utf8), requirement: "R1", appRequirement: "R2")
+        func at(_ prefix: String) -> Int { lines.firstIndex { $0.hasPrefix(prefix) } ?? -1 }
+        let order = [at(": > "), at("chown -R root:wheel '/Applications/Deadfall.app'"), at("/usr/bin/codesign --verify --strict -R='R2'"), at("install -m 755"),
+                     at("/usr/bin/codesign --verify --strict -R='R1'"), at("printf '%s' '\(Data("s".utf8).base64EncodedString())'"), at("launchctl bootstrap")]
+        check(order.allSatisfy { $0 > 0 } && order == order.sorted() && lines.last == "rm -f " + shellQuote(Paths.applying.path)
+              && sh("/bin/sh", ["-n", "-c", lines.joined(separator: "\n")]).ok
+              && !Protection.installLines(app: "/Users/u/build/Deadfall.app", helper: "h", plist: Data(), settings: Data(), requirement: "R1", appRequirement: "R2")
+                .contains { $0.contains("chown -R") },
+              "the install script runs in a safe order, and only takes over an app in /Applications (\(order))")
+
+        // Root's copy of the settings: what it keeps, and older settings without the lock still load
+        var locked = Tripwire()
+        locked.lock = true; locked.sound = "Sosumi"; locked.alarm = .fullScreen
+        locked.trusted = [TrustedApp(path: "/Applications/Backup.app", team: "ABCDE12345")]
+        let copy = (try? JSONEncoder().encode(locked.rooted)).flatMap { try? JSONDecoder().decode(Tripwire.self, from: $0) }
+        check(copy == locked.rooted && copy?.lock == true && copy?.sound == nil && copy?.alarm == .notification && copy?.trusted == locked.trusted,
+              "root's copy keeps the lock and the trust list, not the sound")
+        var old = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(Tripwire()))) as? [String: Any] ?? [:]
+        old["lock"] = nil
+        check((try? JSONSerialization.data(withJSONObject: old)).flatMap { try? JSONDecoder().decode(Tripwire.self, from: $0) }?.lock == nil,
+              "settings saved before the lock existed still load")
+
         // A burst of catches rings once: one sound per quiet window, three alerts, the rest grouped
         let t = Date(timeIntervalSinceNow: 1_000_000)
         let gated = MainActor.assumeIsolated {             // --selftest runs on the main thread
@@ -845,6 +936,12 @@ enum SelfTest {
             v.arguments = ["--verify", "--strict", "-R=" + req, helper.path]
             try? v.run(); v.waitUntilExit()
             check(req.contains("local.deadfall.daemon") && v.terminationStatus == 0, "helper passes the signature pin the installer enforces (\(req))")
+            let appReq = Protection.helperRequirement(Bundle.main.bundleURL, identifier: "local.deadfall.app") ?? ""
+            let a = sh("/usr/bin/codesign", ["--verify", "--strict", "-R=" + appReq, Bundle.main.bundlePath])
+            check(appReq.contains("local.deadfall.app") && a.ok, "the app passes the signature pin the installer checks before taking it over (\(appReq) \(a.err))")
+            // The helper reads --app as the app sends it, so it reopens Deadfall by path, never by bundle ID.
+            let c = (try? JSONSerialization.jsonObject(with: Data(sh(helper.path, Array(Protection.baseArgs.dropFirst()) + ["--check-config"]).out.utf8))) as? [String: Any]
+            check(c?["app"] as? String == Bundle.main.bundlePath, "the helper gets the app's path (\(String(describing: c?["app"])))")
         }
 
         // Analyze an app: who signed it, which helpers are its own, signs of tampering, where it came from, VirusTotal plumbing.

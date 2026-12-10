@@ -17,7 +17,7 @@ struct QuarantineView: View {
                         LedgerRow(symbol: "archivebox.fill", tint: Palette.pink, title: (item.original as NSString).lastPathComponent,
                                   value: "\(item.detection)\nFrom \(item.original), \(item.date.relative)") {
                             HStack {
-                                Button("Restore") { do { try q.restore(item) } catch { problem = error.localizedDescription } }.buttonStyle(.glass)
+                                Button("Restore") { SettingsLock.shared.guarded("restore a file from quarantine") { do { try q.restore(item) } catch { problem = error.localizedDescription } } }.buttonStyle(.glass)
                                 Button("Delete…") { deleting = item }.buttonStyle(.glass)
                             }
                         }
@@ -28,7 +28,7 @@ struct QuarantineView: View {
         .confirmationDialog("Delete \(deleting.map { ($0.original as NSString).lastPathComponent } ?? "file") permanently?",
                             isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } })) {
             Button("Delete permanently", role: .destructive) {
-                if let d = deleting { do { try q.delete(d) } catch { problem = error.localizedDescription } }
+                if let d = deleting { SettingsLock.shared.guarded("delete a file from quarantine") { do { try q.delete(d) } catch { problem = error.localizedDescription } } }
             }
         } message: {
             Text("This can't be undone.")
@@ -96,7 +96,7 @@ struct DatabaseView: View {
                           value: "Free. Unlocks fresh malware hashes and full history for macOS families.") {
                     HStack {
                         SecureField("Auth-Key", text: $bazaarKey).frame(width: 200)
-                        Button("Save") { Secrets.set("malwarebazaar", bazaarKey); db.refresh(); note = "Saved. Update now to pull hashes." }.buttonStyle(.glass)
+                        Button("Save") { SettingsLock.shared.guarded("save a key") { Secrets.set("malwarebazaar", bazaarKey); db.refresh(); note = "Saved. Update now to pull hashes." } }.buttonStyle(.glass)
                         Link("Get one", destination: URL(string: "https://auth.abuse.ch/")!)
                     }
                 }
@@ -104,7 +104,7 @@ struct DatabaseView: View {
                           value: "Free. Adds verdicts from Bitdefender, Norton, Kaspersky, ESET and 60 more to any file.") {
                     HStack {
                         SecureField("API key", text: $vtKey).frame(width: 200)
-                        Button("Save") { Secrets.set("virustotal", vtKey); note = "Saved." }.buttonStyle(.glass)
+                        Button("Save") { SettingsLock.shared.guarded("save a key") { Secrets.set("virustotal", vtKey); note = "Saved." } }.buttonStyle(.glass)
                         Link("Get one", destination: URL(string: "https://www.virustotal.com/gui/join-us")!)
                     }
                 }
@@ -112,7 +112,7 @@ struct DatabaseView: View {
 
             SectionTitle(text: "Add your own", detail: "Your rules run alongside the rest on every scan.")
             HStack {
-                Button("Import YARA rules…") { importing = true }.buttonStyle(.glass)
+                Button("Import YARA rules…") { SettingsLock.shared.guarded("import rules") { importing = true } }.buttonStyle(.glass)
                 Spacer()
             }
             HStack {

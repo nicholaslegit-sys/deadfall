@@ -155,7 +155,7 @@ struct WelcomeView: View {
                 }
             }
             .buttonStyle(.glass)
-        case "login": Button("Turn on") { model.openAtLogin = true }.buttonStyle(.glass)
+        case "login": Button("Turn on") { Task { await model.setOpenAtLogin(true) } }.buttonStyle(.glass)
         case "drill": Button("Open the drill") { model.selection = .drill; openWindow(id: "main") }.buttonStyle(.glass)
         case "apps": SettingsLink { Text("Open Settings") }.buttonStyle(.glass)
         default: Button("Add a key") { model.selection = .database; openWindow(id: "main") }.buttonStyle(.glass)

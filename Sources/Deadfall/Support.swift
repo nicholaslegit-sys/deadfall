@@ -11,6 +11,11 @@ enum Paths {
     static let systemSupport = URL(fileURLWithPath: "/Library/Application Support/Deadfall")
     static let incidents = systemSupport.appending(path: "incidents.jsonl")
     static let daemonStatus = systemSupport.appending(path: "status.json")
+    /// The Tripwire settings the helper was installed with, root's copy: UserDefaults can be rewritten by any program running as you.
+    static let rootSettings = systemSupport.appending(path: "settings.json")
+    /// Root writes it at the start of every script that changes the helper and removes it at the end, so the helper
+    /// knows that script is you applying settings, not malware changing Deadfall. Only root can write in this folder.
+    static let applying = systemSupport.appending(path: ".applying")
     static let daemonLabel = "local.deadfall.daemon"
     static let daemonBinary = "/Library/PrivilegedHelperTools/local.deadfall.daemon"
     static let daemonPlist = "/Library/LaunchDaemons/local.deadfall.daemon.plist"
@@ -50,6 +55,13 @@ func sh(_ exe: String, _ args: [String] = []) -> ShellResult {
     p.waitUntilExit()
     return ShellResult(status: p.terminationStatus, out: String(decoding: outData, as: UTF8.self),
                        err: String(decoding: errData, as: UTF8.self))
+}
+
+/// Whether a process is paused (SIGSTOP). Short info works on root's processes too, where PROC_PIDTBSDINFO gets EPERM.
+nonisolated func isStopped(_ pid: Int32) -> Bool {
+    var info = proc_bsdshortinfo()
+    let size = Int32(MemoryLayout<proc_bsdshortinfo>.size)
+    return pid > 0 && proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size && info.pbsi_status == UInt32(SSTOP)
 }
 
 func shAsync(_ exe: String, _ args: [String] = []) async -> ShellResult {

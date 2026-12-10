@@ -30,13 +30,28 @@ codesign --force --options runtime --identifier local.deadfall.daemon --sign "$I
 codesign --force --sign - --identifier local.deadfall.drill "$APP/Contents/Resources/deadfall-drill"
 codesign --force --options runtime --sign "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
+# Neither may carry an entitlement that lets another program attach to it or load code into it.
+for f in "$APP" "$APP/Contents/Resources/deadfalld"; do
+  if codesign -d --entitlements - --xml "$f" 2>/dev/null | grep -Eq 'get-task-allow|allow-dyld-environment-variables|disable-library-validation'; then
+    echo "$f has an entitlement that lets other programs attach to it or load code into it. Remove it." >&2
+    exit 1
+  fi
+done
 
 "$APP/Contents/Resources/deadfalld" --selftest
 "$APP/Contents/MacOS/Deadfall" --selftest
 
 if [ "${1:-}" = "--install" ]; then
-  pkill -x Deadfall 2>/dev/null || true
-  rm -rf /Applications/Deadfall.app
-  ditto "$APP" /Applications/Deadfall.app
-  echo "Installed /Applications/Deadfall.app"
+  # One root shell does it all, so one password. The marker tells the helper this is you updating Deadfall, not
+  # malware replacing it. Root owns the copy, so nothing running as you can change it afterwards.
+  sudo /bin/sh -c 'set -e
+    M="/Library/Application Support/Deadfall/.applying"
+    if [ -d "${M%/*}" ]; then : > "$M"; fi
+    pkill -x Deadfall || true
+    rm -rf /Applications/Deadfall.app
+    ditto "$1" /Applications/Deadfall.app
+    chown -R root:wheel /Applications/Deadfall.app
+    chmod -R go-w /Applications/Deadfall.app
+    rm -f "$M"' sh "$APP"
+  echo "Installed /Applications/Deadfall.app. If protection is on, open Deadfall and click Apply so the helper is updated too."
 fi

@@ -194,7 +194,7 @@ struct AnalyzeView: View {
                     ForEach(findings) { f in
                         FindingRow(finding: f,
                                    quarantine: { if (try? model.quarantine.add(f)) != nil { a.findings?.removeAll { $0.id == f.id } } },
-                                   ignore: { model.scanner.ignore(f); a.findings?.removeAll { $0.id == f.id } })
+                                   ignore: { SettingsLock.shared.guarded("ignore a finding") { model.scanner.ignore(f); a.findings?.removeAll { $0.id == f.id } } })
                     }
                 }
             }
@@ -356,7 +356,7 @@ private struct RemoveSheet: View {
                 Text("\(chosen.count) ticked, \(chosen.reduce(0) { $0 + $1.size }.formatted(.byteCount(style: .file)))").foregroundStyle(.secondary)
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Move to Trash", role: .destructive) { Task { await remove(chosen) } }
+                Button("Move to Trash", role: .destructive) { SettingsLock.shared.guarded("move an app to the Trash") { await remove(chosen) } }
                     .buttonStyle(.glassProminent).tint(Palette.flare).disabled(chosen.isEmpty || working)
             }
         }

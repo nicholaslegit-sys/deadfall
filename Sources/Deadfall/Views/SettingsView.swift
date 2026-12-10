@@ -4,13 +4,51 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     var body: some View {
-        TabView {
-            Tab("Tripwire", systemImage: "scope") { TripwireSettings() }
-            Tab("Guarded files", systemImage: "lock.doc.fill") { GuardedSettings() }
-            Tab("Apps", systemImage: "square.grid.2x2") { AppsSettings() }
-            Tab("General", systemImage: "gearshape") { GeneralSettings() }
+        let locked = SettingsLock.shared.locked
+        VStack(spacing: 0) {
+            LockBar()
+            TabView {
+                Tab("Tripwire", systemImage: "scope") { TripwireSettings().disabled(locked) }
+                Tab("Guarded files", systemImage: "lock.doc.fill") { GuardedSettings().disabled(locked) }
+                Tab("Apps", systemImage: "square.grid.2x2") { AppsSettings().disabled(locked) }
+                Tab("General", systemImage: "gearshape") { GeneralSettings().disabled(locked) }
+            }
         }
-        .frame(width: 660, height: 640)
+        .frame(width: 660, height: 700)
+    }
+}
+
+extension Binding {
+    /// The same setting, asking for Touch ID before it changes while settings are locked.
+    @MainActor func locked(_ reason: String = "change its settings") -> Binding {
+        Binding(get: { wrappedValue }, set: { v in
+            let lock = SettingsLock.shared
+            if lock.locked { lock.guarded(reason) { wrappedValue = v } } else { wrappedValue = v; lock.touch() }
+        })
+    }
+}
+
+/// The settings lock: its switch, and while it's closed, the button that opens it.
+private struct LockBar: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        let p = model.protection
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Toggle("Ask for Touch ID to change settings", isOn: Binding(get: { p.lock.on }, set: { v in Task { await p.setLock(v) } }))
+                    .toggleStyle(.switch)
+                Spacer()
+                if p.lock.locked {
+                    Text("Settings are locked.").foregroundStyle(.secondary)
+                    Button("Unlock", systemImage: "lock.fill") { Task { _ = await p.lock.unlock("change its settings") } }.buttonStyle(.glassProminent)
+                } else if p.lock.on {
+                    Button("Lock", systemImage: "lock.open.fill") { p.lock.relock() }.buttonStyle(.glass)
+                }
+            }
+            Text("Settings, trusting an app, letting a frozen program continue, turning protection off and quitting Deadfall ask for your fingerprint first.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 4)
     }
 }
 
@@ -423,7 +461,7 @@ private struct GeneralSettings: View {
                 Toggle("Alert me when something starts using the mic or camera, or an unsigned program watches the keyboard", isOn: $pv.alerts)
             }
             Section {
-                Toggle("Open Deadfall at login", isOn: Binding(get: { model.openAtLogin }, set: { model.openAtLogin = $0 }))
+                Toggle("Open Deadfall at login", isOn: Binding(get: { model.openAtLogin }, set: { v in Task { await model.setOpenAtLogin(v) } }))
             } footer: {
                 Text("So daily scans and mic and camera alerts keep running after a restart.").foregroundStyle(.secondary)
             }

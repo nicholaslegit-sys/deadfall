@@ -115,7 +115,7 @@ struct NetworkView: View {
                     }
                 }
                 .alert("Clear the network history?", isPresented: $clearing) {
-                    Button("Clear all", role: .destructive) { a.clearHistory() }
+                    Button("Clear all", role: .destructive) { SettingsLock.shared.guarded("clear the network history") { a.clearHistory() } }
                     Button("Cancel", role: .cancel) {}
                 } message: { Text("All \(a.signals.formatted()) signals are deleted. Deadfall starts recording again at its next check.") }
             }

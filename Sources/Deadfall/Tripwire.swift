@@ -107,11 +107,24 @@ struct Tripwire: Codable, Equatable {
     var canaries: [String: String] = [:]
     /// The alarm sound: nil for Deadfall's own, or the name of one of macOS's (Sosumi, Basso…). Optional so older settings still load.
     var sound: String?
+    /// Ask for Touch ID before settings change. Optional so older settings still load.
+    var lock: Bool?
 
     static var saved: Tripwire {
         UserDefaults.standard.data(forKey: "tripwire").flatMap { try? JSONDecoder().decode(Tripwire.self, from: $0) } ?? Tripwire()
     }
     func save() { UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: "tripwire") }
+
+    /// What root's copy holds: all of it but the sound and the alarm style, which only change how a catch sounds
+    /// and so don't need your password to change.
+    var rooted: Tripwire { var t = self; t.sound = nil; t.alarm = .notification; return t }
+
+    /// The settings the helper was installed with, from root's copy. nil while protection is off,
+    /// so a copy left from before never outranks what you changed since.
+    static var inForce: Tripwire? {
+        guard FileManager.default.fileExists(atPath: Paths.daemonPlist) else { return nil }
+        return (try? Data(contentsOf: Paths.rootSettings)).flatMap { try? JSONDecoder().decode(Tripwire.self, from: $0) }
+    }
 
     var guards: [GuardedFile] { GuardedFile.builtIn + customGuards }
     var learning: Bool { (learnUntil ?? .distantPast) > Date() }

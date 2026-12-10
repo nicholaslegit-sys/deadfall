@@ -42,7 +42,7 @@ struct ScanView: View {
     private func row(_ f: Finding) -> some View {
         FindingRow(finding: f,
                    quarantine: { do { try model.quarantine.add(f); model.scanner.dismiss(f) } catch { problem = error.localizedDescription } },
-                   ignore: { model.scanner.ignore(f) })
+                   ignore: { SettingsLock.shared.guarded("ignore a finding") { model.scanner.ignore(f) } })
     }
 
     private var launcher: some View {
@@ -69,13 +69,13 @@ struct ScanView: View {
                 }
                 .controlSize(.large)
                 .disabled(s.running)
-                Toggle("Include ClamAV", isOn: $s.includeClamAV)
+                Toggle("Include ClamAV", isOn: $s.includeClamAV.locked())
                     .toggleStyle(.switch).controlSize(.small).disabled(s.running)
                     .help("Adds ClamAV's signatures. Slower: ClamAV loads its whole database for every scan.")
                 Toggle("Quick scan and update threat intel every day", isOn: Binding(
-                    get: { model.dailyScan && model.dailyUpdate }, set: { model.dailyScan = $0; model.dailyUpdate = $0 }))
+                    get: { model.dailyScan && model.dailyUpdate }, set: { model.dailyScan = $0; model.dailyUpdate = $0 }).locked())
                     .toggleStyle(.switch).controlSize(.small)
-                Toggle("Open Deadfall at login", isOn: Binding(get: { model.openAtLogin }, set: { model.openAtLogin = $0 }))
+                Toggle("Open Deadfall at login", isOn: Binding(get: { model.openAtLogin }, set: { v in Task { await model.setOpenAtLogin(v) } }))
                     .toggleStyle(.switch).controlSize(.small)
                     .help("So daily scans and mic and camera alerts keep running after a restart")
             }

@@ -3,6 +3,7 @@ import Observation
 import UserNotifications
 import AppKit
 import Security
+import LocalAuthentication
 
 // MARK: - Decoys
 
@@ -238,6 +239,82 @@ struct Incident: Identifiable, Codable, Hashable {
     var frozen: Bool { action == "frozen" }
 }
 
+// MARK: - Settings lock
+
+/// The optional Touch ID lock on settings, like the padlock in System Settings. Every control that changes a saved
+/// setting goes through `unlock`; it opens for two minutes, and closes sooner when you switch away from Deadfall.
+///
+/// What it protects against: someone at your unlocked Mac, and programs clicking Deadfall's buttons for you
+/// (they can't fake Touch ID, and the password fallback needs your password). What it doesn't: malware running as you
+/// rewriting UserDefaults directly. That's what root's copy of the settings is for (`Tripwire.inForce`), which also
+/// holds this switch, so `defaults write` can't turn it off. // ponytail: while protection is off there's no root copy,
+/// so the switch lives in UserDefaults only.
+@Observable @MainActor
+final class SettingsLock {
+    static let window: TimeInterval = 120
+    static let shared = SettingsLock()
+
+    /// Mirrors Tripwire.lock.
+    var on = false
+    /// Open until then; nil when closed.
+    private(set) var until: Date?
+    @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let authenticate: (String) async -> Bool
+    @ObservationIgnored private var resign: NSObjectProtocol?
+
+    init(now: @escaping () -> Date = Date.init, authenticate: @escaping (String) async -> Bool = SettingsLock.touchID) {
+        self.now = now
+        self.authenticate = authenticate
+        // Posted on the main thread; queue nil runs this right there, before anything else can click.
+        resign = NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.relock() }
+        }
+    }
+
+    var locked: Bool { on && (until ?? .distantPast) <= now() }
+
+    /// Opens the lock, asking for Touch ID if it's closed. `always` asks even when the lock is off or open: for the
+    /// few buttons a script clicking for malware would press. `reason` finishes "Deadfall is trying to …".
+    func unlock(_ reason: String, always: Bool = false) async -> Bool {
+        if always || locked {
+            guard await authenticate(reason) else { return false }
+        }
+        if on { until = now().addingTimeInterval(Self.window) }
+        return true
+    }
+
+    /// Using Deadfall keeps it open for another two minutes.
+    func touch() { if on && !locked { until = now().addingTimeInterval(Self.window) } }
+    func relock() { until = nil }
+    /// Called every few seconds, so the padlock closes on its own.
+    func expire() { if let u = until, u <= now() { until = nil } }
+
+    /// Turning the lock on or off asks either way. On, it starts open: you just proved it's you.
+    func setOn(_ value: Bool) async -> Bool {
+        guard value != on else { return true }
+        guard await authenticate(value ? "ask for your fingerprint before settings change" : "stop asking for your fingerprint before settings change")
+        else { return false }
+        on = value
+        until = value ? now().addingTimeInterval(Self.window) : nil
+        return true
+    }
+
+    /// Runs a change once settings are open, asking first when they're locked.
+    func guarded(_ reason: String = "change its settings", _ change: @escaping @MainActor () async -> Void) {
+        Task { if await unlock(reason) { await change() } }
+    }
+
+    /// Touch ID where this Mac has it set up, so only a registered finger opens it; otherwise the login password or an Apple Watch.
+    /// No usage string is needed in Info.plist for this on macOS. // ponytail: a newly added fingerprint counts too;
+    /// LAContext's domain state could notice that.
+    nonisolated static func touchID(_ reason: String) async -> Bool {
+        let c = LAContext()
+        let finger = c.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        if finger { c.localizedFallbackTitle = "" }
+        return (try? await c.evaluatePolicy(finger ? .deviceOwnerAuthenticationWithBiometrics : .deviceOwnerAuthentication, localizedReason: reason)) ?? false
+    }
+}
+
 // MARK: - Real-time protection
 
 @Observable @MainActor
@@ -254,30 +331,52 @@ final class Protection {
         didSet { UserDefaults.standard.set(watchDownloads, forKey: "watchDownloads"); configureDownloadWatch() }
     }
 
-    var tripwire = Tripwire.saved { didSet { tripwire.save() } }
+    var tripwire = Tripwire.saved { didSet { tripwire.save(); lock.on = tripwire.lock == true; lock.touch() } }
+    let lock = SettingsLock.shared
+    /// The helper's warning about Deadfall's own app, such as other programs being able to change it.
+    private(set) var warning: String?
     var decoys: [Decoy] { Decoy.catalog + tripwire.customDecoys }
     var enabledDecoys: [Decoy] { decoys.filter { !tripwire.disabledDecoys.contains($0.id) } }
     var activeDecoys: [Decoy] { decoys.filter { $0.ours && !$0.conflicts && FileManager.default.fileExists(atPath: $0.path) } }
-    var open: [Incident] { incidents.filter { $0.frozen && resolutions[$0.id] == nil } }
+    /// Frozen catches still waiting on you. One whose process is still paused stays here whatever `resolutions` says:
+    /// that lives in UserDefaults, which any program running as you can rewrite.
+    var open: [Incident] { incidents.filter { $0.frozen && (resolutions[$0.id] == nil || isStopped($0.scope == "group" ? $0.pgid : $0.pid)) } }
     /// The helper's arguments as installed, read from its LaunchDaemon plist.
     private(set) var installedArgs: [String] = []
+    /// Root's copy of the settings the helper was installed with.
+    private(set) var inForce: Tripwire?
     /// Settings changed since the helper was installed; applying them asks for the password once.
     var needsApply: Bool {
         guard state != .off else { return false }
         let placed = enabledDecoys.filter(\.placeable).map(\.path)
-        return installedArgs != Self.baseArgs + tripwire.helperArgs(decoys: placed)
+        return installedArgs != Self.baseArgs + tripwire.helperArgs(decoys: placed) || inForce != tripwire.rooted
     }
-    private static var baseArgs: [String] {
-        [Paths.daemonBinary, "--home", Paths.home.path, "--uid", String(getuid()), "--bundle", Bundle.main.bundleIdentifier ?? "local.deadfall.app"]
+    nonisolated static var baseArgs: [String] {
+        [Paths.daemonBinary, "--home", Paths.home.path, "--uid", String(getuid()), "--bundle", Bundle.main.bundleIdentifier ?? "local.deadfall.app",
+         "--app", Bundle.main.bundlePath]
     }
 
     private var seen = Set<String>()
     private var incidentsSize = -1
+    private var wasOn = false
     private var timer: Timer?
     private var downloadWatch: DispatchSourceFileSystemObject?
     private var lastDownloadCheck = Date()
 
     init() {
+        // Root's copy wins over UserDefaults, which any program running as you can rewrite: say, to trust itself.
+        let saved = Tripwire.saved
+        if var t = Tripwire.inForce {
+            if t != saved.rooted {
+                // ponytail: changes you never applied are dropped at relaunch too; they can't be told from malware's.
+                message = "Settings that weren't applied, or were changed outside Deadfall, were put back."
+            }
+            t.sound = saved.sound
+            t.alarm = saved.alarm
+            tripwire = t
+            if t != saved { t.save() }
+        }
+        lock.on = tripwire.lock == true
         poll()
         seen = Set(incidents.map(\.id))
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -300,12 +399,16 @@ final class Protection {
         }
     }
 
-    /// Lets an app read decoys and guarded files from now on, pinned to whoever signed it.
-    func trust(_ i: Incident) {
+    /// Lets an app read decoys and guarded files from now on, pinned to whoever signed it. Always asks for Touch ID,
+    /// lock or not: it's exactly what a program clicking buttons for malware would press.
+    func trust(_ i: Incident) async {
         let path = TrustedApp.owner(of: i.exe)
-        guard !trusts(i) else { return }
+        guard !trusts(i), await lock.unlock("trust \(appName(i.exe))", always: true) else { return }
         tripwire.trusted.append(TrustedApp.from(path) ?? TrustedApp(path: path, team: i.team))
     }
+
+    /// Turns the settings lock on or off, which asks either way.
+    func setLock(_ on: Bool) async { if await lock.setOn(on) { tripwire.lock = on ? true : nil } }
 
     func trusts(_ i: Incident) -> Bool { tripwire.trusted.contains { $0.path == TrustedApp.owner(of: i.exe) } }
 
@@ -313,23 +416,40 @@ final class Protection {
 
     func poll() {
         let fm = FileManager.default
+        lock.expire()
+        let was = state
+        warning = nil
         if !fm.fileExists(atPath: Paths.daemonPlist) {
+            if wasOn && !busy {         // turnOff keeps busy set until it has polled
+                notify("Protection was turned off by something other than you.", "Deadfall's helper was removed. Turn protection back on, then check what was caught.")
+            }
+            wasOn = false
             state = .off
         } else if let d = try? Data(contentsOf: Paths.daemonStatus),
                   let s = try? JSONSerialization.jsonObject(with: d) as? [String: Any] {
+            wasOn = true
             switch s["state"] as? String {
-            case "running": state = .on
+            case "running":
+                state = Self.alive(s) ? .on : .failed("The helper isn't answering. Restart it.")
+                warning = (s["message"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             case "needs-full-disk-access": state = .needsAccess
             case "starting": state = .starting
             default: state = .failed(s["message"] as? String ?? "The helper stopped unexpectedly.")
             }
         } else {
+            wasOn = true
             state = .starting
         }
+        if was == .on, case .failed(let why) = state, !busy { notify("Deadfall's helper stopped watching", why) }
         installedArgs = (NSDictionary(contentsOfFile: Paths.daemonPlist)?["ProgramArguments"] as? [String]) ?? []
+        inForce = Tripwire.inForce
 
         let size = (try? fm.attributesOfItem(atPath: Paths.incidents.path)[.size] as? Int) ?? 0
         guard size != incidentsSize else { return }
+        // Only root can write it, and the helper only appends: shorter means root malware covering its tracks.
+        if size < incidentsSize {
+            notify("Deadfall's catch log was cut short by something other than Deadfall.", "Catches it recorded may be gone. Check Real-time protection for what's left.")
+        }
         incidentsSize = size
         guard let text = try? String(contentsOf: Paths.incidents, encoding: .utf8) else { return }
         let decoder = JSONDecoder()
@@ -366,9 +486,23 @@ final class Protection {
     /// How many catches from one check get their own alert, and how many are grouped into one.
     nonisolated static func burst(_ n: Int) -> (alerts: Int, grouped: Int) { (min(n, 3), max(0, n - 3)) }
 
+    /// The helper rewrites its status every 30 seconds. It counts as on only while that's fresh, the pid it names is
+    /// the helper, and that pid isn't paused: a helper killed, paused or booted out leaves "running" behind.
+    nonisolated static func alive(_ s: [String: Any], now: Date = Date()) -> Bool {
+        guard isFresh(s, now: now), let pid = (s["pid"] as? Int).map(Int32.init) else { return false }
+        return processPath(pid) == Paths.daemonBinary && !isStopped(pid)
+    }
+
+    /// A clock set back makes the time look ahead; that still counts as fresh, and the next beat puts it right.
+    nonisolated static func isFresh(_ s: [String: Any], now: Date) -> Bool {
+        guard let t = (s["time"] as? String).flatMap({ ISO8601DateFormatter().date(from: $0) }) else { return false }
+        return now.timeIntervalSince(t) < 90
+    }
+
     // MARK: Install
 
     func turnOn() async {
+        guard await lock.unlock("turn on protection with your settings") else { return }
         busy = true; message = nil
         defer { busy = false }
         do {
@@ -395,33 +529,56 @@ final class Protection {
             "Label": Paths.daemonLabel, "ProgramArguments": args, "RunAtLoad": true, "KeepAlive": true,
             "ThrottleInterval": 10, "ProcessType": "Interactive", "StandardErrorPath": "/Library/Logs/deadfalld.log",
         ]
-        // The plist travels inside the script, never through a file another process could swap
-        // while the password dialog is open; base64 keeps it free of shell metacharacters.
         guard let plistData = try? PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0),
-              let requirement = helperRequirement(helper) else {
+              let settings = try? JSONEncoder().encode(tripwire.rooted),
+              let requirement = helperRequirement(helper),
+              let appRequirement = helperRequirement(Bundle.main.bundleURL, identifier: Bundle.main.bundleIdentifier ?? "local.deadfall.app") else {
             throw Problem(errorDescription: "Couldn't read the helper's code signature. Rebuild with scripts/build.sh.")
         }
-        let dir = shellQuote(Paths.systemSupport.path)
-        let incidents = shellQuote(Paths.incidents.path)
-        return [
+        return installLines(app: Bundle.main.bundlePath, helper: helper.path, plist: plistData, settings: settings,
+                            requirement: requirement, appRequirement: appRequirement)
+    }
+
+    /// The root script itself, apart from laying decoys so the self-test can read it.
+    /// The plist and the settings travel inside the script, never through a file another process could swap
+    /// while the password dialog is open; base64 keeps them free of shell metacharacters.
+    nonisolated static func installLines(app: String, helper: String, plist: Data, settings: Data, requirement: String, appRequirement: String) -> [String] {
+        let dir = shellQuote(Paths.systemSupport.path), incidents = shellQuote(Paths.incidents.path)
+        let marker = shellQuote(Paths.applying.path), copy = shellQuote(Paths.rootSettings.path), bundle = shellQuote(app)
+        var lines = [
             "set -e",
             "mkdir -p \(dir)", "chown root:wheel \(dir)", "chmod 755 \(dir)",
+            // From here the helper knows this script is you, not malware changing Deadfall's pieces.
+            ": > \(marker)",
+        ]
+        if app.hasPrefix("/Applications/") {
+            // Root owns the app from now on, so nothing running as you can patch it, or the helper copied out of it below.
+            // Then it must still be the app you signed: an app changed before this point fails here.
+            // ponytail: on a Mac where codesign can use your signing key without asking, the signature proves little;
+            // root ownership is what protects Deadfall.
+            lines += ["chown -R root:wheel \(bundle)", "chmod -R go-w \(bundle)",
+                      "/usr/bin/codesign --verify --strict -R=\(shellQuote(appRequirement)) \(bundle) || { rm -f \(marker); echo 'The app failed its signature check, so the helper was not installed.' >&2; exit 1; }"]
+        }
+        return lines + [
             "if [ -L \(incidents) ]; then rm -f \(incidents); fi",
             "touch \(incidents)", "chown root:wheel \(incidents)", "chmod 644 \(incidents)",
             // Copy first, then verify the root-owned copy: nothing can change it after the check.
-            "install -m 755 -o root -g wheel \(shellQuote(helper.path)) \(Paths.daemonBinary)",
-            "/usr/bin/codesign --verify --strict -R=\(shellQuote(requirement)) \(Paths.daemonBinary) || { rm -f \(Paths.daemonBinary); echo 'The helper failed its signature check and was not installed.' >&2; exit 1; }",
-            "printf '%s' '\(plistData.base64EncodedString())' | /usr/bin/base64 -D > \(Paths.daemonPlist)",
+            "install -m 755 -o root -g wheel \(shellQuote(helper)) \(Paths.daemonBinary)",
+            "/usr/bin/codesign --verify --strict -R=\(shellQuote(requirement)) \(Paths.daemonBinary) || { rm -f \(Paths.daemonBinary) \(marker); echo 'The helper failed its signature check and was not installed.' >&2; exit 1; }",
+            "printf '%s' '\(plist.base64EncodedString())' | /usr/bin/base64 -D > \(Paths.daemonPlist)",
             "chown root:wheel \(Paths.daemonPlist)", "chmod 644 \(Paths.daemonPlist)",
             "/usr/bin/plutil -lint \(Paths.daemonPlist) >/dev/null",
+            "printf '%s' '\(settings.base64EncodedString())' | /usr/bin/base64 -D > \(copy)",
+            "chown root:wheel \(copy)", "chmod 644 \(copy)",
             "launchctl bootout system/\(Paths.daemonLabel) 2>/dev/null || true",
             "launchctl bootstrap system \(Paths.daemonPlist)",
+            "rm -f \(marker)",
         ]
     }
 
-    /// The code requirement the installed helper must meet: same Apple developer team as this app and the
-    /// helper's own identifier. An ad-hoc build has no team, so it is pinned to the helper's exact code hash.
-    nonisolated static func helperRequirement(_ helper: URL) -> String? {
+    /// The code requirement installed code must meet: same Apple developer team as this app, and its own identifier
+    /// (the helper's, or the app's). An ad-hoc build has no team, so it is pinned to that code's exact hash.
+    nonisolated static func helperRequirement(_ helper: URL, identifier: String = Paths.daemonLabel) -> String? {
         func info(_ code: SecStaticCode) -> [String: Any]? {
             var d: CFDictionary?
             guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &d) == errSecSuccess else { return nil }
@@ -432,25 +589,32 @@ final class Protection {
               SecStaticCodeCreateWithPath(helper as CFURL, [], &helperCode) == errSecSuccess, let helperCode,
               let mine = info(meStatic), let theirs = info(helperCode) else { return nil }
         if let team = mine[kSecCodeInfoTeamIdentifier as String] as? String, team.allSatisfy({ $0.isLetter || $0.isNumber }) {
-            return "anchor apple generic and identifier \"\(Paths.daemonLabel)\" and certificate leaf[subject.OU] = \"\(team)\""
+            return "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""
         }
         guard let cdhash = theirs[kSecCodeInfoUnique as String] as? Data else { return nil }
         return "cdhash H\"\(cdhash.map { String(format: "%02x", $0) }.joined())\""
     }
 
     func turnOff(removeDecoys: Bool) async {
+        guard await lock.unlock("turn off protection") else { return }
         busy = true
         defer { busy = false }
+        let marker = shellQuote(Paths.applying.path)
         let r = await runAsAdmin([
+            ": > \(marker)",
             "launchctl bootout system/\(Paths.daemonLabel) 2>/dev/null || true",
-            "rm -f \(Paths.daemonPlist) \(Paths.daemonBinary)",
+            "rm -f \(Paths.daemonPlist) \(Paths.daemonBinary) \(shellQuote(Paths.rootSettings.path)) \(marker)",
         ])
         if r.ok && removeDecoys { decoys.forEach { $0.remove() } }
         poll()
     }
 
     func restartHelper() async {
-        _ = await runAsAdmin(["launchctl kickstart -k system/\(Paths.daemonLabel)"])
+        guard await lock.unlock("restart its helper") else { return }
+        busy = true
+        defer { busy = false }
+        let marker = shellQuote(Paths.applying.path)
+        _ = await runAsAdmin([": > \(marker)", "launchctl kickstart -k system/\(Paths.daemonLabel)", "rm -f \(marker)"])
         poll()
     }
 
@@ -462,6 +626,8 @@ final class Protection {
     // MARK: Respond
 
     func resolve(_ i: Incident, end: Bool) async {
+        // Letting it go always asks, lock or not: it's what a program clicking buttons for malware would press.
+        if !end { guard await lock.unlock("let a frozen program continue", always: true) else { return } }
         let sig = end ? SIGKILL : SIGCONT
         var rc: Int32
         switch i.scope {

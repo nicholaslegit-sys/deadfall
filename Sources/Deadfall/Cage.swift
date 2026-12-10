@@ -354,7 +354,7 @@ struct CageView: View {
                     Text("Drop an app or a script here to open it caged.").font(.headline)
                     Button { choosing = true } label: { Label("Choose…", systemImage: "folder.fill") }
                         .buttonStyle(.glassProminent).controlSize(.large)
-                    Picker("Its internet", selection: $cage.internet) {
+                    Picker("Its internet", selection: $cage.internet.locked()) {
                         ForEach(Cage.Internet.allCases) { Text($0.title).tag($0) }
                     }
                     .pickerStyle(.segmented).fixedSize()
@@ -364,7 +364,7 @@ struct CageView: View {
                     }
                     if cage.internet == .fake {
                         LabeledContent("Answer with INetSim at") {
-                            TextField("Deadfall answers itself", text: $cage.inetsim).frame(width: 190)
+                            TextField("Deadfall answers itself", text: $cage.inetsim).frame(width: 190).disabled(SettingsLock.shared.locked)
                         }
                         .help("If INetSim runs in a VM or container, give its web service as host:port and it will answer plain web requests instead. Leave empty for Deadfall's own answers.")
                     }

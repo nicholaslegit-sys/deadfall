@@ -47,6 +47,7 @@ struct RealtimeView: View {
             }
             .disabled(p.busy)
             if let m = p.message { Text(m).foregroundStyle(Palette.flare) }
+            if let w = p.warning { Label(w, systemImage: "exclamationmark.shield.fill").foregroundStyle(Palette.brass) }
             if p.needsApply {
                 Ledger {
                     LedgerRow(symbol: "slider.horizontal.3", tint: Palette.brass, title: "Your Tripwire settings changed.",
@@ -116,7 +117,7 @@ struct RealtimeView: View {
                 Divider()
                 ForEach(p.incidents.prefix(60)) { i in
                     IncidentRow(incident: i, resolution: p.resolutions[i.id], trusted: p.trusts(i),
-                                trust: { p.trust(i) }, analyze: { model.analyzing = URL(fileURLWithPath: TrustedApp.owner(of: i.exe)); model.selection = .analyze }) { end in Task { await p.resolve(i, end: end) } }
+                                trust: { Task { await p.trust(i) } }, analyze: { model.analyzing = URL(fileURLWithPath: TrustedApp.owner(of: i.exe)); model.selection = .analyze }) { end in Task { await p.resolve(i, end: end) } }
                     Divider()
                 }
             }
@@ -126,15 +127,17 @@ struct RealtimeView: View {
     @ViewBuilder private var downloads: some View {
         let p = model.protection
         SectionTitle(text: "Download watch", detail: "Files landing in Downloads are fingerprinted and rule-checked within seconds, even while the helper is off.")
-        Toggle("Check new downloads automatically", isOn: Binding(get: { p.watchDownloads }, set: { p.watchDownloads = $0 }))
+        Toggle("Check new downloads automatically", isOn: Binding(get: { p.watchDownloads }, set: { p.watchDownloads = $0 }).locked())
             .toggleStyle(.switch)
         ForEach(p.downloadFindings) { f in
             FindingRow(finding: f, quarantine: {
                 try? model.quarantine.add(f)
                 p.downloadFindings.removeAll { $0.id == f.id }
             }, ignore: {
-                model.scanner.ignore(f)
-                p.downloadFindings.removeAll { $0.id == f.id }
+                SettingsLock.shared.guarded("ignore a finding") {
+                    model.scanner.ignore(f)
+                    p.downloadFindings.removeAll { $0.id == f.id }
+                }
             })
         }
     }
