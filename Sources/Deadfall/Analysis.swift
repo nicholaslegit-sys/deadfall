@@ -1,5 +1,7 @@
 import Foundation
 import Security
+import AppKit
+import Vision
 
 /// A report on one app, read on this Mac: who signed it, whether it was changed after signing, what it can do,
 /// what it installed and where it came from. Only Gatekeeper (spctl) may ask Apple about it, as it does when you open an app.
@@ -370,6 +372,94 @@ enum Analysis {
     }
 }
 
+// MARK: - Disk images, checked as they mount
+
+extension Analysis {
+    struct Volume {
+        let name: String
+        let path: String
+        var apps: [URL] = []
+        var problems: [String] = []
+    }
+
+    /// The disk image mounted at a path, from `hdiutil info -plist`: its file, or nil when it's a real disk.
+    /// Sparse images aren't downloads: they're network Time Machine backups and disks people make for themselves.
+    nonisolated static func diskImage(mountedAt path: String, info: Data) -> String? {
+        let plist = (try? PropertyListSerialization.propertyList(from: info, format: nil)) as? [String: Any]
+        for image in plist?["images"] as? [[String: Any]] ?? []
+        where (image["system-entities"] as? [[String: Any]] ?? []).contains(where: { $0["mount-point"] as? String == path }) {
+            let file = image["image-path"] as? String ?? ""
+            return ["sparsebundle", "sparseimage", "backupbundle"].contains((file as NSString).pathExtension.lowercased()) ? nil : file
+        }
+        return nil
+    }
+
+    /// An instruction for getting something past Gatekeeper, finishing "It tells you to …", or nil. "Drag to Applications" is fine.
+    nonisolated static func trick(in text: String) -> String? {
+        let t = text.lowercased().replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        func has(_ p: String) -> Bool { t.range(of: p, options: .regularExpression) != nil }
+        if has(#"(drag|drop|paste|copy)[^.]{0,80}terminal|terminal[^.]{0,80}(drag|drop|paste)"#) { return "open Terminal and drag or paste something into it." }
+        if has(#"(right|control|ctrl|two[- ]finger)[- ]?click[^.]{0,60}\bopen\b"#) { return "right-click and choose Open, which skips Gatekeeper's check." }
+        if has(#"open anyway"#) { return "press Open Anyway in System Settings, which skips Gatekeeper's check." }
+        if has(#"\bxattr\b|com\.apple\.quarantine"#) { return "remove macOS's download mark with xattr." }
+        return nil
+    }
+
+    /// Text in a picture, read on this Mac: disk images often show their instructions as the window's background.
+    nonisolated static func text(in image: URL) -> String {
+        let request = VNRecognizeTextRequest()
+        try? VNImageRequestHandler(url: image).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+    }
+
+    /// Checks what a disk image offers at its top two levels: apps and installers Apple never checked, scripts and bare
+    /// programs, instructions to get past Gatekeeper, and anything Deadfall's scan finds.
+    nonisolated static func check(volume: URL) async -> Volume {
+        let fm = FileManager.default
+        var v = Volume(name: volume.lastPathComponent, path: volume.path)
+        let top = (try? fm.contentsOfDirectory(at: volume, includingPropertiesForKeys: nil)) ?? []
+        let bundles: Set<String> = ["app", "pkg", "mpkg", "bundle", "framework", "plugin", "kext"]
+        let items = top + top.filter { $0.hasDirectoryPath && !bundles.contains($0.pathExtension.lowercased())
+                            && (!$0.lastPathComponent.hasPrefix(".") || $0.lastPathComponent == ".background") }
+            .flatMap { (try? fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
+        for url in items {
+            let name = url.lastPathComponent, ext = url.pathExtension.lowercased()
+            if ext == "app" {
+                v.apps.append(url)
+                switch inspect(url).signer {
+                case .apple, .appStore, .developerID(notarized: true):
+                    if !sh("/usr/sbin/spctl", ["-a", "-t", "exec", url.path]).ok { v.problems.append("Gatekeeper won't open \(name).") }
+                case let s: v.problems.append("\(name): \(s.label).")
+                }
+            } else if ext == "pkg" || ext == "mpkg" {
+                if !sh("/usr/sbin/spctl", ["-a", "-t", "install", url.path]).ok { v.problems.append("\(name) is an installer Apple never checked.") }
+            } else if ext == "command" || ext == "tool" {
+                v.problems.append("\(name) is a script for Terminal. Apps don't need one to install.")
+            } else if !url.hasDirectoryPath, fm.isExecutableFile(atPath: url.path), !name.hasPrefix(".") {
+                if machO(url.path) {
+                    if !signature(of: url).trusted { v.problems.append("\(name) is a program that names no developer.") }
+                } else if (try? FileHandle(forReadingFrom: url).read(upToCount: 2)) == Data("#!".utf8) {
+                    v.problems.append("\(name) is a script for Terminal. Apps don't need one to install.")
+                }
+            }
+            if v.problems.contains(where: { $0.hasPrefix("It tells you to ") }) { continue }
+            // Instructions, in a text file or in the background picture.
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            var words = ""
+            if ["txt", "md", "rtf", ""].contains(ext), !url.hasDirectoryPath, size < 256_000 {
+                words = ext == "rtf" ? (try? NSAttributedString(url: url, options: [:], documentAttributes: nil).string) ?? ""
+                                     : (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            } else if url.deletingLastPathComponent().lastPathComponent == ".background", ["png", "jpg", "jpeg", "tiff", "tif"].contains(ext), size < 8_000_000 {
+                words = text(in: url)
+            }
+            if let t = trick(in: words) { v.problems.append("It tells you to " + t) }
+        }
+        let found = await Engine.scan([volume], deepApps: true, clamAV: false, cancel: Engine.Cancel()) { _ in }.findings
+        v.problems += found.map { "\($0.fileName): \($0.name)." }
+        return v
+    }
+}
+
 // MARK: - The Analyze page's state, kept here so leaving the page doesn't lose it
 
 @Observable @MainActor
@@ -385,6 +475,9 @@ final class Analyzer {
     var behaviour: VirusTotal.Behaviour?
     var behaviourNote: String?
     var stillWorking = false
+    /// The last disk image opened, as checked when it mounted.
+    var volume: Analysis.Volume?
+    @ObservationIgnored private var mounts: NSObjectProtocol?
     private var tasks: [Task<Void, Never>] = []
     private var cancel = Engine.Cancel()
 
@@ -453,4 +546,27 @@ final class Analyzer {
     }
 
     func checkAgain() { tasks.append(Task { await follow() }) }
+
+    /// Checks every disk image as it mounts; real disks and network shares are left alone.
+    func watchMounts() {
+        mounts = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { [weak self] n in
+            guard let url = n.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+            Task { @MainActor in await self?.checkMount(url) }
+        }
+    }
+
+    func checkMount(_ url: URL) async {
+        // Downloaded images open under /Volumes; simulator runtimes and other system images mount elsewhere.
+        guard url.path.hasPrefix("/Volumes/") else { return }
+        let v = await Task.detached { () -> Analysis.Volume? in
+            guard Analysis.diskImage(mountedAt: url.path, info: Data(sh("/usr/bin/hdiutil", ["info", "-plist"]).out.utf8)) != nil else { return nil }
+            return await Analysis.check(volume: url)
+        }.value
+        guard let v else { return }
+        volume = v
+        if !v.problems.isEmpty {
+            notify("Check “\(v.name)” before you open anything on it", v.problems.prefix(2).joined(separator: " ") + " Click to see what Deadfall found.",
+                   info: ["mount": v.path])
+        }
+    }
 }

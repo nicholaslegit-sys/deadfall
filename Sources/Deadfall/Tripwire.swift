@@ -109,6 +109,8 @@ struct Tripwire: Codable, Equatable {
     var sound: String?
     /// Ask for Touch ID before settings change. Optional so older settings still load.
     var lock: Bool?
+    /// Code hashes of downloaded programs you let run past the first-run check. Optional so older settings still load.
+    var approved: [String]?
 
     static var saved: Tripwire {
         UserDefaults.standard.data(forKey: "tripwire").flatMap { try? JSONDecoder().decode(Tripwire.self, from: $0) } ?? Tripwire()
@@ -140,6 +142,7 @@ struct Tripwire: Codable, Equatable {
             a += ["--guard", json(arg)]
         }
         for t in trusted { a += ["--trust", json(t.arg)] }
+        for c in approved ?? [] { a += ["--approve", c] }
         switch response {
         case .ask: break
         case .askThenEnd: a += ["--end-after", String(max(1, endAfterMinutes) * 60)]

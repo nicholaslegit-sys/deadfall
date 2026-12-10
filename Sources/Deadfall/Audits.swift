@@ -13,6 +13,8 @@ struct Check: Identifiable {
     var passing: Bool
     var state: String
     let fix: Fix
+    /// Time Machine's latest backup, when its disk is connected and it can be verified now.
+    var verify: String? = nil
 }
 
 // MARK: - Startup items
@@ -77,6 +79,9 @@ final class Audits {
     private var seenNet = Set<String>()     // what the last check saw, so a connection still open isn't counted again
     private var netTimer: Timer?
     var fixMessage: String?
+    /// When the latest backup's check started, while it runs, and what it found.
+    var verifying: Date?
+    var verified: String?
 
     var score: (passing: Int, total: Int) { (checks.filter(\.passing).count, checks.count) }
 
@@ -197,7 +202,81 @@ final class Audits {
             Check(id: "xprotect", title: "XProtect definitions are fresh", why: "Apple's built-in malware definitions update quietly in the background.",
                   passing: xpDate > Date().addingTimeInterval(-30 * 86400), state: "Version \(xpVersion), \(xpDate.relative)",
                   fix: .settings("x-apple.systempreferences:com.apple.Software-Update-Settings.extension")),
+            timeMachine(),
         ]
+    }
+
+    // MARK: Time Machine
+
+    nonisolated static func timeMachine() -> Check {
+        let info = Data(sh("/usr/bin/tmutil", ["destinationinfo", "-X"]).out.utf8)
+        // latestbackup mounts backup disks it can reach, so it's asked only while a local one is already connected.
+        let here = destinations(info).contains { $0["Kind"] as? String == "Local" && $0["MountPoint"] != nil }
+        return timeMachine(destinations: info, latest: here ? sh("/usr/bin/tmutil", ["latestbackup"]).out : "",
+                    prefs: NSDictionary(contentsOfFile: "/Library/Preferences/com.apple.TimeMachine.plist") as? [String: Any],
+                    snapshots: sh("/usr/bin/tmutil", ["listlocalsnapshots", "/"]).out)
+    }
+
+    /// Set up, how old the last backup is, whether its disk is here, and local snapshots, with what to do about it.
+    /// `latest` is what tmutil latestbackup printed, which needs Full Disk Access; Time Machine's settings file keeps the dates too.
+    nonisolated static func destinations(_ info: Data) -> [[String: Any]] {
+        ((try? PropertyListSerialization.propertyList(from: info, format: nil)) as? [String: Any])?["Destinations"] as? [[String: Any]] ?? []
+    }
+
+    nonisolated static func timeMachine(destinations info: Data, latest: String, prefs: [String: Any]?, snapshots: String, now: Date = Date()) -> Check {
+        let dests = destinations(info)
+        let name = dests.compactMap { $0["Name"] as? String }.first.map { "“\($0)”" } ?? "your backup disk"
+        let connected = dests.contains { $0["MountPoint"] != nil }
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyy-MM-dd-HHmmss"
+        let path = latest.trimmingCharacters(in: .whitespacesAndNewlines)
+        let named = path.hasPrefix("/") ? path.range(of: #"[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}(?=[^/]*$)"#, options: .regularExpression).flatMap { stamp.date(from: String(path[$0])) } : nil
+        let recorded = (prefs?["Destinations"] as? [[String: Any]] ?? []).flatMap { $0["SnapshotDates"] as? [Date] ?? [] }.max()
+        let last = [named, recorded].compactMap { $0 }.max()
+        let local = snapshots.split(separator: "\n").filter { $0.contains("com.apple.TimeMachine.") }.count
+        let snaps = local == 0 ? "no local snapshots on this Mac" : local == 1 ? "one local snapshot on this Mac" : "\(local) local snapshots on this Mac"
+        let (passing, state): (Bool, String)
+        if dests.isEmpty {
+            (passing, state) = (false, "Not set up. Plug in a disk you keep only for backups and turn on Time Machine in System Settings")
+        } else if let last, now.timeIntervalSince(last) > 7 * 86_400 {
+            (passing, state) = (false, "Last backup \(last.relative), \(snaps). Connect \(name) and let Time Machine catch up")
+        } else if let last {
+            (passing, state) = (true, "Last backup \(last.relative) to \(name), " + (connected ? "connected now" : "not connected now") + ", \(snaps)")
+        } else {
+            (passing, state) = (true, "Backing up to \(name), " + (connected ? "connected now" : "not connected now") + ", \(snaps)"
+                                + ". Deadfall can't see when the last backup ran until you give it Full Disk Access")
+        }
+        return Check(id: "timemachine", title: "Time Machine backups",
+                     why: "Ransomware deletes backups first. A recent backup on a disk you can unplug is how you get your files back.",
+                     passing: passing, state: state, fix: .settings("x-apple.systempreferences:com.apple.Time-Machine-Settings.extension"),
+                     verify: connected && named != nil && FileManager.default.fileExists(atPath: path) ? path : nil)
+    }
+
+    /// Checks every file in the latest backup against the checksum Time Machine recorded. Takes a while; it runs in the background.
+    func verify(_ backup: String) {
+        guard verifying == nil else { return }
+        (verifying, verified) = (Date(), nil)
+        Task {
+            let r = await shAsync("/usr/bin/tmutil", ["verifychecksums", backup])
+            (verified, verifying) = (Self.verdict(r), nil)
+            notify("Backup check finished", verified ?? "")
+        }
+    }
+
+    /// tmutil prints nothing for a file that matches, "!" before one that doesn't and "?" before one whose checksum is unreadable.
+    nonisolated static func verdict(_ r: ShellResult) -> String {
+        let bad = r.out.split(separator: "\n").filter { $0.hasPrefix("!") || $0.hasPrefix("?") }
+        if let first = bad.first {
+            return (bad.count == 1 ? "One file" : "\(bad.count) files") + " in the latest backup don't match what was backed up, such as \(first.dropFirst().trimmingCharacters(in: .whitespaces)). "
+                + "Let Time Machine make a fresh backup. If this keeps happening, the backup disk may be failing."
+        }
+        if r.ok { return "Every file in the latest backup matches what was backed up." }
+        let err = r.err.trimmingCharacters(in: .whitespacesAndNewlines)
+        if err.lowercased().contains("permitted") || err.lowercased().contains("full disk") || err.lowercased().contains("privilege") {
+            return "macOS didn't let Deadfall read the backup. Give Deadfall Full Disk Access in System Settings, Privacy & Security, then try again."
+        }
+        return "The check stopped" + (err.isEmpty ? "." : ": \(err).") + " Make sure the backup disk is still connected, then try again."
     }
 
     nonisolated static func listStartupItems() -> [StartupItem] {

@@ -233,6 +233,8 @@ struct Incident: Identifiable, Codable, Hashable {
     let platform: Bool
     let target: String
     let action: String
+    /// The code hash of a downloaded program the first-run check paused: letting it continue approves that exact build.
+    var cdhash: String? = nil
 
     var date: Date { ISO8601DateFormatter().date(from: time) ?? .distantPast }
     var level: Severity { Severity(daemon: severity) }
@@ -640,6 +642,10 @@ final class Protection {
     func resolve(_ i: Incident, end: Bool) async {
         // Letting it go always asks, lock or not: it's what a program clicking buttons for malware would press.
         if !end { guard await lock.unlock("let a frozen program continue", always: true) else { return } }
+        // A downloaded program you let run is remembered by its code hash, so it runs freely once you apply settings.
+        if !end, i.rule == "first-run", let c = i.cdhash, !c.isEmpty, !(tripwire.approved ?? []).contains(c) {
+            tripwire.approved = (tripwire.approved ?? []) + [c]
+        }
         let sig = end ? SIGKILL : SIGCONT
         var rc: Int32
         switch i.scope {
@@ -706,10 +712,13 @@ final class Protection {
 
 /// `caught` plays the alarm sound chosen in Tripwire settings, for something Deadfall froze or ended.
 /// `critical` sends it as a critical alert when macOS allows them; until then the caller shows the full-screen alarm instead.
-@MainActor func notify(_ title: String, _ body: String, caught: Bool = false, critical: Bool = false) {
+/// `category` and `info` let a click or a button on the notification come back to Deadfall (AppDelegate).
+@MainActor func notify(_ title: String, _ body: String, caught: Bool = false, critical: Bool = false, category: String = "", info: [String: String] = [:]) {
     let c = UNMutableNotificationContent()
     c.title = title
     c.body = body
+    c.categoryIdentifier = category
+    c.userInfo = info
     if critical && criticalAlertsAllowed {
         // ponytail: untested until Apple grants com.apple.developer.usernotifications.critical-alerts and the app is signed with it
         c.interruptionLevel = .critical

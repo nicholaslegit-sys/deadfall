@@ -13,7 +13,11 @@ enum Behaviors {
         ("Files being encrypted", "A program rewriting eight or more of your documents, desktop or photo files with random-looking data within 20 seconds: ransomware.", true),
         ("Crypto miner started", "A program launched with a mining pool address or mining settings, or a known miner such as XMRig.", true),
         ("Hidden program in your home folder", "An unsigned, hidden executable starting from ~/, a known backdoor pattern.", true),
-        ("Downloaded script piped into a shell", "Paste-this-into-Terminal attacks.", false),
+        ("New program from a download", "A program from Downloads or a downloaded disk image that names no developer, or that Apple never checked. Ones you let run are remembered.", true),
+        ("Script from a disk image", "A shell running a script from a downloaded disk image: the drag-this-into-Terminal trick.", true),
+        ("Downloaded script running", "A script fetched with curl or wget, or decoded from base64, going straight into a shell or AppleScript, or a file just fetched being run. Official installers such as Homebrew's are allowed.", true),
+        ("Backups deleted", "Anything but you in Terminal deleting Time Machine backups or snapshots, or turning backups off: ransomware's first step.", true),
+        ("Download and shell in one command", "A fetch and a shell in one command line that aren't plainly joined.", false),
         ("Unsigned program in a shared folder", "Code with no developer signature running from /tmp or /Users/Shared.", false),
         ("Terminal closed by a script", "Used to hide what a pasted command did.", false),
         ("Gatekeeper turned off", "spctl disabling Apple's app checks.", false),
@@ -160,7 +164,9 @@ struct RealtimeView: View {
 
     @ViewBuilder private var clipboard: some View {
         let c = model.clipboard
-        SectionTitle(text: "Clipboard", detail: "Clipper malware waits for you to copy a crypto address, then swaps in its own. Deadfall checks the clipboard after it changes and keeps only crypto addresses, nothing else you copy.")
+        SectionTitle(text: "Clipboard", detail: "Clipper malware waits for you to copy a crypto address, then swaps in its own. Deadfall checks the clipboard after it changes and keeps only crypto addresses, and commands copied from a browser or chat that would install something if pasted into Terminal.")
+        Toggle("Warn me when I copy a command that would install something if pasted into Terminal", isOn: Binding(get: { c.lureGuard }, set: { c.lureGuard = $0 }).locked())
+            .toggleStyle(.switch)
         Ledger {
             if !c.allowed {
                 LedgerRow(symbol: "doc.on.clipboard", tint: Palette.brass, title: "Needs your OK to read the clipboard.",
@@ -169,6 +175,15 @@ struct RealtimeView: View {
                 }
             } else if c.swaps.isEmpty {
                 LedgerRow(symbol: "doc.on.clipboard", tint: Palette.lichen, title: "No swapped addresses.", value: "") { EmptyView() }
+            }
+            ForEach(c.lures) { l in
+                LedgerRow(symbol: "terminal.fill", tint: Palette.flare, title: "Don't paste this into Terminal",
+                          value: "You copied it from \(l.app). It's a command that \(l.why)\n\(l.text.prefix(300))") {
+                    HStack {
+                        Button("Make it harmless") { c.makeHarmless(l.id) }.buttonStyle(.glassProminent)
+                        Button("Keep it") { c.keep(l.id) }.buttonStyle(.glass)
+                    }
+                }
             }
             ForEach(c.swaps) { s in
                 LedgerRow(symbol: "arrow.left.arrow.right", tint: Palette.flare, title: "A copied \(s.kind) address was swapped",

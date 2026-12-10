@@ -14,6 +14,11 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
   - or does one of nine other things AMOS-, Poseidon- and Banshee-style stealers do.
 
   You then choose: end it, or let it continue.
+- **Catching it earlier.** The same helper also freezes and asks when:
+  - **a new program from a download** runs: from Downloads, a downloaded disk image or the hidden copy macOS runs unmoved apps from, and either naming no developer or carrying one Apple never checked. Letting it continue remembers that exact build by its code hash once you apply your settings. Programs you build yourself, there or on an external drive, aren't downloads.
+  - **a shell runs a script from a downloaded disk image:** the "drag this into Terminal" trick.
+  - **a downloaded script runs:** curl or wget piped into a shell, `bash -c "$(curl …)"`, base64 decoded into a shell, AppleScript's `do shell script` doing the same, or a file just fetched to /tmp or ~/Library being run. Official installers (Homebrew, rustup, Oh My Zsh, nvm, bun, Deno) are allowed by their exact address. A fetch and a shell that aren't plainly joined only alert.
+  - **backups are deleted:** `tmutil delete`, `deletelocalsnapshots`, `thinlocalsnapshots`, `disable`, `disablelocal`, `removedestination`, `diskutil apfs deleteSnapshot`, or files deleted inside a Time Machine backup, by anything but you typing in Terminal, System Settings, or an app you trust.
 - **Tripwire settings (⌘,).**
   - **Decoys:** 16 of them, grouped as browsers, wallets (Exodus, Electrum, Atomic, Ledger Live, Trezor Suite, Bitcoin Core), developer keys (AWS, SSH, Kubernetes, GitHub CLI, Google Cloud) and messaging (Telegram). Each has its own switch. A decoy stays off when its real app is on the Mac.
   - **Believable bait:** each Mac gets its own made-up person, with a name, email and sites, and decoys are backdated. Their dates move weekly so they look in use.
@@ -58,6 +63,7 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
   - It flags a different address of the same kind appearing within 2 seconds, or two changes inside a tenth of a second ending on an address. It alerts you and offers to put your address back.
   - It covers Bitcoin, Ethereum, Monero, Tron, Litecoin, Dogecoin and Solana addresses.
   - macOS asks before an app reads the clipboard in the background. Until you set Deadfall to Allow under Privacy & Security, Paste from Other Apps, it doesn't read it.
+  - **Paste-into-Terminal guard** (on unless you turn it off): a command copied from a browser, chat or mail app that would download and run a script, decode base64 into a shell, strip macOS's download mark, or run shell commands through AppleScript gets an alert at once, naming where it downloads from. **Make it harmless** swaps it for a note that does nothing when pasted. Homebrew's real install line passes; look-alikes are named.
 - **Browser extensions.** For Chrome, Brave, Edge, Vivaldi, Opera, Arc and Chromium, Deadfall lists every extension with what it can do. That covers reading every site, talking to programs on the Mac, controlling tabs, rerouting traffic and reading cookies.
   - It flags extensions that didn't come from a browser's store: loaded unpacked, forced on by policy, installed by another program, or updating from a server of their own.
   - It also flags "External Extensions" files, which make a browser install an extension on its next start.
@@ -106,7 +112,9 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
   - What it can do, what it installed (background services matched by exact name, never by a look-alike's prefix, with root or not and whether the installed copy matches the bundled one), where it came from, what Deadfall caught it doing, and a full scan of every file inside it.
   - VirusTotal: look up the main program's and helpers' fingerprints. Sending the app to VirusTotal's sandbox zips and uploads it (32 MB at most) only after a warning that uploads are shared and can't be taken back, then shows detections and what the sandbox saw it touch. Every VirusTotal request shares one limit of 4 a minute.
   - Run it in the cage from the same page.
+  - **Disk images are checked as they open:** apps and installers Apple never checked, Terminal scripts and bare programs at the top two levels, instructions to right-click Open or drag something into Terminal (in a text file or the window's background picture), and a full scan. Problems arrive as an alert; the Analyze page shows the details.
 - **Signatures you can't fake by name.** A signature with no team counts as Apple's only when it chains to Apple. A self-signed app is untrusted everywhere, so cracked apps re-signed with a made-up name now get flagged. Scans skip Deadfall only when the bundle carries Deadfall's own signature, not just its bundle id.
+- **Time Machine check** on the Hardening page: whether it's set up, how old the last backup is (over a week is a warning), whether the disk is connected, and local snapshots. With the disk connected, **Verify latest backup** checks every file against the checksum Time Machine recorded, in the background.
 - **Hardening, network and startup audits** with one-click fixes. Startup items in your own LaunchAgents can be stopped and moved to Quarantine, and restored from there. Fixes that need admin rights go through the macOS password dialog; Deadfall never sees the password.
 
 ## Speed

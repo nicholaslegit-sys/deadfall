@@ -459,6 +459,8 @@ private struct GeneralSettings: View {
             }
             Section("Alerts") {
                 Toggle("Alert me when something starts using the mic or camera, or an unsigned program watches the keyboard", isOn: $pv.alerts)
+                Toggle("Warn me when I copy a command that would install something if pasted into Terminal",
+                       isOn: Binding(get: { model.clipboard.lureGuard }, set: { model.clipboard.lureGuard = $0 }))
             }
             Section {
                 Toggle("Open Deadfall at login", isOn: Binding(get: { model.openAtLogin }, set: { v in Task { await model.setOpenAtLogin(v) } }))
