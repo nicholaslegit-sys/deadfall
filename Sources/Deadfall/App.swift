@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import ServiceManagement
+import Network
 
 @main
 struct DeadfallApp: App {
@@ -464,12 +465,12 @@ enum SelfTest {
 
         // The fake internet: a caged upload is seen in full and answered by "INetSim" (a second fake internet here),
         // HTTPS shows the site's name, and nothing gets around it.
-        final class Heard: @unchecked Sendable {
-            private let lock = NSLock(); private var items: [FakeInternet.Request] = []
-            func add(_ r: FakeInternet.Request) { lock.withLock { items.append(r) } }
-            var all: [FakeInternet.Request] { lock.withLock { items } }
+        final class Heard<T>: @unchecked Sendable {
+            private let lock = NSLock(); private var items: [T] = []
+            func add(_ r: T) { lock.withLock { items.append(r) } }
+            var all: [T] { lock.withLock { items } }
         }
-        let cageHeard = Heard(), inetsimHeard = Heard()
+        let cageHeard = Heard<FakeInternet.Request>(), inetsimHeard = Heard<FakeInternet.Request>()
         if let inetsim = FakeInternet.start(onRequest: inetsimHeard.add),
            let fake = FakeInternet.start(inetsim: "127.0.0.1:\(inetsim.port)", onRequest: cageHeard.add) {
             let net = dir.appending(path: "net.sh")
@@ -498,6 +499,131 @@ enum SelfTest {
             fake.stop(); inetsim.stop()
         } else { check(false, "fake internet starts") }
         check(FakeInternet.endpoint("10.0.0.5:8080") != nil && FakeInternet.endpoint("inetsim") == nil, "INetSim addresses are host:port")
+        check(FakeInternet.parse(Data("CONNECT a.example:443 HTTP/1.1\r\n\r\nHELLO".utf8))?.rest == Data("HELLO".utf8), "bytes sent before a tunnel opens are kept")
+
+        // The walls: name lookups shut both ways whenever the internet is, ssh-agent and Deadfall's own log always,
+        // and every wall tagged so the log can say what it stopped.
+        for mode in Cage.Internet.allCases {
+            let p = Cage.profile(home: URL(fileURLWithPath: "/tmp/probe"), target: URL(fileURLWithPath: "/tmp/x"), internet: mode, proxy: 1234)
+            let dns = p.contains(#"(deny network-outbound (literal "/private/var/run/mDNSResponder")"#) && p.contains(#"(deny mach-lookup (global-name "com.apple.dnssd.service")"#)
+            check(dns == (mode != .real) && p.contains(#"com\.apple\.launchd"#) && p.contains(#"(subpath "/Library/Application Support/Deadfall")"#)
+                  && p.split(separator: "\n").filter { $0.hasPrefix("(deny") }.allSatisfy { $0.hasSuffix(#"(with message "deadfall-probe"))"#) }
+                  && p.contains(#"(allow network-outbound (remote ip "localhost:1234"))"#) == (mode == .fake || mode == .tor),
+                  "the \(mode) cage's walls (\(p))")
+        }
+        if let (pid, home) = try? Cage.launch(URL(fileURLWithPath: "/usr/bin/curl"), arguments: ["-s", "-m", "5", "--noproxy", "*", "https://example.com"], internet: .cut) {
+            var status: Int32 = 0
+            waitpid(pid, &status, 0)
+            check((status >> 8) & 0xFF == 6, "a caged app can't look up a web address itself (curl exit \((status >> 8) & 0xFF), 6 means it couldn't)")
+            try? FileManager.default.removeItem(at: home)
+        } else { check(false, "cage launches curl") }
+
+        // Tor mode, offline: a stub SOCKS5 server stands in for Tor. It must get names, never addresses Deadfall looked up,
+        // this cage's own password, and plain web requests in origin form. A refusal comes back as 502, and a tunnel carries bytes both ways.
+        let stub = Heard<[UInt8]>(), torHeard = Heard<FakeInternet.Request>(), token = UUID().uuidString
+        let stubParams = NWParameters.tcp
+        stubParams.requiredInterfaceType = .loopback
+        if let socks = try? NWListener(using: stubParams, on: .any) {
+            socks.newConnectionHandler = { c in
+                c.start(queue: .global())
+                DispatchQueue.global().async {
+                    func read(_ n: Int) -> [UInt8] {
+                        var out: [UInt8] = []
+                        let got = DispatchSemaphore(value: 0)
+                        c.receive(minimumIncompleteLength: n, maximumLength: n) { d, _, _, _ in out = d.map { [UInt8]($0) } ?? []; got.signal() }
+                        got.wait()
+                        return out
+                    }
+                    func readUntil(_ end: String) -> [UInt8] {
+                        var all: [UInt8] = []
+                        while !String(decoding: all, as: UTF8.self).hasSuffix(end) { let b = read(1); if b.isEmpty { break }; all += b }
+                        return all
+                    }
+                    let greeting = read(3)
+                    c.send(content: Data([5, 2]), completion: .idempotent)
+                    let auth = read(2), user = read(Int(auth.last ?? 0)), plen = read(1), pass = read(Int(plen.first ?? 0))
+                    c.send(content: Data([1, 0]), completion: .idempotent)
+                    let head = read(5), name = read(Int(head.last ?? 0)), port = read(2), host = String(decoding: name, as: UTF8.self)
+                    [greeting, auth + user + plen + pass, head + name + port].forEach(stub.add)
+                    c.send(content: Data([5, host == "fail.example" ? 4 : 0, 0, 1, 0, 0, 0, 0, 0, 0]), completion: .idempotent)
+                    let answer: Data
+                    switch host {
+                    case "plain.example": stub.add(readUntil("\r\n\r\n")); answer = Data("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".utf8)
+                    case "echo.example": answer = Data(readUntil("QUIT\r\n"))
+                    default: return c.cancel()
+                    }
+                    c.send(content: answer, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in c.cancel() })
+                }
+            }
+            let up = DispatchSemaphore(value: 0)
+            socks.stateUpdateHandler = { if case .ready = $0 { up.signal() } }
+            socks.start(queue: .global())
+            if up.wait(timeout: .now() + 3) == .success, let socksPort = socks.port?.rawValue,
+               let tor = FakeInternet.start(tor: .init(port: socksPort, password: token), onRequest: torHeard.add) {
+                let script = dir.appending(path: "tor.sh")
+                try? """
+                R="$HOME/tor"
+                /usr/bin/curl -s -m 10 http://plain.example:8080/hi > "$R.plain"
+                /usr/bin/curl -s -m 10 -o /dev/null -w '%{http_connect}' https://fail.example/ > "$R.fail"
+                /usr/bin/curl -s -m 10 -p dict://echo.example:2628/d:hello > "$R.echo"
+                """.write(to: script, atomically: true, encoding: .utf8)
+                if let (pid, home) = try? Cage.launch(script, internet: .tor, proxy: tor.port) {
+                    waitpid(pid, nil, 0)
+                    func out(_ name: String) -> String { (try? String(contentsOf: home.appending(path: "tor.\(name)"), encoding: .utf8)) ?? "" }
+                    let seen = stub.all, sent = seen.map { String(decoding: $0, as: UTF8.self) }
+                    check(out("plain") == "hello" && seen.contains([5, 1, 2])
+                          && seen.contains([1, 8] + Array("deadfall".utf8) + [UInt8(token.utf8.count)] + Array(token.utf8))
+                          && seen.contains([5, 1, 0, 3, 13] + Array("plain.example".utf8) + [0x1F, 0x90]),
+                          "Tor mode: plain web goes out through SOCKS as a name, with this cage's password (got \(out("plain")), \(seen))")
+                    check(sent.contains { $0.hasPrefix("GET /hi HTTP/1.1\r\n") && $0.contains("connection: close\r\n") && !$0.contains("proxy-") },
+                          "Tor mode: the site gets the request in origin form, closed after one answer (\(sent.filter { $0.contains("HTTP") }))")
+                    check(out("fail") == "502", "Tor mode: a site Tor can't reach is a 502 (got \(out("fail")))")
+                    check(out("echo").contains("DEFINE ! hello") && out("echo").contains("QUIT"), "Tor mode: a tunnel carries bytes both ways (got \(out("echo")))")
+                    check(torHeard.all.contains { $0.url == "http://plain.example:8080/hi" && $0.answeredBy == "Tor" }
+                          && torHeard.all.contains { $0.method == "CONNECT" && $0.host == "fail.example" && $0.answeredBy == "Tor" },
+                          "Tor mode: every request is listed (\(torHeard.all.map { "\($0.method) \($0.url) \($0.answeredBy)" }))")
+                    try? FileManager.default.removeItem(at: home)
+                } else { check(false, "cage launches in Tor mode") }
+                tor.stop()
+            } else { check(false, "stub Tor and the way out to it start") }
+            socks.cancel()
+        } else { check(false, "stub Tor listens") }
+        check(Tor.event("Dec 10 01:59:12.102 [notice] Opened Socks listener connection (ready) on 127.0.0.1:50481") == .port(50481)
+              && Tor.event("Dec 10 01:59:19.000 [notice] Bootstrapped 95% (circuit_create): Establishing a Tor circuit") == .progress(95)
+              && Tor.event("Dec 10 01:59:20.000 [notice] Bootstrapped 100% (done): Done") == .progress(100)
+              && Tor.event("Dec 10 01:59:20.000 [err] Reading config failed--see warnings above.") == .error("Reading config failed--see warnings above.")
+              && Tor.event("Dec 10 01:59:12.099 [notice] Tor 0.4.9.12 running on Darwin") == nil, "tor's log is read for its port, progress and errors")
+        check(!FileManager.default.fileExists(atPath: Tor.bundle) || Tor.trusted(), "Tor Browser's tor passes the Tor Project signature check")
+
+        // What the walls stopped, in plain words, from the kernel's sandbox reports.
+        func report(_ m: String) -> String { String(decoding: (try? JSONSerialization.data(withJSONObject: ["eventMessage": m + "\ndeadfall-x"])) ?? Data(), as: UTF8.self) }
+        let h = Paths.home.path
+        let reports = ["Sandbox: cat(1) deny(1) file-read-data \(h)/Library/Keychains/login.keychain-db",
+                       "3 duplicate reports for Sandbox: zsh(2) deny(1) mach-lookup com.apple.SecurityServer",
+                       "Sandbox: curl(3) deny(1) network-outbound /private/var/run/mDNSResponder",
+                       "Sandbox: curl(3) deny(1) network-outbound remote:*:80",
+                       "Sandbox: sh (x)(4) deny(1) process-exec* /usr/bin/osascript",
+                       "Sandbox: ssh-add(5) deny(1) network-outbound /private/var/run/com.apple.launchd.AbC/Listeners",
+                       "Sandbox: curl(3) deny(1) file-read-metadata \(h)",
+                       "Sandbox: x(6) deny(1) file-write-create \(h)/Desktop/a b.txt",
+                       "Sandbox: x(6) deny(1) iokit-open AppleKeyStore"].map { Cage.blocked(report($0)) }
+        check(reports.map { $0?.what } == ["read ~/Library/Keychains/login.keychain-db", "open your keychain", "look up a web address",
+                                           "connect to a server directly (port 80)", "run osascript", "use your SSH keys", nil,
+                                           "change ~/Desktop/a b.txt", "iokit-open AppleKeyStore"]
+              && reports.map { $0?.count } == [1, 3, 1, 1, 1, 1, nil, 1, 1] && reports.compactMap { $0 }.filter(\.serious).count == 3,
+              "sandbox reports read as plain words (\(reports.map { "\($0?.what ?? "-") ×\($0?.count ?? 0)" }))")
+        if let home = try? Cage.makeHome() {
+            let stopped = Heard<Cage.Blocked>(), keys = dir.appending(path: "keys.sh")
+            let watch = Cage.watch(home.lastPathComponent, stopped.add)
+            try? "cat '\(h)/Library/Keychains/login.keychain-db' > /dev/null 2>&1\n".write(to: keys, atomically: true, encoding: .utf8)
+            if let (pid, _) = try? Cage.launch(keys, internet: .cut, home: home) { waitpid(pid, nil, 0) }
+            let end = Date().addingTimeInterval(5)
+            while Date() < end && !stopped.all.contains(where: { $0.what == "read ~/Library/Keychains/login.keychain-db" }) { usleep(100_000) }
+            watch?.terminate()
+            check(stopped.all.contains { $0.what == "read ~/Library/Keychains/login.keychain-db" && $0.serious },
+                  "the cage hears what its walls stopped (\(stopped.all.map(\.what)))")
+            try? FileManager.default.removeItem(at: home)
+        } else { check(false, "cage home for the walls test") }
 
         // The tripped wire lines baits up in the order they tripped, counting repeats
         let (dA, dB) = (Decoy.catalog[0], Decoy.catalog[1])

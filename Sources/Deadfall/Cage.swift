@@ -3,10 +3,11 @@ import UniformTypeIdentifiers
 
 /// Runs an app you don't trust in a cage, using Apple's own sandbox (sandbox-exec), so no entitlement is needed.
 /// The app gets a fake home stocked with trash passwords, cookies, keys and wallets. Your real home and drives,
-/// the keychain, Apple Events and password-prompt tools are walled off. Its internet can be cut, real, or a fake one
-/// (see FakeInternet) that answers every web request and shows you what the app asked for and tried to send.
+/// the keychain, ssh-agent, Apple Events and password-prompt tools are walled off. Its internet can be cut, real, Tor,
+/// or a fake one (see FakeInternet) that answers every web request and shows you what the app asked for and tried to send.
 /// Each trash file's last-access time is set to the year 2000; when the app reads one, macOS moves it to now,
-/// which is how Deadfall knows what the app went for without root.
+/// which is how Deadfall knows what the app went for without root. Every wall is tagged, so the kernel's reports of
+/// what it stopped can be picked out of the system log and listed under the app.
 @Observable @MainActor
 final class Cage {
     struct Bait { let label: String; let path: String }
@@ -36,16 +37,17 @@ final class Cage {
     nonisolated static let root = Paths.support.appending(path: "Cage.noindex")
 
     enum Internet: String, CaseIterable, Identifiable {
-        case fake, cut, real
+        case fake, cut, tor, real
         var id: String { rawValue }
         var title: String {
-            switch self { case .fake: "Fake internet"; case .cut: "No internet"; case .real: "Real internet" }
+            switch self { case .fake: "Fake internet"; case .cut: "No internet"; case .tor: "Through Tor"; case .real: "Real internet" }
         }
         var detail: String {
             switch self {
             case .fake: "Every web request gets a harmless made-up answer and is listed here, with what the app tried to send. Nothing leaves this Mac."
             case .cut: "The app can't reach anything, so even trash never leaves this Mac."
-            case .real: "For apps that must go online. Whatever it sends really leaves this Mac, though all it can take is trash."
+            case .tor: "The app's traffic really leaves this Mac, through Tor, and every request is listed here. Sites see a Tor address, not yours. Secure (https) traffic stays encrypted; plain http can be read by the Tor relay it leaves from. .onion sites work. Most Mac apps ignore proxy settings, so in this mode and the fake one they get no internet at all; it works for scripts and command-line tools."
+            case .real: "For apps that must go online. Whatever it sends really leaves this Mac, though your real home, keychain and keys stay walled off."
             }
         }
     }
@@ -57,17 +59,25 @@ final class Cage {
         let pid: pid_t
         let internet: Internet
         let fake: FakeInternet?
+        let watch: Process?                     // follows what the walls stop
         var running = true
         var taken: [String] = []
         var requests: [FakeInternet.Request] = []
+        var blocked: [Blocked] = []
         var name: String { target.deletingPathExtension().lastPathComponent }
     }
+
+    /// Something the walls stopped, in plain words, and how many times.
+    struct Blocked: Equatable, Sendable { let what: String; var count = 1; var serious = false }
 
     var sessions: [Session] = []
     var problem: String?
     var internet = Internet(rawValue: UserDefaults.standard.string(forKey: "cageInternet") ?? "")
         ?? (UserDefaults.standard.object(forKey: "cageOffline") as? Bool == false ? .real : .fake) {
-        didSet { UserDefaults.standard.set(internet.rawValue, forKey: "cageInternet") }
+        didSet {
+            UserDefaults.standard.set(internet.rawValue, forKey: "cageInternet")
+            if internet == .tor { Tor.shared.start() }
+        }
     }
     /// INetSim's web service as host:port, if one runs (in a VM or container). Empty: Deadfall answers itself.
     var inetsim = UserDefaults.standard.string(forKey: "inetsimAddress") ?? "" {
@@ -79,6 +89,13 @@ final class Cage {
     init() {
         try? FileManager.default.removeItem(at: Paths.support.appending(path: "Cage"))     // before .noindex
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
+        // ponytail: a crash skips this; tor still exits by itself, but an idle `log stream` waits for logout.
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.sessions.forEach { $0.watch?.terminate() }
+                Tor.shared.stop()
+            }
+        }
     }
 
     @discardableResult
@@ -89,39 +106,71 @@ final class Cage {
             problem = "“\(inetsim)” isn't an address Deadfall can use for INetSim. Write it as host:port, like 127.0.0.1:8080."
             return nil
         }
+        var socks: FakeInternet.Socks?
+        if mode == .tor {
+            guard case .ready(let port, _) = Tor.shared.state else { problem = Tor.shared.notReady; Tor.shared.start(); return nil }
+            socks = .init(port: port, password: UUID().uuidString)          // its own password, so its own Tor circuits
+        }
         var fake: FakeInternet?
-        if mode == .fake {
-            fake = FakeInternet.start(inetsim: inetsim.isEmpty ? nil : inetsim) { [weak self] r in
+        if mode == .fake || mode == .tor {
+            fake = FakeInternet.start(inetsim: mode == .fake && !inetsim.isEmpty ? inetsim : nil, tor: socks) { [weak self] r in
                 Task { @MainActor in self?.heard(r, in: id) }
             }
-            guard fake != nil else { problem = "The fake internet didn't start, so the app wasn't opened."; return nil }
+            guard fake != nil else { problem = "The \(mode == .tor ? "way out to Tor" : "fake internet") didn't start, so the app wasn't opened."; return nil }
         }
+        var watch: Process?
         do {
-            let (pid, home) = try Self.launch(target, arguments: arguments, internet: mode, proxy: fake?.port)
-            sessions.insert(Session(id: id, target: target, home: home, pid: pid, internet: mode, fake: fake), at: 0)
+            let home = try Self.makeHome()
+            watch = Self.watch(home.lastPathComponent) { [weak self] b in Task { @MainActor in self?.noticed(b, in: id) } }
+            let (pid, _) = try Self.launch(target, arguments: arguments, internet: mode, proxy: fake?.port, home: home)
+            sessions.insert(Session(id: id, target: target, home: home, pid: pid, internet: mode, fake: fake, watch: watch), at: 0)
             return id
-        } catch { fake?.stop(); problem = error.localizedDescription; return nil }
+        } catch { fake?.stop(); watch?.terminate(); problem = error.localizedDescription; return nil }
     }
 
     private func heard(_ r: FakeInternet.Request, in id: UUID) {
         guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
         let firstUpload = !r.sent.isEmpty && !sessions[i].requests.contains { !$0.sent.isEmpty }
         sessions[i].requests.append(r)
-        if firstUpload {
-            notify("\(sessions[i].name) tried to send something to \(r.host)",
+        guard firstUpload else { return }
+        let s = sessions[i], size = r.sent.count.formatted(.byteCount(style: .file))
+        if s.internet == .tor {
+            notify("\(s.name) sent \(size) out through Tor", "It's in Deadfall's cage. It went to \(r.host), which saw Tor, not you. Open Deadfall to see what it sent.")
+        } else {
+            notify("\(s.name) tried to send something to \(r.host)",
                    "It's in Deadfall's cage, so it reached a fake internet. Nothing left this Mac. Open Deadfall to see what it sent.")
-            Integrations.shared.report(.init(title: "\(sessions[i].name) tried to send \(r.sent.count.formatted(.byteCount(style: .file))) to \(r.host)",
-                                             detail: "Caught in Deadfall's cage. It reached a fake internet; nothing left the Mac.",
-                                             program: Self.command(for: sessions[i].target)?.last ?? sessions[i].target.path,
-                                             rule: "cage-upload", severity: "high", action: "caged"))
         }
+        Integrations.shared.report(.init(title: s.internet == .tor ? "\(s.name) sent \(size) to \(r.host) through Tor" : "\(s.name) tried to send \(size) to \(r.host)",
+                                         detail: s.internet == .tor ? "Caught in Deadfall's cage. It sent \(size) out through Tor; Deadfall kept a copy."
+                                                                    : "Caught in Deadfall's cage. It reached a fake internet; nothing left the Mac.",
+                                         program: Self.command(for: s.target)?.last ?? s.target.path,
+                                         rule: "cage-upload", severity: "high", action: "caged"))
     }
 
-    func stop(_ s: Session) { killpg(s.pid, SIGKILL) }
+    /// Adds what the walls stopped to the app's list. The first try at your keychain or SSH keys is reported, once per app.
+    private func noticed(_ b: Blocked, in id: UUID) {
+        guard let i = sessions.firstIndex(where: { $0.id == id }) else { return }
+        if let j = sessions[i].blocked.firstIndex(where: { $0.what == b.what }) { sessions[i].blocked[j].count += b.count; return }
+        let first = b.serious && !sessions[i].blocked.contains { $0.serious }
+        sessions[i].blocked.append(b)
+        guard first else { return }
+        let s = sessions[i]
+        notify("\(s.name) tried to \(b.what)", "It's in Deadfall's cage, and the walls stopped it.")
+        Integrations.shared.report(.init(title: "\(s.name) tried to \(b.what)", detail: "Caught in Deadfall's cage. The walls stopped it.",
+                                         program: Self.command(for: s.target)?.last ?? s.target.path,
+                                         rule: "cage-blocked", severity: "high", action: "caged"))
+    }
+
+    /// Ends the app and everything it started, and its way out: something that slipped out of its process group
+    /// finds the proxy gone.
+    func stop(_ s: Session) {
+        killpg(s.pid, SIGKILL)
+        s.fake?.stop()
+        s.watch?.terminate()
+    }
 
     func dismiss(_ s: Session) {
         stop(s)
-        s.fake?.stop()
         try? FileManager.default.removeItem(at: s.home)
         sessions.removeAll { $0.id == s.id }
     }
@@ -140,6 +189,7 @@ final class Cage {
                                                  rule: "cage-bait", severity: "high", action: "caged"))
             }
         }
+        if internet != .tor, !sessions.contains(where: { $0.internet == .tor && $0.running }) { Tor.shared.stop() }
     }
 
     // MARK: Building the cage
@@ -152,20 +202,23 @@ final class Cage {
     }
 
     /// Starts `target` caged, in its own process group so Stop can end everything it spawned.
-    /// With `proxy`, the app's only way out is Deadfall's fake internet on that local port.
-    nonisolated static func launch(_ target: URL, arguments: [String] = [], internet: Internet, proxy: UInt16? = nil) throws -> (pid_t, URL) {
-        guard let argv = command(for: target) else { throw Failure.notRunnable(target.lastPathComponent) }
-        let home = try makeHome()
-        var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("__CF") && !$0.key.hasPrefix("XPC_") }
-        env["HOME"] = home.path
-        env["CFFIXED_USER_HOME"] = home.path                  // Foundation's NSHomeDirectory follows this
-        for k in ["no_proxy", "NO_PROXY"] { env[k] = nil }
-        if let proxy {                                        // curl reads only the lower-case http_proxy
-            for k in ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] { env[k] = "http://127.0.0.1:\(proxy)" }
-        }
-        let args = ["/usr/bin/sandbox-exec", "-p", profile(home: home, target: target, internet: internet, proxy: proxy)] + argv + arguments
-        do { return (try spawnGroup(args, env: env, cwd: home.path), home) }       // start inside the cage
-        catch { try? FileManager.default.removeItem(at: home); throw error }
+    /// With `proxy`, the app's only way out is Deadfall's proxy on that local port (the fake internet, or Tor).
+    /// `home` is a fresh cage home from makeHome(), when the caller needs its name first; it's removed if the app doesn't start.
+    nonisolated static func launch(_ target: URL, arguments: [String] = [], internet: Internet, proxy: UInt16? = nil, home: URL? = nil) throws -> (pid_t, URL) {
+        let home = try home ?? makeHome()
+        do {
+            guard let argv = command(for: target) else { throw Failure.notRunnable(target.lastPathComponent) }
+            // Only what programs need to run: none of Deadfall's own settings, tokens or ssh-agent socket.
+            var env = ProcessInfo.processInfo.environment.filter { ["PATH", "LANG", "TERM", "USER", "LOGNAME", "SHELL"].contains($0.key) || $0.key.hasPrefix("LC_") }
+            env["HOME"] = home.path
+            env["CFFIXED_USER_HOME"] = home.path                  // Foundation's NSHomeDirectory follows this
+            env["TMPDIR"] = home.appending(path: "tmp").path + "/"
+            if let proxy {                                        // curl reads only the lower-case http_proxy
+                for k in ["http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"] { env[k] = "http://127.0.0.1:\(proxy)" }
+            }
+            let args = ["/usr/bin/sandbox-exec", "-p", profile(home: home, target: target, internet: internet, proxy: proxy)] + argv + arguments
+            return (try spawnGroup(args, env: env, cwd: home.path), home)       // start inside the cage
+        } catch { try? FileManager.default.removeItem(at: home); throw error }
     }
 
     nonisolated static func command(for target: URL) -> [String]? {
@@ -177,24 +230,70 @@ final class Cage {
         }
     }
 
-    /// The sandbox profile. Later rules win, so the walls go up first and the two openings after.
+    /// The sandbox profile. Later rules win, so the walls go up first and the openings after.
     /// Every path is quoted for the profile language: a file name is chosen by whoever made the app,
-    /// and an unescaped quote in it could rewrite the rules.
+    /// and an unescaped quote in it could rewrite the rules. Every wall carries the home's name, so the kernel's
+    /// report of what it stopped can be found in the log (see watch).
     nonisolated static func profile(home: URL, target: URL, internet: Internet, proxy: UInt16? = nil) -> String {
         func q(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
+        let tag = "(with message \(q("deadfall-" + home.lastPathComponent)))"
         var rules = [
             "(version 1)",
             "(allow default)",
-            "(deny file-read* file-write* (subpath \(q(real(Paths.home.path)))) (subpath \"/Volumes\"))",
+            "(deny file-read* file-write* (subpath \(q(real(Paths.home.path)))) (subpath \"/Volumes\") (subpath \"/Library/Application Support/Deadfall\") \(tag))",
             "(allow file-read* file-write* (subpath \(q(real(home.path)))))",
             "(allow file-read* (subpath \(q(real(target.path)))))",
-            "(deny process-exec " + blockedTools.map { "(literal \(q($0)))" }.joined(separator: " ") + ")",
-            "(deny mach-lookup (global-name \"com.apple.SecurityServer\"))",   // the keychain
-            "(deny appleevent-send)",                                           // no driving Finder or Terminal
+            "(deny process-exec \(blockedTools.map { "(literal \(q($0)))" }.joined(separator: " ")) \(tag))",
+            "(deny mach-lookup (global-name \"com.apple.SecurityServer\") \(tag))",    // the keychain
+            "(deny appleevent-send \(tag))",                                            // no driving Finder or Terminal
+            ##"(deny network-outbound (remote unix-socket (path-regex #"^/private/(var/run|tmp)/com\.apple\.launchd\.[^/]+/")) \##(tag))"##,  // ssh-agent
         ]
-        if internet != .real { rules.append("(deny network-outbound (remote ip))") }
-        if internet == .fake, let proxy { rules.append("(allow network-outbound (remote ip \"localhost:\(proxy)\"))") }
+        if internet != .real {
+            rules += ["(deny network-outbound (remote ip) \(tag))",
+                      "(deny network-outbound (literal \"/private/var/run/mDNSResponder\") \(tag))",   // looking up names, the libc way
+                      "(deny mach-lookup (global-name \"com.apple.dnssd.service\") \(tag))"]          // and Network.framework's
+        }
+        if internet == .fake || internet == .tor, let proxy { rules.append("(allow network-outbound (remote ip \"localhost:\(proxy)\"))") }
         return rules.joined(separator: "\n")
+    }
+
+    /// Follows the kernel's reports of what this cage's walls stopped (its rules carry `tag`), in plain words.
+    nonisolated static func watch(_ tag: String, _ found: @escaping @Sendable (Blocked) -> Void) -> Process? {
+        let p = Process(), out = Pipe()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+        p.arguments = ["stream", "--style", "ndjson", "--predicate", "sender == \"Sandbox\" AND eventMessage CONTAINS \"deadfall-\(tag)\""]
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return nil }
+        _ = Task.detached { for try await line in out.fileHandleForReading.bytes.lines { if let b = Cage.blocked(line) { found(b) } } }
+        return p
+    }
+
+    /// One line from `log stream --style ndjson`: a sandbox report such as
+    /// "Sandbox: cat(42) deny(1) file-read-data /Users/you/Library/Keychains/login.keychain-db", or "3 duplicate reports for Sandbox: …".
+    nonisolated static func blocked(_ ndjson: String) -> Blocked? {
+        guard let o = try? JSONSerialization.jsonObject(with: Data(ndjson.utf8)) as? [String: Any],
+              let report = (o["eventMessage"] as? String)?.split(separator: "\n").first,
+              let m = report.firstMatch(of: #/^(?:(\d+) duplicate reports? for )?Sandbox: .+?\(\d+\) deny\(\d+\) (\S+) ?(.*)$/#) else { return nil }
+        let op = String(m.2), target = String(m.3), home = real(Paths.home.path)
+        let path = target == home || target.hasPrefix(home + "/") ? "~" + target.dropFirst(home.count) : target
+        let what: String
+        switch op {
+        case _ where target.contains("/com.apple.launchd."): what = "use your SSH keys"           // ssh-agent's socket
+        case _ where target == "/private/var/run/mDNSResponder" || target == "com.apple.dnssd.service": what = "look up a web address"
+        case "mach-lookup" where target == "com.apple.SecurityServer": what = "open your keychain"
+        case "network-outbound" where target.hasPrefix("remote:"):
+            let to = target.dropFirst(7)
+            what = to.hasPrefix("*:") ? "connect to a server directly (port \(to.dropFirst(2)))" : "connect to \(to) directly"
+        case _ where op.hasPrefix("process-exec"): what = "run " + (target as NSString).lastPathComponent
+        case "file-read-metadata" where path == "~": return nil     // nearly every program peeks at the home folder as it starts
+        case _ where op.hasPrefix("file-read"): what = "read " + path
+        case _ where op.hasPrefix("file-write"): what = "change " + path
+        case "appleevent-send": what = "control another app"
+        default: what = target.isEmpty ? op : op + " " + target
+        }
+        let serious = ["open your keychain", "use your SSH keys"].contains(what) || path.hasPrefix("~/Library/Keychains") || path.hasPrefix("~/.ssh")
+        return Blocked(what: what, count: m.1.flatMap { Int($0) } ?? 1, serious: serious)
     }
 
     /// The path as the kernel sees it (/var is really /private/var); the sandbox matches real paths.
@@ -209,7 +308,7 @@ final class Cage {
     nonisolated static func makeHome() throws -> URL {
         let fm = FileManager.default
         let home = root.appending(path: UUID().uuidString)
-        try fm.createDirectory(at: home, withIntermediateDirectories: true)
+        try fm.createDirectory(at: home.appending(path: "tmp"), withIntermediateDirectories: true)
         for b in bait {
             let url = home.appending(path: b.path)
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -250,6 +349,9 @@ struct CageView: View {
                     }
                     .pickerStyle(.segmented).fixedSize()
                     Text(cage.internet.detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if cage.internet == .tor {
+                        Label(Tor.shared.status, systemImage: "network.badge.shield.half.filled").font(.callout).foregroundStyle(torTint)
+                    }
                     if cage.internet == .fake {
                         LabeledContent("Answer with INetSim at") {
                             TextField("Deadfall answers itself", text: $cage.inetsim).frame(width: 190)
@@ -275,10 +377,15 @@ struct CageView: View {
                 Ledger { ForEach(cage.sessions) { row($0) } }
             }
 
-            SectionTitle(text: "What the cage stops", detail: "Reading your real browser passwords, cookies, keychain, wallets, keys and files. Asking for your password with AppleScript, testing it with dscl, or using sudo. Controlling Finder or Terminal. Installing a startup item. Reaching the real internet, unless you allow it.")
-            SectionTitle(text: "What the fake internet sees", detail: "Programs that use the web proxy setting, which covers curl, Python, Go and most scripts that steal and upload. Plain web requests are seen in full; for secure ones it sees only the site's name. An app that ignores the proxy can't get online at all.")
-            SectionTitle(text: "What it can't stop", detail: "Apps you open outside the cage, and an app showing its own fake password window: Deadfall's tripwire and behavior rules cover both. It can still read your clipboard and ask macOS to open another app, which runs outside the cage.")
+            SectionTitle(text: "What the cage stops", detail: "Reading your real browser passwords, cookies, keychain, wallets, keys and files. Using your SSH keys. Asking for your password with AppleScript, testing it with dscl, or using sudo. Controlling Finder or Terminal. Installing a startup item. Reaching the internet or looking up web addresses, unless you allow it. Each app's row lists what it tried and was stopped.")
+            SectionTitle(text: "What the fake internet and Tor see", detail: "Programs that use the web proxy setting, which covers curl, Python, Go and most scripts that steal and upload. Plain web requests are seen in full; for secure ones only the site's name. An app that ignores the proxy can't get online at all.")
+            SectionTitle(text: "What it can't stop", detail: "Apps you open outside the cage, and an app showing its own fake password window: Deadfall's tripwire and behavior rules cover both. It can still read files outside your home folder, such as in /Users/Shared and /tmp, and through Tor it could send them out. It can read your clipboard and ask macOS to open another app, which runs outside the cage.")
         }
+        .onAppear { if cage.internet == .tor { Tor.shared.start() } }
+    }
+
+    private var torTint: Color {
+        switch Tor.shared.state { case .ready: Palette.lichen; case .failed: Palette.brass; default: .secondary }
     }
 
     private func row(_ s: Cage.Session) -> some View {
@@ -292,7 +399,18 @@ struct CageView: View {
                 if !s.taken.isEmpty {
                     Text("Went for: \(s.taken.joined(separator: ", ")). It got trash.").font(.callout).foregroundStyle(Palette.flare)
                 }
-                if s.internet == .fake {
+                if !s.blocked.isEmpty {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Tried and was stopped:").font(.callout)
+                        ForEach(s.blocked.prefix(8), id: \.what) { b in
+                            Text(b.count > 1 ? "\(b.what) (\(b.count) times)" : b.what).font(.caption)
+                                .foregroundStyle(b.serious ? Palette.flare : .secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                        }
+                        if s.blocked.count > 8 { Text("and \(s.blocked.count - 8) more").font(.caption).foregroundStyle(.tertiary) }
+                    }
+                    .padding(.top, 2)
+                }
+                if s.fake != nil {
                     if s.requests.isEmpty {
                         Text("No web requests yet.").font(.caption).foregroundStyle(.tertiary)
                     } else {
@@ -328,16 +446,16 @@ struct CageView: View {
             if !r.sent.isEmpty {
                 Text("sent " + r.sent.count.formatted(.byteCount(style: .file))).font(.caption).foregroundStyle(Palette.flare)
                 Button("Save…") { save(r) }.buttonStyle(.borderless).font(.caption)
-                    .help("Save what the app tried to send, to look at it. It's only trash from the cage.")
+                    .help("Save what the app tried to send, to look at it.")
             }
-            if r.answeredBy == "INetSim" { Text("INetSim").font(.caption).foregroundStyle(.tertiary) }
+            if r.answeredBy != "Deadfall" { Text(r.answeredBy).font(.caption).foregroundStyle(.tertiary) }      // INetSim or Tor
         }
     }
 
     private func save(_ r: FakeInternet.Request) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "sent to \(r.host).bin"
-        panel.message = "What the caged app tried to send to \(r.host). It held only trash from the cage."
+        panel.message = "What the caged app tried to send to \(r.host)."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         try? r.sent.write(to: url)
     }
