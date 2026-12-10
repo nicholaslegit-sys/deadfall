@@ -142,7 +142,7 @@ struct PrivacyView: View {
         let live = !p.recording.isEmpty || !p.cameras.isEmpty
         Page(title: p.concerns > 0 ? "Something unsigned is listening." : live ? "Your mic or camera is in use." : "Nothing is listening.",
              subtitle: "Who is using your microphone and camera, and which programs can see every key you press. Checked every three seconds.") {
-            Toggle("Alert me when something starts using the mic or camera, or an unsigned program watches the keyboard", isOn: $p.alerts)
+            Toggle("Alert me when something starts using the mic or camera, or an unsigned program watches the keyboard", isOn: $p.alerts.locked())
                 .toggleStyle(.switch).controlSize(.small)
 
             SectionTitle(text: "Microphone", detail: p.recording.isEmpty ? "No app is recording. macOS services that listen for “Hey Siri” show here too." : "Recording right now.")

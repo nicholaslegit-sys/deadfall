@@ -49,9 +49,9 @@ if [ "${1:-}" = "--install" ]; then
     if [ -d "${M%/*}" ]; then : > "$M"; fi
     pkill -x Deadfall || true
     rm -rf /Applications/Deadfall.app
-    ditto "$1" /Applications/Deadfall.app
+    ditto --noacl "$1" /Applications/Deadfall.app
     chown -R root:wheel /Applications/Deadfall.app
     chmod -R go-w /Applications/Deadfall.app
     rm -f "$M"' sh "$APP"
-  echo "Installed /Applications/Deadfall.app. If protection is on, open Deadfall and click Apply so the helper is updated too."
+  echo "Installed /Applications/Deadfall.app. If protection is on, open Deadfall and turn protection off and on again so the helper is updated too."
 fi

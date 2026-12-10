@@ -4,7 +4,10 @@ import CryptoKit
 
 enum Paths {
     static let home = FileManager.default.homeDirectoryForCurrentUser
-    static let support = home.appending(path: "Library/Application Support/Deadfall")
+    /// The self-test keeps its scan memory and rules in a folder of its own: the helper guards the real one from any other copy.
+    static let support = CommandLine.arguments.contains("--selftest")
+        ? FileManager.default.temporaryDirectory.appending(path: "deadfall-selftest-data-\(getpid())")
+        : home.appending(path: "Library/Application Support/Deadfall")
     static let rules = support.appending(path: "Rules")
     static let quarantine = support.appending(path: "Quarantine")
 

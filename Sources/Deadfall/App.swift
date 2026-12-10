@@ -429,6 +429,7 @@ enum SelfTest {
         var failures: [String] = []
         func check(_ ok: Bool, _ what: String) { if !ok { failures.append(what) } }
 
+        defer { try? FileManager.default.removeItem(at: Paths.support) }
         ThreatDB.installHeuristics()
         let dir = FileManager.default.temporaryDirectory.appending(path: "deadfall-selftest-\(UUID().uuidString)")
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -886,8 +887,9 @@ enum SelfTest {
         // The helper's heartbeat: protection counts as on only while its status is fresh
         let beat = Date(timeIntervalSince1970: 2_000_000_000), stamp = ["time": ISO8601DateFormatter().string(from: beat)]
         check(Protection.isFresh(stamp, now: beat + 30) && !Protection.isFresh(stamp, now: beat + 91) && Protection.isFresh(stamp, now: beat - 3600)
-              && !Protection.isFresh([:], now: beat) && !Protection.alive(["time": stamp["time"]!, "pid": Int(getpid())], now: beat + 1),
-              "a stale status, or a pid that isn't the helper, isn't protection")
+              && !Protection.isFresh([:], now: beat) && !Protection.alive(["time": stamp["time"]!, "pid": Int(getpid())], now: beat + 1)
+              && Protection.isFresh(stamp, now: beat + 3600, woke: beat + 3590) && !Protection.isFresh(stamp, now: beat + 3600, woke: beat + 3500),
+              "a stale status, or a pid that isn't the helper, isn't protection; time asleep doesn't count")
 
         // The root script: the marker first, the app made root's and checked before the helper is copied out of it,
         // the settings written beside the plist, and the marker gone at the end
@@ -897,6 +899,7 @@ enum SelfTest {
         let order = [at(": > "), at("chown -R root:wheel '/Applications/Deadfall.app'"), at("/usr/bin/codesign --verify --strict -R='R2'"), at("install -m 755"),
                      at("/usr/bin/codesign --verify --strict -R='R1'"), at("printf '%s' '\(Data("s".utf8).base64EncodedString())'"), at("launchctl bootstrap")]
         check(order.allSatisfy { $0 > 0 } && order == order.sorted() && lines.last == "rm -f " + shellQuote(Paths.applying.path)
+              && lines[0] == "set -e" && lines[1].hasPrefix("mkdir -p ") && order[0] == 2 && at("chmod -R -N") == order[1] + 1
               && sh("/bin/sh", ["-n", "-c", lines.joined(separator: "\n")]).ok
               && !Protection.installLines(app: "/Users/u/build/Deadfall.app", helper: "h", plist: Data(), settings: Data(), requirement: "R1", appRequirement: "R2")
                 .contains { $0.contains("chown -R") },

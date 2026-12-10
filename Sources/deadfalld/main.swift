@@ -31,10 +31,12 @@ let watchedEvents = ["open", "close", "exec", "btm_launch_item_add", "xp_malware
                      // ponytail: get_task, remote_thread_create and thread_set_state (reading or injecting into Deadfall) aren't
                      // watched; they're noisy (debuggers, crash reporters) and need their own allow list. The catch log could
                      // also be made append-only with chflags sappnd, so even root has to clear the flag first.
+                     // ponytail: writes through a shared mmap leave close's "modified" false and aren't seen; watching mmap
+                     // means every library load on the system.
                      "signal", "proc_suspend_resume", "rename", "unlink", "truncate", "setmode", "setowner", "setflags",
-                     "tcc_modify", "btm_launch_item_remove"]
+                     "setacl", "link", "clone", "tcc_modify", "btm_launch_item_remove"]
 /// File events fire constantly; their lines are decoded only when they name a path Deadfall cares about.
-let fileEvents: Set<String> = ["open", "close", "rename", "unlink", "truncate", "setmode", "setowner", "setflags"]
+let fileEvents: Set<String> = ["open", "close", "rename", "unlink", "truncate", "setmode", "setowner", "setflags", "setacl", "link", "clone"]
 
 // MARK: - Configuration (from the root-owned LaunchDaemon plist)
 
@@ -203,9 +205,10 @@ struct Engine {
                            "bird", "cloudd", "fileproviderd", "revisiond"]
 
     // Apple-signed tools that infostealers drive to copy and pack stolen files.
-    static let stealerTools: Set<String> = ["osascript", "cp", "ditto", "sqlite3", "zip", "python3", "perl",
-                                            "ruby", "curl", "cat", "tar", "rsync", "base64", "scp", "nc",
-                                            "bash", "sh", "zsh", "dash", "node", "mv", "ln"]
+    static let shells: Set<String> = ["sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh"]
+    static let stealerTools: Set<String> = Set(["osascript", "cp", "ditto", "sqlite3", "zip", "python3", "perl",
+                                                "ruby", "curl", "cat", "tar", "rsync", "base64", "scp", "nc",
+                                                "node", "mv", "ln"]).union(shells)
 
     // Credential stores: only the browser that owns them should read them.
     struct Store { let label: String; let root: String; let teams: Set<String>; let app: String }
@@ -414,6 +417,10 @@ extension Engine {
     /// Apple tools a script uses to stop or reconfigure things. Being Apple's doesn't vouch for whoever drove them.
     static let controlTools: Set<String> = ["launchctl", "kill", "killall", "pkill", "tccutil", "sfltool", "defaults"]
     static let driverTools = stealerTools.union(controlTools)
+    /// Apple's programs through which quitting or pausing Deadfall is you: Force Quit, the Dock and Activity Monitor.
+    static let you: Set<String> = ["/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow",
+                                   "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock",
+                                   "/System/Applications/Utilities/Activity Monitor.app/Contents/MacOS/Activity Monitor"]
     /// Signals that neither stop nor end a program.
     static let harmless: Set<Int32> = [0, SIGCONT, SIGCHLD, SIGWINCH, SIGINFO, SIGURG, SIGIO]
     static let installer = "/System/Library/PrivateFrameworks/PackageKit.framework/"
@@ -505,7 +512,11 @@ extension Engine {
             let d = r["destination"] as? [String: Any], new = d?["new_path"] as? [String: Any]
             let into = path(d?["existing_file"]) ?? path(new?["dir"]).map { $0 + "/" + (new?["filename"] as? String ?? "") } ?? firstPath(d)
             paths = [path(r["source"]), into].compactMap { $0 }
-        } else if let k = ["unlink", "truncate", "setmode", "setowner", "setflags"].first(where: { event[$0] != nil }),
+        } else if let l = (event["link"] ?? event["clone"]) as? [String: Any] {
+            // A hard link to one of Deadfall's files lets its writes show under another name; a clone drops a file in unwritten.
+            let into = path(l["target_dir"]).map { $0 + "/" + (l["target_filename"] as? String ?? l["target_name"] as? String ?? "") }
+            paths = [event["link"] != nil ? path(l["source"]) : nil, into].compactMap { $0 }
+        } else if let k = ["unlink", "truncate", "setmode", "setowner", "setflags", "setacl"].first(where: { event[$0] != nil }),
                   let p = path((event[k] as? [String: Any])?["target"]) {
             paths = [p]
         } else { return nil }
@@ -526,17 +537,26 @@ extension Engine {
         if sig == SIGCONT, t.group > 1, let leader = frozenGroups[t.group] {
             guard execPath(t.group) == leader else { frozenGroups[t.group] = nil; return nil }           // gone, and the number reused
             if ours(s) { frozenGroups[t.group] = nil; return nil }                                        // you pressed Let it continue
-            if s.euid == 0 { return nil }                                                                 // root, such as the password fallback for that
+            // Root, such as the password fallback for that. Not launchd: any program can ask it to signal its own jobs (launchctl kill).
+            if s.euid == 0 && s.pid != 1 { return nil }
             var v = Verdict(rule: "tamper", severity: .critical, title: "\(s.name) tried to unfreeze \(t.name)",
-                            detail: "\(s.exe) tried to let \(t.name) continue behind your back. Deadfall froze it again.", freeze: true, target: t.exe)
+                            detail: "\(s.exe) tried to let \(t.name) continue behind your back. Deadfall froze it again.", freeze: s.pid != 1, target: t.exe)
             v.refreeze = t.group
+            // The shell that started it: fg, or closing its Terminal window, which wakes stopped jobs to hang them up. That's
+            // you, or code that was never frozen anyway, so it stays frozen quietly and the shell is left alone.
+            if s.platform && Self.shells.contains(s.name) && s.pid == t.ppid {
+                v.severity = .low; v.freeze = false
+                v.title = "\(t.name) stays frozen"
+                v.detail = "\(s.name), the shell that started it, tried to let it continue. Decide what happens to it in Deadfall."
+            }
             return (s, v)
         }
         let toApp = isApp(t), toHelper = t.exe == selfExe || (esPID > 0 && t.pid == esPID)      // this helper's eslogger, not one you run
         guard toApp || toHelper, !Self.harmless.contains(sig), s.pid != 1, !ours(s), !applying(s, now) else { return nil }
-        // Activity Monitor, the Dock and logging out are you. Apple's script and kill tools say nothing about who drove them.
+        // Force Quit, the Dock and Activity Monitor are you. Any other Apple program gets an alert, and its script and kill
+        // tools are frozen: they say nothing about who drove them.
         let apple = s.platform && !Self.driverTools.contains(s.name)
-        if toApp && apple { return nil }
+        if toApp && s.platform && Self.you.contains(s.exe) { return nil }
         let stop = [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(sig)
         // Apple's own services stopping the helper get an alert: freezing one of them could hang the Mac.
         var v = Verdict(rule: "tamper", severity: .critical, title: "\(s.name) tried to stop \(toApp ? "Deadfall" : "Deadfall's helper")",
@@ -546,23 +566,17 @@ extension Engine {
         return (s, v)
     }
 
-    /// Deadfall's own code: its signing ID under this helper's team, with that team checked against Apple's chain,
-    /// since Endpoint Security reports whatever team a self-signed certificate claims.
+    /// Deadfall's own code: this helper, or the installed app while only root can change it. Not its team: on a Mac where
+    /// codesign uses your signing key without asking, anything running as you can sign itself as Deadfall's.
+    /// ponytail: a copy you run from build/ isn't Deadfall here, so with protection on, it gets caught writing the data folder.
     func ours(_ p: Proc) -> Bool {
-        guard p.signingID.hasPrefix("local.deadfall.") else { return false }
-        // ponytail: an ad-hoc build has no team, so it's known by path only; sign with a team for the real check.
-        guard !ownTeam.isEmpty else { return p.exe == selfExe || (!appExe.isEmpty && p.exe == appExe) }
-        guard p.teamID == ownTeam else { return false }
-        let key = "\(p.pid) \(p.exe)"
-        if let known = oursCache[key] { return known }
-        if oursCache.count > 256 { oursCache = [:] }
-        let ok = signer(p.exe) == ownTeam
-        oursCache[key] = ok
-        return ok
+        guard p.signingID.hasPrefix("local.deadfall."), !p.exe.isEmpty else { return false }
+        if p.exe == selfExe { return true }
+        var st = stat()
+        return p.exe == appExe && (!cfg.app.hasPrefix("/Applications/")       // outside Applications it's yours to change anyway
+                                   || (lstat(appExe, &st) == 0 && st.st_uid == 0 && st.st_mode & 0o022 == 0))
     }
 }
-
-var oursCache: [String: Bool] = [:]
 
 /// Groups allowed to change Deadfall's pieces, until when: the scripts that wrote the marker.
 var applyingGroups: [Int32: Date] = [:]
@@ -673,6 +687,19 @@ func pids(named name: String) -> [Int32] {
 /// Frozen process groups, with their leader's program, so a group number reused later isn't mistaken for one.
 var frozenGroups: [Int32: String] = [:]
 
+/// After a restart (applying settings, or a crash): groups an earlier run froze that are still paused, so letting them
+/// go behind your back is still caught. Only while the program caught is still there and paused, under the same group.
+func restoreFrozenGroups(from log: String = incidentsPath) {
+    guard let text = try? String(contentsOfFile: log, encoding: .utf8) else { return }
+    for line in text.split(separator: "\n") where line.contains("\"frozen\"") {
+        guard let d = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
+              d["action"] as? String == "frozen", d["scope"] as? String == "group",
+              let pid = (d["pid"] as? Int).map(Int32.init(truncatingIfNeeded:)), let g = (d["pgid"] as? Int).map(Int32.init(truncatingIfNeeded:)),
+              g > 1, getpgid(pid) == g, stillFrozen(pid), execPath(pid) == d["exe"] as? String else { continue }
+        frozenGroups[g] = execPath(g)
+    }
+}
+
 /// Freezes the offender. Returns (froze, id, scope) where scope is "group" or "process".
 /// `orGroup`: if it already exited, as /bin/kill does right after sending its signal, freeze the group it ran in.
 func freeze(_ p: Proc, orGroup: Bool = false) -> (Bool, Int32, String) {
@@ -722,6 +749,13 @@ func consoleUID(_ fallback: uid_t) -> uid_t {
     return stat("/dev/console", &st) == 0 && st.st_uid != 0 ? st.st_uid : fallback
 }
 
+/// An access list can let you write to a root-owned file whatever its mode says.
+func hasACL(_ path: String) -> Bool {
+    guard let acl = acl_get_link_np(path, ACL_TYPE_EXTENDED) else { return false }
+    acl_free(UnsafeMutableRawPointer(acl))
+    return true
+}
+
 /// Whether code running as you could change Deadfall's app: it must be root's, closed to writes, and signed like this helper.
 /// nil when it's safe. Otherwise Apply could hand your password to a replaced app.
 func appProblem(_ cfg: Config) -> String? {
@@ -731,7 +765,7 @@ func appProblem(_ cfg: Config) -> String? {
     }
     for path in [cfg.app, cfg.app + "/Contents", cfg.app + "/Contents/MacOS", cfg.app + "/Contents/MacOS/Deadfall"] {
         var st = stat()
-        guard lstat(path, &st) == 0, st.st_uid == 0, st.st_mode & 0o022 == 0 else {
+        guard lstat(path, &st) == 0, st.st_uid == 0, st.st_mode & 0o022 == 0, !hasACL(path) else {
             return "Deadfall's app can be changed by other programs. Turn protection off and on to fix it."
         }
     }
@@ -843,6 +877,8 @@ func needles(_ cfg: Config) -> [[UInt8]] {
     let data = (cfg.home.hasSuffix("/") ? cfg.home : cfg.home + "/") + "Library/Application Support/Deadfall"
     let own = [helperPath, plistPath, incidentsPath, statusPath, rootSettingsPath, markerPath, supportDir + "\"",
                data + "\"", data + "/deadfall.sqlite", data + "/Rules", data + "/Quarantine"] + (cfg.app.isEmpty ? [] : [cfg.app])
+        // Renaming onto a path that doesn't exist yet names its folder and file apart: {"dir":{"path":"/Applications"},"filename":"Deadfall.app"}
+        + [helperPath, plistPath, cfg.app].filter { !$0.isEmpty }.map { "\"" + ($0 as NSString).lastPathComponent + "\"" }
     var n = Array(cfg.decoys) + cfg.guards.map(\.root) + Engine.credentialFiles + own
         + watchedEvents.filter { !fileEvents.contains($0) }.map { "\"\($0)\"" }
     n += n.map { $0.replacingOccurrences(of: "/", with: "\\/") }            // JSON may escape slashes
@@ -873,6 +909,7 @@ func run(_ cfg: Config) -> Never {
     }
     let engine = Engine(cfg: cfg)
     let pats = needles(cfg), writePats = writeNeedles(engine)
+    restoreFrozenGroups()
 
     let es = Process()
     es.executableURL = URL(fileURLWithPath: "/usr/bin/eslogger")
@@ -890,9 +927,10 @@ func run(_ cfg: Config) -> Never {
     DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if es.isRunning { writeStatus("running", appProblem(cfg) ?? "") } }
 
     // A heartbeat: the app counts protection as on only while this is fresh, so a helper that was killed, paused or
-    // booted out can't leave "running" behind. It also wakes eslogger if something paused it, which blinds Deadfall silently.
+    // booted out can't leave "running" behind. It also wakes eslogger if something paused it, which blinds Deadfall silently,
+    // and the app, which would keep every alert to itself. Wall-clock time, so it beats right after the Mac wakes.
     let beat = DispatchSource.makeTimerSource(queue: .global())
-    beat.schedule(deadline: .now() + 30, repeating: 30)
+    beat.schedule(wallDeadline: .now() + 30, repeating: 30)
     beat.setEventHandler {
         guard es.isRunning else { return }
         writeStatus("running", appProblem(cfg) ?? "")
@@ -900,6 +938,10 @@ func run(_ cfg: Config) -> Never {
             kill(es.processIdentifier, SIGCONT)
             recordAlert("Something paused Deadfall's event stream", "While it was paused, Deadfall saw nothing. Deadfall resumed it.", exe: "/usr/bin/eslogger")
             surfaceApp(cfg)
+        }
+        for pid in pids(named: "Deadfall") where execPath(pid) == engine.appExe && stillFrozen(pid) {
+            kill(pid, SIGCONT)
+            recordAlert("Something paused Deadfall", "While it was paused, Deadfall couldn't alert you. Deadfall resumed it.", exe: engine.appExe)
         }
     }
     beat.resume()
@@ -1092,6 +1134,10 @@ func selftest() -> Never {
     let frozen = proc("/tmp/stealer", pid: 5000, group: Int(getpgrp()))
     precondition(ev(stranger, signal(SIGCONT, to: frozen))?.refreeze == getpgrp(), "letting a frozen program go behind your back freezes it again")
     precondition(ev(proc("/bin/zsh", platform: true, euid: 0), signal(SIGCONT, to: frozen)) == nil, "root may, as Deadfall's password fallback does")
+    let viaLaunchd = ev(proc("/sbin/launchd", pid: 1, platform: true, group: 1, euid: 0), signal(SIGCONT, to: frozen))
+    precondition(viaLaunchd?.refreeze == getpgrp() && viaLaunchd?.freeze == false, "launchctl kill CONT, sent for you by launchd, freezes it again")
+    let ownShell = ev(proc("/bin/zsh", pid: 4100, platform: true, group: 4100), signal(SIGCONT, to: proc("/tmp/stealer", pid: 5000, group: Int(getpgrp()), ppid: 4100)))
+    precondition(ownShell?.refreeze == getpgrp() && ownShell?.freeze == false && ownShell?.severity == .low, "fg, or closing its Terminal window, keeps it frozen quietly")
     precondition(ev(deadfall, signal(SIGCONT, to: frozen)) == nil && frozenGroups.isEmpty, "Let it continue, pressed in Deadfall")
     precondition(ev(stranger, signal(SIGCONT, to: frozen)) == nil, "once you let it go, it's no longer frozen")
     let killed = ev(stranger, signal(SIGKILL, to: theApp))
@@ -1100,6 +1146,11 @@ func selftest() -> Never {
     precondition(ev(stranger, ["proc_suspend_resume": ["type": 0, "target": theApp]])?.resume == 900, "suspending Deadfall")
     precondition(ev(proc("/System/Applications/Utilities/Activity Monitor.app/Contents/MacOS/Activity Monitor", platform: true), signal(SIGKILL, to: theApp)) == nil,
                  "Activity Monitor is you")
+    precondition(ev(proc("/System/Library/CoreServices/loginwindow.app/Contents/MacOS/loginwindow", platform: true), signal(SIGKILL, to: theApp)) == nil, "Force Quit is you")
+    precondition(ev(proc("/bin/ksh", platform: true), signal(SIGKILL, to: theApp))?.freeze == true
+                 && ev(proc("/bin/tcsh", platform: true), signal(SIGSTOP, to: theApp))?.resume == 900, "any shell's built-in kill says nothing about who ran it")
+    let other = ev(proc("/usr/bin/perl5.34", platform: true), signal(SIGSTOP, to: theApp))
+    precondition(other?.rule == "tamper" && other?.freeze == false && other?.resume == 900, "any other Apple program pausing Deadfall gets an alert, and Deadfall resumes")
     precondition(ev(proc("/bin/kill", platform: true), signal(SIGTERM, to: theApp))?.rule == "tamper", "Apple's kill tool says nothing about who ran it")
     precondition(ev(proc("/sbin/launchd", pid: 1, platform: true, euid: 0), signal(SIGTERM, to: theApp)) == nil, "launchd, logging you out")
     precondition(ev(deadfall, signal(SIGTERM, to: theApp)) == nil && ev(stranger, signal(SIGCHLD, to: theApp)) == nil, "Deadfall itself, and harmless signals")
@@ -1131,6 +1182,11 @@ func selftest() -> Never {
     precondition(ev(stranger, ["truncate": ["target": ["path": data + "deadfall.sqlite"]]])?.rule == "tamper"
                  && ev(stranger, rename(data + "Quarantine/x", into: "/tmp", "x"))?.rule == "tamper", "the scan memory and the quarantine")
     precondition(ev(stranger, ["unlink": ["target": ["path": data + "Cage.noindex/s/a"]]]) == nil, "the cage works in the data folder")
+    precondition(ev(stranger, ["link": ["source": ["path": data + "deadfall.sqlite"], "target_dir": ["path": "/tmp"], "target_filename": "d"]])?.freeze == true
+                 && ev(stranger, ["clone": ["source": ["path": "/tmp/r"], "target_dir": ["path": data + "Rules"], "target_name": "x.yar"]])?.freeze == true
+                 && ev(stranger, ["clone": ["source": ["path": data + "Rules/a.yar"], "target_dir": ["path": "/tmp"], "target_name": "a.yar"]]) == nil
+                 && ev(stranger, ["setacl": ["target": ["path": app + "/Contents/MacOS/Deadfall"]]])?.rule == "tamper",
+                 "a hard link to its files, a clone dropped in, or an access list; copying them out is reading")
 
     // The window: root writing the marker lets that script change Deadfall's pieces for two minutes
     let sh = proc("/bin/sh", pid: 600, platform: true, group: 600, euid: 0)
@@ -1163,18 +1219,54 @@ func selftest() -> Never {
     precondition(ev(stranger, ["btm_launch_item_remove": ["item": ["item_url": "file:///Applications/Deadfall.app/", "item_type": 1]]])?.severity == .high
                  && ev(deadfall, ["btm_launch_item_remove": ["item": ["item_url": "file:///Applications/Deadfall.app/"]]]) == nil
                  && ev(stranger, ["btm_launch_item_remove": ["item": ["item_url": "file:///Applications/Other.app/"]]]) == nil, "Deadfall's login item removed")
+    // Signed with Deadfall's team and identifier, but not the installed app: build/'s app here, or malware that signed itself
+    let lookalike = proc(URL(fileURLWithPath: selfExe).deletingLastPathComponent().deletingLastPathComponent().appending(path: "MacOS/Deadfall").path,
+                         team: ownTeam, signing: "local.deadfall.app")
+    precondition(ev(lookalike, ["btm_launch_item_remove": ["item": ["item_url": "file:///Applications/Deadfall.app/"]]])?.severity == .high
+                 && ev(lookalike, changed(data + "deadfall.sqlite"))?.freeze == true, "Deadfall's signature somewhere else isn't Deadfall")
 
     // The prefilter lets Deadfall's own paths and the new events through, and nothing from the cage
     let tp = needles(t.cfg)
     for line in [#"{"event":{"rename":{"source":{"path":"\/Applications\/Deadfall.app"}}}}"#, #"{"event":{"signal":{"sig":9}}}"#,
                  #"{"event":{"unlink":{"target":{"path":"/Library/LaunchDaemons/local.deadfall.daemon.plist"}}}}"#,
                  #"{"event":{"close":{"modified":true,"target":{"path":"/Users/u/Library/Application Support/Deadfall/Rules/a.yar"}}}}"#,
-                 #"{"event":{"tcc_modify":{}}}"#, #"{"event":{"open":{"file":{"path":"/Library/Application Support/Deadfall/.applying"}}}}"#] {
+                 #"{"event":{"tcc_modify":{}}}"#, #"{"event":{"open":{"file":{"path":"/Library/Application Support/Deadfall/.applying"}}}}"#,
+                 #"{"event":{"rename":{"source":{"path":"/tmp/Fake.app"},"destination":{"new_path":{"dir":{"path":"\/Applications"},"filename":"Deadfall.app"}}}}}"#,
+                 #"{"event":{"link":{"source":{"path":"/Users/u/Library/Application Support/Deadfall/deadfall.sqlite"},"target_dir":{"path":"/tmp"},"target_filename":"d"}}}"#] {
         precondition(line.withCString { interesting($0, strlen($0), tp) }, "prefilter passes \(line)")
     }
     for line in [#"{"event":{"rename":{"source":{"path":"/tmp/a"}}}}"#, #"{"event":{"unlink":{"target":{"path":"/Users/u/Library/Application Support/Deadfall/Cage.noindex/s/x"}}}}"#] {
         precondition(!line.withCString { interesting($0, strlen($0), tp) }, "prefilter skips \(line)")
     }
+
+    // After a restart, a group still paused stays frozen. A sleep of this test's own stands in for the program caught.
+    let nap = Process(), log = FileManager.default.temporaryDirectory.appending(path: "deadfalld-selftest-\(getpid()).jsonl").path
+    nap.executableURL = URL(fileURLWithPath: "/bin/sleep"); nap.arguments = ["30"]
+    try! nap.run()
+    kill(nap.processIdentifier, SIGSTOP)
+    for _ in 0..<200 where !stillFrozen(nap.processIdentifier) { usleep(10_000) }
+    let napGroup = getpgid(nap.processIdentifier)
+    func line(_ pid: Int32, _ exe: String) -> String { #"{"action":"frozen","scope":"group","pid":\#(pid),"pgid":\#(napGroup),"exe":"\#(exe)"}"# }
+    try! [line(nap.processIdentifier, "/bin/cat"), line(getpid(), selfExe)].joined(separator: "\n").write(toFile: log, atomically: true, encoding: .utf8)
+    frozenGroups = [:]
+    restoreFrozenGroups(from: log)
+    let stranger2 = frozenGroups.isEmpty                                    // another program's catch, or one not paused
+    try! line(nap.processIdentifier, "/bin/sleep").write(toFile: log, atomically: true, encoding: .utf8)
+    restoreFrozenGroups(from: log)
+    let restored = frozenGroups[napGroup] != nil
+    frozenGroups = [:]
+    kill(nap.processIdentifier, SIGKILL); nap.waitUntilExit()
+    try? FileManager.default.removeItem(atPath: log)
+    precondition(stranger2 && restored, "a restart keeps what's still frozen frozen, and only that")
+
+    // An access list on the app would let you write to it after all
+    FileManager.default.createFile(atPath: log, contents: Data())
+    let clean = !hasACL(log)
+    let acl = Process()
+    acl.executableURL = URL(fileURLWithPath: "/bin/chmod"); acl.arguments = ["+a", "everyone allow read", log]
+    try! acl.run(); acl.waitUntilExit()
+    precondition(clean && hasACL(log), "an access list is noticed")
+    try? FileManager.default.removeItem(atPath: log)
 
     print("deadfalld selftest: all checks passed")
     exit(0)

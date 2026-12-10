@@ -339,8 +339,10 @@ final class Protection {
     var enabledDecoys: [Decoy] { decoys.filter { !tripwire.disabledDecoys.contains($0.id) } }
     var activeDecoys: [Decoy] { decoys.filter { $0.ours && !$0.conflicts && FileManager.default.fileExists(atPath: $0.path) } }
     /// Frozen catches still waiting on you. One whose process is still paused stays here whatever `resolutions` says:
-    /// that lives in UserDefaults, which any program running as you can rewrite.
-    var open: [Incident] { incidents.filter { $0.frozen && (resolutions[$0.id] == nil || isStopped($0.scope == "group" ? $0.pgid : $0.pid)) } }
+    /// that lives in UserDefaults, which any program running as you can rewrite. It has to be the program caught, though,
+    /// not something you paused yourself that got its number later. // ponytail: a program you let go and that's caught
+    /// again shows its old catch beside the new one.
+    var open: [Incident] { incidents.filter { $0.frozen && (resolutions[$0.id] == nil || (isStopped($0.pid) && processPath($0.pid) == $0.exe)) } }
     /// The helper's arguments as installed, read from its LaunchDaemon plist.
     private(set) var installedArgs: [String] = []
     /// Root's copy of the settings the helper was installed with.
@@ -360,6 +362,9 @@ final class Protection {
     private var incidentsSize = -1
     private var wasOn = false
     private var timer: Timer?
+    /// When the Mac last woke: the helper's heartbeat can't have beaten while it slept.
+    @ObservationIgnored private var woke = Date.distantPast
+    @ObservationIgnored private var wake: NSObjectProtocol?
     private var downloadWatch: DispatchSourceFileSystemObject?
     private var lastDownloadCheck = Date()
 
@@ -367,6 +372,8 @@ final class Protection {
         // Root's copy wins over UserDefaults, which any program running as you can rewrite: say, to trust itself.
         let saved = Tripwire.saved
         if var t = Tripwire.inForce {
+            // The lock switched on here but not yet applied stays on: turning it on needs no password, only turning it off.
+            if saved.lock == true { t.lock = true }
             if t != saved.rooted {
                 // ponytail: changes you never applied are dropped at relaunch too; they can't be told from malware's.
                 message = "Settings that weren't applied, or were changed outside Deadfall, were put back."
@@ -381,6 +388,9 @@ final class Protection {
         seen = Set(incidents.map(\.id))
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
+        }
+        wake = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { [weak self] _ in
+            MainActor.assumeIsolated { self?.woke = Date() }
         }
         configureDownloadWatch()
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in
@@ -430,7 +440,7 @@ final class Protection {
             wasOn = true
             switch s["state"] as? String {
             case "running":
-                state = Self.alive(s) ? .on : .failed("The helper isn't answering. Restart it.")
+                state = Self.alive(s, woke: woke) ? .on : .failed("The helper isn't answering. Restart it.")
                 warning = (s["message"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             case "needs-full-disk-access": state = .needsAccess
             case "starting": state = .starting
@@ -488,15 +498,16 @@ final class Protection {
 
     /// The helper rewrites its status every 30 seconds. It counts as on only while that's fresh, the pid it names is
     /// the helper, and that pid isn't paused: a helper killed, paused or booted out leaves "running" behind.
-    nonisolated static func alive(_ s: [String: Any], now: Date = Date()) -> Bool {
-        guard isFresh(s, now: now), let pid = (s["pid"] as? Int).map(Int32.init) else { return false }
+    nonisolated static func alive(_ s: [String: Any], now: Date = Date(), woke: Date = .distantPast) -> Bool {
+        guard isFresh(s, now: now, woke: woke), let pid = (s["pid"] as? Int).map(Int32.init) else { return false }
         return processPath(pid) == Paths.daemonBinary && !isStopped(pid)
     }
 
     /// A clock set back makes the time look ahead; that still counts as fresh, and the next beat puts it right.
-    nonisolated static func isFresh(_ s: [String: Any], now: Date) -> Bool {
+    /// Time asleep doesn't count: the helper slept too.
+    nonisolated static func isFresh(_ s: [String: Any], now: Date, woke: Date = .distantPast) -> Bool {
         guard let t = (s["time"] as? String).flatMap({ ISO8601DateFormatter().date(from: $0) }) else { return false }
-        return now.timeIntervalSince(t) < 90
+        return now.timeIntervalSince(max(t, woke)) < 90
     }
 
     // MARK: Install
@@ -547,16 +558,17 @@ final class Protection {
         let marker = shellQuote(Paths.applying.path), copy = shellQuote(Paths.rootSettings.path), bundle = shellQuote(app)
         var lines = [
             "set -e",
-            "mkdir -p \(dir)", "chown root:wheel \(dir)", "chmod 755 \(dir)",
-            // From here the helper knows this script is you, not malware changing Deadfall's pieces.
-            ": > \(marker)",
+            // From the marker on, the helper knows this script is you, not malware changing Deadfall's pieces.
+            // Before anything else: even a chown that changes nothing counts as changing the folder.
+            "mkdir -p \(dir)", ": > \(marker)", "chown root:wheel \(dir)", "chmod 755 \(dir)",
         ]
         if app.hasPrefix("/Applications/") {
             // Root owns the app from now on, so nothing running as you can patch it, or the helper copied out of it below.
             // Then it must still be the app you signed: an app changed before this point fails here.
             // ponytail: on a Mac where codesign can use your signing key without asking, the signature proves little;
             // root ownership is what protects Deadfall.
-            lines += ["chown -R root:wheel \(bundle)", "chmod -R go-w \(bundle)",
+            // An access list would let you write to it whatever its owner and mode say, so they all go.
+            lines += ["chown -R root:wheel \(bundle)", "chmod -R -N \(bundle)", "chmod -R go-w \(bundle)",
                       "/usr/bin/codesign --verify --strict -R=\(shellQuote(appRequirement)) \(bundle) || { rm -f \(marker); echo 'The app failed its signature check, so the helper was not installed.' >&2; exit 1; }"]
         }
         return lines + [
