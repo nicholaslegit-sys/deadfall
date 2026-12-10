@@ -116,7 +116,7 @@ struct RealtimeView: View {
                 Divider()
                 ForEach(p.incidents.prefix(60)) { i in
                     IncidentRow(incident: i, resolution: p.resolutions[i.id], trusted: p.trusts(i),
-                                trust: { p.trust(i) }) { end in Task { await p.resolve(i, end: end) } }
+                                trust: { p.trust(i) }, analyze: { model.analyzing = URL(fileURLWithPath: TrustedApp.owner(of: i.exe)); model.selection = .analyze }) { end in Task { await p.resolve(i, end: end) } }
                     Divider()
                 }
             }
@@ -222,6 +222,7 @@ struct IncidentRow: View {
     let resolution: String?
     var trusted = false
     var trust: (() -> Void)? = nil
+    var analyze: (() -> Void)? = nil
     let respond: (Bool) -> Void
 
     /// Rules about reading files, where a false alarm is an app with a good reason; never Apple's tools, which stealers drive.
@@ -255,6 +256,10 @@ struct IncidentRow: View {
                 if trustable, let trust {
                     if trusted { Text("Trusted").font(.caption).foregroundStyle(.secondary) }
                     else { Button("Trust this app") { trust() }.buttonStyle(.glass).help("Lets \(appName(i.exe)) read decoys and guarded files once you apply settings") }
+                }
+                // Apple's own tools are what stealers drive; looking inside them says nothing about who drove them.
+                if let analyze, !i.platform, !i.exe.isEmpty, FileManager.default.fileExists(atPath: TrustedApp.owner(of: i.exe)) {
+                    Button("Analyze") { analyze() }.buttonStyle(.glass).help("Look inside \(appName(i.exe)): who signed it, whether it was changed, what it installed")
                 }
             }
         }

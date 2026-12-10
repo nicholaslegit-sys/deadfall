@@ -61,6 +61,8 @@ final class Store: @unchecked Sendable {
         CREATE TABLE IF NOT EXISTS apps(path TEXT PRIMARY KEY, stamp INTEGER, sig INTEGER) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;
         """)
+        // Verdicts saved before self-signed apps got their own code called them "Apple". Forget them once.
+        if meta("apps.version") != "2" { exec("DELETE FROM apps"); setMeta("apps.version", "2") }
     }
 
     func exec(_ sql: String) {

@@ -146,7 +146,7 @@ struct VTLookup: View {
     let path: String
     var sha: String?
 
-    private enum Phase { case idle, loading, unknown, done(VirusTotal.Report), failed(String) }
+    private enum Phase { case idle, loading, waiting, unknown, done(VirusTotal.Report), failed(String) }
     @State private var phase = Phase.idle
 
     var body: some View {
@@ -156,21 +156,14 @@ struct VTLookup: View {
                 .buttonStyle(.link).font(.callout)
         case .loading:
             ProgressView().controlSize(.small)
+        case .waiting:
+            Label("Waiting for VirusTotal's limit…", systemImage: "hourglass").font(.callout).foregroundStyle(.secondary)
         case .unknown:
             Text("VirusTotal has never seen this file. That's common for new or personal files.").font(.callout).foregroundStyle(.secondary)
         case .failed(let m):
             Text(m).font(.callout).foregroundStyle(Palette.flare)
         case .done(let r):
-            VStack(alignment: .leading, spacing: 3) {
-                Text(r.flagged == 0 ? "None of \(r.total) engines flag this file." : "\(r.flagged) of \(r.total) engines flag this file.")
-                    .font(.callout.weight(.semibold)).foregroundStyle(r.flagged == 0 ? Palette.lichen : Palette.flare)
-                ForEach(r.verdicts, id: \.engine) { v in
-                    Text("\(v.engine): \(v.result ?? "clean")").font(.caption)
-                        .foregroundStyle(v.result == nil ? Color.secondary : Palette.flare)
-                }
-                Link("Open the full report", destination: r.link).font(.caption)
-            }
-            .padding(.top, 4)
+            VTVerdicts(report: r)
         }
     }
 
@@ -182,7 +175,27 @@ struct VTLookup: View {
         guard let h = digest else {
             phase = .failed("Couldn't read the file to fingerprint it."); return
         }
-        do { phase = try await VirusTotal.lookup(h).map { .done($0) } ?? .unknown }
+        do { phase = try await VirusTotal.lookup(h) { phase = $0 ? .waiting : .loading }.map { .done($0) } ?? .unknown }
         catch { phase = .failed(error.localizedDescription) }
+    }
+}
+
+/// How many engines flag a file, and what the well-known ones say.
+struct VTVerdicts: View {
+    let report: VirusTotal.Report
+    var what = "file"
+
+    var body: some View {
+        let r = report
+        VStack(alignment: .leading, spacing: 3) {
+            Text(r.flagged == 0 ? "None of \(r.total) engines flag this \(what)." : "\(r.flagged) of \(r.total) engines flag this \(what).")
+                .font(.callout.weight(.semibold)).foregroundStyle(r.flagged == 0 ? Palette.lichen : Palette.flare)
+            ForEach(r.verdicts, id: \.engine) { v in
+                Text("\(v.engine): \(v.result ?? "clean")").font(.caption)
+                    .foregroundStyle(v.result == nil ? Color.secondary : Palette.flare)
+            }
+            Link("Open the full report", destination: r.link).font(.caption)
+        }
+        .padding(.top, 4)
     }
 }

@@ -99,7 +99,14 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
   - **Shortcuts:** pick one of your shortcuts and it runs for every catch, with the details (title, program, rule, severity, action, date) as a JSON input it can read with Get Dictionary from Input. Text yourself, flash a light, log it anywhere.
   - **Telegram:** make a bot with @BotFather, paste its token (kept in the keychain), send the bot `/start`, and every catch arrives as a message on your phone.
   - **Obsidian:** pick a folder in your vault and each catch becomes a note with properties (date, program, rule, severity, action) you can sort and query.
-- **VirusTotal lookups** show what Bitdefender, Norton, Kaspersky, ESET and about 60 other engines say about a file. Only the hash is sent, never the file.
+- **VirusTotal lookups** show what Bitdefender, Norton, Kaspersky, ESET and about 60 other engines say about a file. Lookups send the hash only. Uploading a file is a separate button on the Analyze page, and it asks first.
+- **Analyze an app.** Drop any app on the Analyze page, or press Analyze on something Deadfall caught.
+  - Who signed it: Apple, the Mac App Store, a Developer ID (and whether Apple checked that build), a test certificate, a self-signed name anyone can make up, or nobody. Also its team, signing date, tamper protection, Gatekeeper's verdict, and parts inside signed by someone else.
+  - Signs it was changed after its developer signed it: re-signed while carrying a commercial release's parts, a developer team named inside it that isn't the signer, a stale Apple ticket, tamper protection off despite that ticket, and an administrator helper that obeys any app using its name. A ticket Gatekeeper now rejects for a Developer ID app is reported as Apple withdrawing its approval.
+  - What it can do, what it installed (background services matched by exact name, never by a look-alike's prefix, with root or not and whether the installed copy matches the bundled one), where it came from, what Deadfall caught it doing, and a full scan of every file inside it.
+  - VirusTotal: look up the main program's and helpers' fingerprints. Sending the app to VirusTotal's sandbox zips and uploads it (32 MB at most) only after a warning that uploads are shared and can't be taken back, then shows detections and what the sandbox saw it touch. Every VirusTotal request shares one limit of 4 a minute.
+  - Run it in the cage from the same page.
+- **Signatures you can't fake by name.** A signature with no team counts as Apple's only when it chains to Apple. A self-signed app is untrusted everywhere, so cracked apps re-signed with a made-up name now get flagged. Scans skip Deadfall only when the bundle carries Deadfall's own signature, not just its bundle id.
 - **Hardening, network and startup audits** with one-click fixes. Startup items in your own LaunchAgents can be stopped and moved to Quarantine, and restored from there. Fixes that need admin rights go through the macOS password dialog; Deadfall never sees the password.
 
 ## Speed

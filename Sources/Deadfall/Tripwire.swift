@@ -13,7 +13,7 @@ struct TrustedApp: Codable, Hashable, Identifiable {
     static func from(_ path: String) -> TrustedApp? {
         switch signature(of: URL(fileURLWithPath: path)) {
         case .developer(let team): TrustedApp(path: path, team: team)
-        case .apple, .adhoc, .unsigned: TrustedApp(path: path, team: "")
+        case .apple, .adhoc, .unsigned, .selfSigned: TrustedApp(path: path, team: "")
         case .broken: nil
         }
     }

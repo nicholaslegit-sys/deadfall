@@ -90,7 +90,7 @@ struct DatabaseView: View {
                 }
             }
 
-            SectionTitle(text: "Keys", detail: "Stored in your login keychain. Lookups send file fingerprints only, never files.")
+            SectionTitle(text: "Keys", detail: "Stored in your login keychain. Lookups send file fingerprints only. Uploading a file to VirusTotal is a separate button on the Analyze page, and it asks first.")
             Ledger {
                 LedgerRow(symbol: "key.fill", tint: Palette.pink, title: "MalwareBazaar Auth-Key",
                           value: "Free. Unlocks fresh malware hashes and full history for macOS families.") {

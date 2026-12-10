@@ -131,16 +131,23 @@ func firstPath(_ v: Any?) -> String? {
     return nil
 }
 
-/// Team ID for signed code, "adhoc" for ad-hoc, "apple" for Apple-signed, nil when unsigned.
+/// Team ID for code signed through Apple, "apple" for Apple's own, "adhoc" for ad-hoc,
+/// "self-signed" for a certificate Apple didn't issue (or a broken signature), nil when unsigned.
 func signer(_ path: String) -> String? {
     var code: SecStaticCode?
     guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code else { return nil }
     var info: CFDictionary?
     guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
           let d = info as? [String: Any], d[kSecCodeInfoIdentifier as String] != nil else { return nil }
-    if let team = d[kSecCodeInfoTeamIdentifier as String] as? String { return team }
+    func satisfies(_ r: String) -> Bool {
+        var req: SecRequirement?
+        return SecRequirementCreateWithString(r as CFString, [], &req) == errSecSuccess
+            && SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSDoNotValidateResources), req) == errSecSuccess
+    }
     let flags = (d[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
-    return flags & 0x2 != 0 ? "adhoc" : "apple"
+    if flags & 0x2 != 0 { return "adhoc" }
+    if let team = d[kSecCodeInfoTeamIdentifier as String] as? String, satisfies("anchor apple generic") { return team }
+    return satisfies("anchor apple") ? "apple" : "self-signed"
 }
 
 // MARK: - Behavior rules
@@ -354,7 +361,7 @@ struct Engine {
         let shown = exe.isEmpty ? url : exe
         let risky = ["/tmp/", "/private/tmp/", "/Users/Shared/"].contains(where: shown.hasPrefix)
             || shown.contains("/.")
-            || (!exe.isEmpty && [nil, "adhoc"].contains(signer(exe)))
+            || (!exe.isEmpty && [nil, "adhoc", "self-signed"].contains(signer(exe)))
         return Verdict(rule: "persistence", severity: risky ? .high : .medium, title: "New startup item",
                        detail: "\(shown) will now start automatically" + (by.exe.isEmpty ? "." : ", added by \(by.name)."),
                        freeze: false, target: shown)
@@ -722,6 +729,8 @@ func selftest() -> Never {
     let wp = writeNeedles(r)
     let closeLine = #"{"event":{"close":{"modified":true,"target":{"path":"\#(home)/Documents/x"}}}}"#
     precondition(closeLine.withCString { interesting($0, strlen($0), wp.close) && interesting($0, strlen($0), wp.roots) })
+    precondition(signer("/System/Applications/Calculator.app") == "apple", "Apple's own apps are Apple")
+    precondition(signer(CommandLine.arguments[0]) != "self-signed", "a signature with no team is Apple's only when Apple's chain says so")
     print("deadfalld selftest: all checks passed")
     exit(0)
 }

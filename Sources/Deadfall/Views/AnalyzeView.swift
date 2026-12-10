@@ -1,0 +1,293 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// "Analyze an app": a local report on any .app, VirusTotal lookups, an opt-in upload, and a way into the cage.
+struct AnalyzeView: View {
+    @Environment(AppModel.self) private var model
+    @State private var choosing = false
+    @State private var confirming = false
+    @State private var hasKey = Secrets.get("virustotal") != nil
+
+    var body: some View {
+        let a = model.analyzer
+        Group {
+            if let app = model.analyzing {
+                if let r = a.report {
+                    Page(title: r.headline, subtitle: r.detail) { report(r) }
+                } else {
+                    Page(title: "Looking inside \(app.deletingPathExtension().lastPathComponent)…",
+                         subtitle: "Checking its signature with every part inside it, and asking Gatekeeper. Big apps take a little while.") {
+                        ProgressView().controlSize(.large).frame(maxWidth: .infinity).padding(40)
+                    }
+                }
+            } else {
+                Page(title: "Look inside an app before you trust it.",
+                     subtitle: "Deadfall reads who signed it, whether anyone changed it since, what it installed and where it came from. Nothing leaves your Mac unless you ask.") {
+                    dropZone
+                }
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard let url = urls.first, url.pathExtension == "app" else { return false }
+            model.analyzing = url
+            return true
+        }
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.applicationBundle]) { result in
+            if case .success(let url) = result { model.analyzing = url }
+        }
+    }
+
+    private var dropZone: some View {
+        HStack(spacing: 22) {
+            Orb(hue: model.selection?.hue ?? .scan, size: 120) { Image(systemName: "stethoscope").font(.system(size: 44, weight: .bold)) }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Drop an app here to look inside it.").font(.headline)
+                Button { choosing = true } label: { Label("Choose…", systemImage: "folder.fill") }
+                    .buttonStyle(.glassProminent).controlSize(.large)
+                Text("Or press Analyze on anything Deadfall caught.").font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(22)
+        .glassEffect(.regular.tint(Hue.cage.a.opacity(0.08)), in: .rect(cornerRadius: 28))
+    }
+
+    @ViewBuilder private func report(_ r: Analysis.Report) -> some View {
+        let caught = model.protection.incidents.filter { $0.exe == r.app.path || $0.exe.hasPrefix(r.app.path + "/") }
+        header(r, caught: caught.count)
+
+        SectionTitle(text: "Who signed it", detail: "A signature says who made it and proves nothing changed since. Gatekeeper is the check macOS runs when you open it.")
+        Ledger {
+            let m = r.main
+            LedgerRow(symbol: "signature", tint: tint(m.signer), title: m.signer.label,
+                      value: [m.leaf, m.team.map { "Team \($0)" }, m.signed.map { "Signed \($0.formatted(date: .long, time: .omitted))" }]
+                        .compactMap { $0 }.joined(separator: "\n"))
+            if m.signer != .apple && m.signer != .unsigned {
+                LedgerRow(symbol: m.runtime ? "lock.shield.fill" : "lock.open.fill", tint: m.runtime ? Palette.lichen : Palette.brass,
+                          title: m.runtime ? "Tamper protection is on" : "Tamper protection is off",
+                          value: m.runtime ? "macOS stops other programs from slipping code into it." : "Other programs can slip code into it while it runs.")
+            }
+            LedgerRow(symbol: r.gatekeeper.accepted ? "checkmark.seal.fill" : "xmark.seal.fill",
+                      tint: r.gatekeeper.accepted ? Palette.lichen : Palette.flare,
+                      title: r.gatekeeper.accepted ? "Gatekeeper lets it open" : "Gatekeeper won't open it without your say-so",
+                      value: [r.gatekeeper.source, r.gatekeeper.origin.map { "Signed by: \($0)" }].compactMap { $0 }.joined(separator: "\n"))
+            ForEach(r.nested, id: \.self) { LedgerRow(symbol: "shippingbox.fill", tint: Palette.brass, title: "A part inside it", value: $0) }
+        }
+
+        if !r.changed.isEmpty {
+            SectionTitle(text: "Signs it was changed", detail: "Any one of these means this isn't the copy its developer published.")
+            Ledger { ForEach(r.changed, id: \.self) { LedgerRow(symbol: "exclamationmark.triangle.fill", tint: Palette.flare, title: $0, value: "") } }
+        }
+
+        SectionTitle(text: "What it can do", detail: "Special powers in its signature, what macOS may ask you to allow, and helpers it carries.")
+        Ledger {
+            if r.powers.isEmpty && r.asks.isEmpty && r.bundled.isEmpty {
+                LedgerRow(symbol: "checkmark", tint: Palette.lichen, title: "Nothing unusual.", value: "It claims no special powers and carries no helpers.")
+            }
+            ForEach(r.powers, id: \.self) { LedgerRow(symbol: "bolt.fill", tint: Palette.orange, title: $0, value: "") }
+            ForEach(r.asks, id: \.self) { LedgerRow(symbol: "hand.raised.fill", tint: Palette.cyan, title: "Can ask for access", value: $0) }
+            ForEach(r.bundled, id: \.self) { LedgerRow(symbol: "gearshape.2.fill", tint: Palette.violet, title: "Carries a helper", value: $0) }
+        }
+
+        SectionTitle(text: "What it installed", detail: "Background services and startup items that belong to it. Deadfall only reads them.")
+        Ledger {
+            if r.helpers.isEmpty {
+                LedgerRow(symbol: "checkmark", tint: Palette.lichen, title: "Nothing installed.", value: "No background service or startup item points to it.")
+            }
+            ForEach(r.helpers) { h in
+                LedgerRow(symbol: h.root ? "person.badge.key.fill" : "person.fill", tint: h.root ? Palette.flare : Palette.brass, title: h.label,
+                          value: [h.root ? "Runs as administrator (root), from startup." : "Runs as you, when you log in.",
+                                  h.program, "Signed: " + h.signer.label,
+                                  h.sameAsBundled.map { $0 ? "Same as the copy inside the app." : "Not the same as the copy inside the app, often an older one left from before an update." }]
+                            .compactMap { $0 }.joined(separator: "\n")) {
+                    Button("Show in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([h.plist, h.program].filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0) })
+                    }.buttonStyle(.glass)
+                }
+            }
+        }
+
+        SectionTitle(text: "Where it came from")
+        Ledger { LedgerRow(symbol: "arrow.down.circle.fill", tint: Palette.blue, title: r.origin, value: "") }
+
+        SectionTitle(text: "What Deadfall caught", detail: "What the real-time helper saw this app do on your Mac.")
+        Ledger {
+            if caught.isEmpty {
+                LedgerRow(symbol: "checkmark", tint: Palette.lichen, title: "Nothing caught.", value: "Deadfall's helper hasn't flagged anything it did.")
+            }
+            ForEach(caught.prefix(20)) { i in
+                LedgerRow(symbol: i.level.symbol, tint: i.level.color, title: i.title, value: "\(i.detail)\n\(i.date.relative)")
+            }
+        }
+
+        SectionTitle(text: "Deadfall's scan", detail: "Every file inside it, against the hash lists and every rule set.")
+        scan
+
+        SectionTitle(text: "VirusTotal", detail: "Looking up a fingerprint sends only the fingerprint.")
+        virusTotal(r)
+
+        SectionTitle(text: "Watch it run")
+        Ledger {
+            LedgerRow(symbol: "lock.app.dashed", tint: Palette.pink, title: "Run it in the cage",
+                      value: "It opens in a fake home stocked with trash passwords, keys and wallets, so you see what it reaches for without risking yours.") {
+                Button("Run it in the cage") { _ = model.cage.open(r.app); model.selection = .cage }.buttonStyle(.glassProminent)
+            }
+        }
+    }
+
+    private func header(_ r: Analysis.Report, caught: Int) -> some View {
+        let hue: Hue = switch r.level { case .good: .good; case .warn: .warn; case .bad: .bad }
+        return HStack(alignment: .top, spacing: 18) {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: r.app.path)).resizable().frame(width: 72, height: 72)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(r.name).font(.display(22))
+                Text([r.version.isEmpty ? nil : "Version \(r.version)", r.bundleID.isEmpty ? nil : r.bundleID].compactMap { $0 }.joined(separator: " · "))
+                    .foregroundStyle(.secondary).textSelection(.enabled)
+                Text(r.app.path).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                if caught > 0 {
+                    Text(caught == 1 ? "Deadfall caught it once." : "Deadfall caught it \(spelled(caught).lowercased()) times.")
+                        .font(.callout.weight(.semibold)).foregroundStyle(Palette.flare)
+                }
+                HStack {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([r.app]) }.buttonStyle(.glass)
+                    Button("Choose another…") { choosing = true }.buttonStyle(.glass)
+                }
+                .padding(.top, 6)
+            }
+            Spacer(minLength: 0)
+            IconTile(symbol: r.level == .good ? "checkmark" : r.level == .warn ? "exclamationmark" : "xmark", hue: hue, size: 44)
+        }
+        .padding(22)
+        .glassEffect(.regular.tint(hue.a.opacity(0.10)), in: .rect(cornerRadius: 28))
+    }
+
+    @ViewBuilder private var scan: some View {
+        let a = model.analyzer
+        if let findings = a.findings {
+            if findings.isEmpty {
+                Ledger { LedgerRow(symbol: "checkmark", tint: Palette.lichen, title: "Clean. Nothing found.", value: "") }
+            } else {
+                Ledger {
+                    ForEach(findings) { f in
+                        FindingRow(finding: f,
+                                   quarantine: { if (try? model.quarantine.add(f)) != nil { a.findings?.removeAll { $0.id == f.id } } },
+                                   ignore: { model.scanner.ignore(f); a.findings?.removeAll { $0.id == f.id } })
+                    }
+                }
+            }
+        } else {
+            Ledger {
+                LedgerRow(symbol: "magnifyingglass", tint: Palette.violet, title: "Scanning every file in it…", value: "") { ProgressView().controlSize(.small) }
+            }
+        }
+    }
+
+    @ViewBuilder private func virusTotal(_ r: Analysis.Report) -> some View {
+        let a = model.analyzer
+        if !hasKey {
+            Ledger {
+                LedgerRow(symbol: "key.fill", tint: Palette.blue, title: "Add a VirusTotal API key first",
+                          value: "It's free. Paste it under Keys on the Threat database page, then come back.") {
+                    Button("Open Threat database") { model.selection = .database }.buttonStyle(.glass)
+                }
+            }
+        } else {
+            Ledger {
+                ForEach(r.hashes, id: \.sha) { h in
+                    HStack(alignment: .top, spacing: 14) {
+                        IconTile(symbol: "number", hue: Hue(Palette.blue), size: 32)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(h.label).font(.headline)
+                            Text(h.sha).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                            VTLookup(path: h.path, sha: h.sha)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.vertical, 11)
+                }
+                sandbox(r, a)
+            }
+            .alert("Send \(r.name) to VirusTotal?", isPresented: $confirming) {
+                Button("Send it", role: .destructive) { a.send() }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Deadfall zips the whole app and uploads it with your API key. VirusTotal shares uploaded files and their reports with its community and paying customers, and it can't be taken back. Don't send apps that hold your own data or licences.")
+            }
+        }
+    }
+
+    @ViewBuilder private func sandbox(_ r: Analysis.Report, _ a: Analyzer) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 14) {
+                IconTile(symbol: "icloud.and.arrow.up.fill", hue: Hue(Palette.violet), size: 32)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("VirusTotal's sandbox").font(.headline)
+                    Text("Runs the app on VirusTotal's Mac and records what it does. A new copy has never been seen there, so its fingerprint alone tells you nothing.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 12)
+                if a.sent == nil && a.step == nil {
+                    Button("Send to VirusTotal's sandbox…") { confirming = true }.buttonStyle(.glass)
+                }
+            }
+            if let step = a.step {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text(a.held ? "Waiting for VirusTotal's limit…" : step).foregroundStyle(.secondary) }
+            }
+            if let p = a.problem {
+                Text(p).foregroundStyle(Palette.flare)
+                if a.tooBig { Link("Open VirusTotal's upload page", destination: VirusTotal.uploadPage).font(.callout) }
+            }
+            if a.stillWorking {
+                Text("VirusTotal is still working on it.").foregroundStyle(Palette.brass)
+            }
+            if let d = a.detections { VTVerdicts(report: d, what: "app") }
+            if let b = a.behaviour { behaviour(b) }
+            if let note = a.behaviourNote { Text(note).foregroundStyle(.secondary) }
+            if let sent = a.sent {
+                HStack(spacing: 14) {
+                    Link("Open the sandbox report", destination: URL(string: "https://www.virustotal.com/gui/file/\(sent.sha)/behavior")!)
+                    if a.step == nil && (a.stillWorking || a.behaviour == nil) {
+                        Button("Check again") { a.checkAgain() }.buttonStyle(.glass)
+                    }
+                }
+                .font(.callout)
+                Text("VirusTotal's sandbox has no iCloud Keychain and none of your data, so a clean run doesn't clear the app, and a keychain read alone isn't proof of theft.")
+                    .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 11)
+    }
+
+    private func behaviour(_ b: VirusTotal.Behaviour) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !b.highlights.isEmpty { lines("Went for what stealers want", b.highlights, Palette.flare) }
+            lines("Ran commands", b.commands, nil)
+            lines("Started programs", b.processes, nil)
+            lines("Looked up", b.hosts, nil)
+            lines("Web requests", b.urls, nil)
+            lines("Connected to", b.traffic, nil)
+            lines("Matched attack techniques", b.techniques, Palette.brass)
+            lines("Sandbox verdicts", b.verdicts + b.tags, nil)
+        }
+    }
+
+    @ViewBuilder private func lines(_ title: String, _ items: [String], _ color: Color?) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.callout.weight(.semibold)).foregroundStyle(color ?? .primary)
+                ForEach(Array(items.prefix(8).enumerated()), id: \.offset) { _, s in
+                    Text(s).font(.caption.monospaced()).foregroundStyle(color ?? .secondary).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                }
+                if items.count > 8 { Text("and \(items.count - 8) more").font(.caption).foregroundStyle(.tertiary) }
+            }
+        }
+    }
+
+    private func tint(_ s: Analysis.Signer) -> Color {
+        switch s {
+        case .apple, .appStore, .developerID(true): Palette.lichen
+        case .developerID(false), .development: Palette.brass
+        default: Palette.flare
+        }
+    }
+}
