@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 enum Severity: Int, Codable, Comparable, CaseIterable {
     case low, medium, high, critical
@@ -260,16 +261,32 @@ enum Engine {
         guard let info = NSDictionary(contentsOfFile: path + "/Contents/Info.plist"),
               let exeName = info["CFBundleExecutable"] as? String else { return nil }
         let exe = path + "/Contents/MacOS/" + exeName
-        if info["CFBundleIdentifier"] as? String == "local.deadfall.app" { return (.developer(""), exe, true) }
+        if info["CFBundleIdentifier"] as? String == "local.deadfall.app", isDeadfall(path) { return (.developer(""), exe, true) }
         var st = stat()
         guard stat(exe, &st) == 0 else { return nil }
         let stamp = Int64(st.st_mtimespec.tv_sec) &* 1_000_003 &+ Int64(st.st_size)
-        let codes: [Signature] = [.apple, .developer(""), .adhoc, .unsigned, .broken]
+        let codes: [Signature] = [.apple, .developer(""), .adhoc, .unsigned, .broken, .selfSigned]     // stored by index: append only
         if let i = Store.shared.appVerdict(path, stamp: stamp), codes.indices.contains(i) { return (codes[i], exe, false) }
         let sig = signature(of: URL(fileURLWithPath: path))
-        let i: Int = switch sig { case .apple: 0; case .developer: 1; case .adhoc: 2; case .unsigned: 3; case .broken: 4 }
+        let i: Int = switch sig { case .apple: 0; case .developer: 1; case .adhoc: 2; case .unsigned: 3; case .broken: 4; case .selfSigned: 5 }
         Store.shared.saveApp(path, stamp: stamp, sig: i)
         return (sig, exe, false)
+    }
+
+    /// Deadfall's own designated requirement, worked out once.
+    nonisolated(unsafe) static let ownRequirement: SecRequirement? = {
+        var me: SecCode?, mine: SecStaticCode?, req: SecRequirement?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &mine) == errSecSuccess, let mine,
+              SecCodeCopyDesignatedRequirement(mine, [], &req) == errSecSuccess else { return nil }
+        return req
+    }()
+
+    /// Only a real copy of Deadfall skips the scan: any app can claim Deadfall's bundle id, but not its signature.
+    static func isDeadfall(_ path: String) -> Bool {
+        var code: SecStaticCode?
+        guard let req = ownRequirement, SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess,
+              let code else { return false }
+        return SecStaticCodeCheckValidity(code, [], req) == errSecSuccess        // resources too: nothing can hide inside it
     }
 
     // MARK: Engines

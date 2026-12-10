@@ -121,7 +121,7 @@ func digest(_ path: String) -> Data? {
 func sha256(of url: URL) -> String? { digest(url.path)?.hex }
 
 enum Signature: Equatable {
-    case apple, developer(String), adhoc, unsigned, broken
+    case apple, developer(String), adhoc, unsigned, broken, selfSigned
 
     var label: String {
         switch self {
@@ -130,6 +130,7 @@ enum Signature: Equatable {
         case .adhoc: "Ad-hoc signed"
         case .unsigned: "Unsigned"
         case .broken: "Signature broken"
+        case .selfSigned: "Self-signed"
         }
     }
     var trusted: Bool {
@@ -146,9 +147,18 @@ func signature(of url: URL) -> Signature {
           let d = info as? [String: Any], d[kSecCodeInfoIdentifier as String] != nil else { return .unsigned }
     let valid = SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSDoNotValidateResources), nil)
     if valid != errSecSuccess { return .broken }
-    if let team = d[kSecCodeInfoTeamIdentifier as String] as? String { return .developer(team) }
     let flags = (d[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
-    return flags & 0x2 != 0 ? .adhoc : .apple
+    if flags & 0x2 != 0 { return .adhoc }
+    // A team or no team proves nothing alone: anyone can make a certificate. Only Apple's chain makes it count.
+    if let team = d[kSecCodeInfoTeamIdentifier as String] as? String, satisfies(code, "anchor apple generic") { return .developer(team) }
+    return satisfies(code, "anchor apple") ? .apple : .selfSigned
+}
+
+/// True when the code meets a code-signing requirement such as "anchor apple". Resources aren't re-checked.
+func satisfies(_ code: SecStaticCode, _ requirement: String) -> Bool {
+    var req: SecRequirement?
+    guard SecRequirementCreateWithString(requirement as CFString, [], &req) == errSecSuccess, let req else { return false }
+    return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSDoNotValidateResources), req) == errSecSuccess
 }
 
 extension Date {

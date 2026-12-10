@@ -55,7 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case overview, scan, realtime, cage, privacy, startup, browsers, network, hardening, quarantine, database, drill
+    case overview, scan, realtime, cage, analyze, privacy, startup, browsers, network, hardening, quarantine, database, drill
     var id: String { rawValue }
 
     var title: String {
@@ -65,6 +65,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .realtime: "Real-time protection"
         case .privacy: "Mic, camera & keys"
         case .cage: "Cage"
+        case .analyze: "Analyze"
         case .startup: "Startup items"
         case .browsers: "Browser extensions"
         case .network: "Network exposure"
@@ -81,6 +82,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .realtime: "bolt.fill"
         case .privacy: "eye.fill"
         case .cage: "lock.app.dashed"
+        case .analyze: "stethoscope"
         case .startup: "power"
         case .browsers: "puzzlepiece.extension.fill"
         case .network: "antenna.radiowaves.left.and.right"
@@ -97,6 +99,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .realtime: .bolt
         case .privacy: .privacy
         case .cage: .cage
+        case .analyze: Hue(Palette.cyan, Palette.violet)
         case .startup: .power
         case .browsers: .puzzle
         case .network: .network
@@ -121,6 +124,9 @@ final class AppModel {
     let miners = MinerWatch()
     let clipboard = ClipboardGuard()
     let drill = Drill()
+    let analyzer = Analyzer()
+    /// The app on the Analyze page. Setting it starts a fresh analysis.
+    var analyzing: URL? { didSet { analyzer.run(analyzing) } }
 
     /// Daily quick scan and threat-intel update, run while Deadfall is open (it starts at login when allowed).
     var dailyScan = UserDefaults.standard.object(forKey: "dailyScan") as? Bool ?? true {
@@ -183,6 +189,7 @@ struct RootView: View {
                 case .realtime: RealtimeView()
                 case .privacy: PrivacyView()
                 case .cage: CageView()
+                case .analyze: AnalyzeView()
                 case .startup: StartupView()
                 case .network: NetworkView()
                 case .hardening: HardeningView()
@@ -215,7 +222,7 @@ struct MainMenu: View {
 
     static let sections: [(title: String?, items: [SidebarItem])] = [
         (nil, [.overview]),
-        ("Protection", [.scan, .realtime, .cage, .privacy, .quarantine]),
+        ("Protection", [.scan, .realtime, .cage, .analyze, .privacy, .quarantine]),
         ("Mac health", [.hardening, .startup, .browsers, .network]),
         ("Intelligence", [.database, .drill]),
     ]
@@ -684,6 +691,51 @@ enum SelfTest {
             try? v.run(); v.waitUntilExit()
             check(req.contains("local.deadfall.daemon") && v.terminationStatus == 0, "helper passes the signature pin the installer enforces (\(req))")
         }
+
+        // Analyze an app: who signed it, which helpers are its own, signs of tampering, where it came from, VirusTotal plumbing.
+        let calculator = URL(fileURLWithPath: "/System/Applications/Calculator.app")
+        check(signature(of: calculator) == .apple, "Calculator is Apple's (got: \(signature(of: calculator)))")
+        let calc = Analysis.inspect(calculator, deep: true).signer
+        check(calc == .apple, "analysis calls Calculator Apple's (got: \(calc))")
+        if Bundle.main.url(forResource: "deadfalld", withExtension: nil) != nil {
+            check(signature(of: Bundle.main.bundleURL) != .selfSigned, "a team-less signature is Apple's only when Apple's chain says so (got: \(signature(of: Bundle.main.bundleURL)))")
+            check(Engine.appSignature(Bundle.main.bundlePath)?.ours == true, "Deadfall knows itself by its signature")
+        }
+        let impostor = dir.appending(path: "Impostor.app/Contents")
+        try? FileManager.default.createDirectory(at: impostor.appending(path: "MacOS"), withIntermediateDirectories: true)
+        try? (["CFBundleIdentifier": "local.deadfall.app", "CFBundleExecutable": "x"] as NSDictionary).write(to: impostor.appending(path: "Info.plist"))
+        try? Data([0xCF, 0xFA, 0xED, 0xFE]).write(to: impostor.appending(path: "MacOS/x"))
+        check(Engine.appSignature(impostor.deletingLastPathComponent().path)?.ours == false, "an app that only claims Deadfall's bundle id is scanned")
+        Store.shared.exec("DELETE FROM apps WHERE path LIKE '\(dir.path)%'")
+        let owns = { (label: String) in
+            Analysis.owns(label: label, program: "/Library/PrivilegedHelperTools/" + label, associated: [],
+                          bundleID: "com.apphousekitchen.aldente-pro", privileged: [], app: "/Applications/AlDente.app")
+        }
+        check(owns("com.apphousekitchen.aldente-pro.helper") && !owns("com.apphousekitchen.aldente-pro-setapp.helper"),
+              "an app's helpers match by exact name, so a look-alike app's helper isn't blamed on it")
+        let weak = Analysis.weakHelpers(["a.helper": #"identifier "a.helper""#,
+                                         "b.helper": #"anchor apple generic and identifier "b.helper" and certificate leaf[subject.OU] = "ABCDE12345""#])
+        let clients = Analysis.authorizedClients(in: Data("x<key>SMAuthorizedClients</key><array><string>identifier \"a\"</string><string>anchor apple generic</string></array>y".utf8))
+        check(weak == ["a.helper"] && clients == [#"identifier "a""#, "anchor apple generic"] && clients.map(Analysis.weak) == [true, false],
+              "loose administrator helper checks are spotted (got: \(weak), \(clients))")
+        let named = Analysis.teams(in: Data(#"a certificate leaf[subject.OU] = "3WVC84GB99") b certificate leaf[subject.OU] = ABCDE12345 c"#.utf8))
+        check(named == ["3WVC84GB99", "ABCDE12345"], "team IDs are read out of code requirements (got: \(named))")
+        let q = Analysis.quarantine("01c3;697dae1a;Safari;689E9196-56A7-44E5-919A-D7E4C96F9676")
+        check(q.agent == "Safari" && q.date == Date(timeIntervalSince1970: 0x697dae1a) && q.event != nil
+              && Analysis.quarantine("0181;6b17bf85;;").agent == nil && Analysis.quarantine("junk").date == nil,
+              "download records are read (got: \(q))")
+        let body = VirusTotal.multipart(Data("PK".utf8), filename: "a\"b\r\n.zip", boundary: "XYZ")
+        check(body == Data("--XYZ\r\nContent-Disposition: form-data; name=\"file\"; filename=\"ab.zip\"\r\nContent-Type: application/octet-stream\r\n\r\nPK\r\n--XYZ--\r\n".utf8),
+              "a VirusTotal upload is one well-formed file field (got: \(String(decoding: body, as: UTF8.self)))")
+        let b = VirusTotal.Behaviour(json: Data(#"{"data":{"files_opened":["/Users/x/Library/Keychains/login.keychain-db","/tmp/a"],"dns_lookups":[{"hostname":"evil.example"},{"resolved_ips":["1.2.3.4"]}],"ip_traffic":[{"destination_ip":"1.2.3.4","destination_port":443}],"mitre_attack_techniques":[{"id":"T1555.001","signature_description":"Reads the keychain"}],"verdicts":["MALWARE"]}}"#.utf8))
+        check(b.highlights == ["/Users/x/Library/Keychains/login.keychain-db"] && b.hosts == ["evil.example"] && b.traffic == ["1.2.3.4:443"]
+              && b.techniques == ["T1555.001: Reads the keychain"] && b.verdicts == ["MALWARE"] && b.commands.isEmpty
+              && VirusTotal.Behaviour(json: Data(#"{"data":{}}"#.utf8)).isEmpty && VirusTotal.Behaviour(json: Data("nope".utf8)).isEmpty,
+              "sandbox reports decode with fields missing (got: \(b))")
+        let t0 = Date(timeIntervalSince1970: 1_000_000), four = (0..<4).map { t0 + Double($0) }
+        check(VirusTotal.Gate.delay(after: Array(four.prefix(3)), now: t0 + 10) == 0 && VirusTotal.Gate.delay(after: four, now: t0 + 10) == 50
+              && VirusTotal.Gate.delay(after: four, now: t0 + 61) == 0 && VirusTotal.Gate.delay(after: four + [t0 + 30], now: t0 + 40) == 21,
+              "VirusTotal: four requests a minute go through, the fifth waits its turn")
 
         if failures.isEmpty { print("Deadfall selftest: all checks passed (\(first.count) findings in fixtures)") }
         for f in failures { print("FAIL: \(f)") }
