@@ -1,0 +1,131 @@
+import AppKit
+
+/// Removes an app with what it left on this Mac, the way AppCleaner does: its launchd helpers, settings, caches and
+/// containers. Everything goes to the Trash, so it can be put back until the Trash is emptied.
+enum Uninstall {
+    struct Item: Identifiable, Hashable, Sendable {
+        var id: String { path }
+        let path: String
+        let why: String
+        var size: Int64 = 0
+        var sure = true             // named by the app's ID; false when only its name matches, or it's a shared space
+        var job: String? = nil      // a launchd job to stop first: "system/label" or "gui/uid/label"
+        /// Moving it needs your password: its folder isn't yours to change.
+        var admin: Bool { !FileManager.default.isWritableFile(atPath: (path as NSString).deletingLastPathComponent) }
+    }
+
+    /// Why Deadfall won't remove this app, if it won't.
+    nonisolated static func refusal(app: URL, bundleID: String, signer: Analysis.Signer) -> String? {
+        let path = app.standardizedFileURL.path
+        if signer == .apple || path.hasPrefix("/System/") { return "It's part of macOS, so Deadfall leaves it alone." }
+        if path == Bundle.main.bundleURL.standardizedFileURL.path || bundleID == "local.deadfall.app" {
+            return "Deadfall can't remove itself. Quit it and drag it to the Trash."
+        }
+        return nil
+    }
+
+    /// The app, its launchd helpers, and the files named after its bundle ID (or, unticked, its name) in both Libraries.
+    nonisolated static func leftovers(app: URL, bundleID id: String, name: String, helpers: [Analysis.Helper], groups: [String],
+                                      home: String = Paths.home.path, system: String = "/Library") -> [Item] {
+        let fm = FileManager.default, appPath = app.standardizedFileURL.path
+        var out = [Item(path: appPath, why: "The app")]
+
+        for h in helpers {
+            let daemon = h.plist.contains("/LaunchDaemons/")
+            out.append(Item(path: h.plist, why: daemon ? "Starts its administrator helper" : "Starts it in the background",
+                            job: (daemon ? "system/" : "gui/\(getuid())/") + h.label))
+            // Only programs in helper folders: a job may run /usr/bin/open or another app, which aren't this app's to take.
+            let helperFolders = [system + "/PrivilegedHelperTools/", system + "/Application Support/", home + "/Library/"]
+            if helperFolders.contains(where: h.program.hasPrefix), fm.fileExists(atPath: h.program) {
+                out.append(Item(path: h.program, why: h.root ? "Its administrator helper, which runs as root" : "Its helper program"))
+            }
+        }
+
+        if id.contains("."), !id.hasPrefix("com.apple.") {
+            let mine = ["Application Support", "Caches", "Containers", "Application Scripts", "HTTPStorages", "WebKit", "Preferences",
+                        "Preferences/ByHost", "Saved Application State", "Cookies", "Logs"].map { home + "/Library/" + $0 }
+            let shared = ["Application Support", "Caches", "Preferences", "Logs"].map { system + "/" + $0 }
+            for dir in mine + shared {
+                for e in ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).sorted() where e == id || e.hasPrefix(id + ".") {
+                    // "com.x.app.pro" may be another app's: only its own files and helpers' names count as sure.
+                    let rest = e.dropFirst(id.count)
+                    let sure = ["", ".plist", ".savedState", ".binarycookies"].contains(rest) || dir.hasSuffix("/ByHost")
+                        || helpers.contains { e.hasPrefix($0.label) }
+                    out.append(Item(path: dir + "/" + e, why: kind(dir, system: system) + (sure ? "" : ", named like its ID"), sure: sure))
+                }
+            }
+        }
+        for g in groups where !g.isEmpty && !g.contains("/") && fm.fileExists(atPath: home + "/Library/Group Containers/" + g) {
+            out.append(Item(path: home + "/Library/Group Containers/" + g, why: "Space it may share with its developer's other apps", sure: false))
+        }
+        if !name.isEmpty, !name.contains("/"), name != ".", name != ".." {
+            for dir in ["Application Support", "Caches", "Logs"].map({ home + "/Library/" + $0 }) + [system + "/Application Support"]
+            where fm.fileExists(atPath: dir + "/" + name) {
+                out.append(Item(path: dir + "/" + name, why: kind(dir, system: system) + ", found by its name only", sure: false))
+            }
+        }
+
+        var seen = Set<String>()
+        return out.filter { ($0.path == appPath || !$0.path.hasPrefix(appPath + "/")) && seen.insert($0.path).inserted }
+            .map { var i = $0; i.size = size(of: i.path); return i }
+    }
+
+    nonisolated static func kind(_ dir: String, system: String) -> String {
+        let words = switch (dir as NSString).lastPathComponent {
+        case "Caches": "Its cache"
+        case "Containers": "Its sandbox"
+        case "Application Scripts": "Its scripts folder"
+        case "HTTPStorages", "WebKit", "Cookies": "Its web data"
+        case "Preferences", "ByHost": "Its settings"
+        case "Saved Application State": "Its saved windows"
+        case "Logs": "Its logs"
+        default: "Its data"
+        }
+        return dir.hasPrefix(system + "/") ? words + " for every account" : words
+    }
+
+    nonisolated static func size(of path: String) -> Int64 {
+        let url = URL(fileURLWithPath: path), key = URLResourceKey.totalFileAllocatedSizeKey
+        var total = Int64((try? url.resourceValues(forKeys: [key]))?.totalFileAllocatedSize ?? 0)
+        if let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [key]) {
+            for case let f as URL in files { total += Int64((try? f.resourceValues(forKeys: [key]))?.totalFileAllocatedSize ?? 0) }
+        }
+        return total
+    }
+
+    /// Asks the app to quit, as the Dock's Quit does, and waits up to 5 s. Never force-quits: unsaved work is the user's call.
+    @MainActor static func quit(_ app: URL) async -> Bool {
+        let target = app.standardizedFileURL
+        let running = NSWorkspace.shared.runningApplications.filter { $0.bundleURL?.standardizedFileURL == target }
+        running.forEach { $0.terminate() }
+        for _ in 0..<50 where running.contains(where: { !$0.isTerminated }) { try? await Task.sleep(for: .milliseconds(100)) }
+        return running.allSatisfy(\.isTerminated)
+    }
+
+    /// Moves the items to the Trash, stopping their launchd jobs first. What sits in folders you can't change (and every
+    /// system job) moves in one go as root, behind macOS's own password dialog.
+    static func remove(_ items: [Item]) async -> (moved: Int, failed: [String], cancelled: Bool) {
+        let fm = FileManager.default
+        for job in items.compactMap(\.job) where job.hasPrefix("gui/") { _ = await shAsync("/bin/launchctl", ["bootout", job]) }
+        let rest = items.filter { i in
+            i.job?.hasPrefix("system/") == true || (try? fm.trashItem(at: URL(fileURLWithPath: i.path), resultingItemURL: nil)) == nil
+        }
+        var cancelled = false
+        if !rest.isEmpty {
+            let user = shellQuote(NSUserName())
+            var lines = rest.compactMap(\.job).filter { $0.hasPrefix("system/") }.map { "/bin/launchctl bootout \(shellQuote($0)) 2>/dev/null || true" }
+            var taken = Set<String>()
+            for i in rest {
+                let name = (i.path as NSString).lastPathComponent
+                var dest = Paths.home.path + "/.Trash/" + name, n = 2
+                while taken.contains(dest) || fm.fileExists(atPath: dest) { dest = Paths.home.path + "/.Trash/\(name) \(n)"; n += 1 }
+                taken.insert(dest)
+                let (s, d) = (shellQuote(i.path), shellQuote(dest))     // root checks the name is free: never overwrite the Trash
+                lines.append("{ [ ! -e \(d) ] && /bin/mv \(s) \(d) && /usr/sbin/chown -R \(user) \(d); } || true")
+            }
+            cancelled = await runAsAdmin(lines).err.contains("-128")
+        }
+        let failed = items.filter { fm.fileExists(atPath: $0.path) }.map { ($0.path as NSString).lastPathComponent }
+        return (items.count - failed.count, failed, cancelled)
+    }
+}
