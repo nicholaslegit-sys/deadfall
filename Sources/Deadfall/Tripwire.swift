@@ -249,19 +249,26 @@ private struct AlarmView: View {
     let incident: Incident
     let preview: Bool
     let done: (Bool?) -> Void      // true end, false let it continue, nil decide later
+    @State private var story = false
 
     var body: some View {
         ZStack {
             LinearGradient(colors: [Color(red: 0.55, green: 0.02, blue: 0.08), Color(red: 0.22, green: 0.0, blue: 0.04)],
                            startPoint: .top, endPoint: .bottom).opacity(0.94)
             VStack(spacing: 22) {
-                Image(systemName: "exclamationmark.octagon.fill").font(.system(size: 88)).foregroundStyle(.white)
+                if !story { Image(systemName: "exclamationmark.octagon.fill").font(.system(size: 88)).foregroundStyle(.white) }
                 Text(preview ? "This is what a trip looks like." : "Deadfall froze something.")
                     .font(.system(size: 22, weight: .semibold)).foregroundStyle(.white.opacity(0.8))
                 Text(incident.title).font(.system(size: 44, weight: .bold)).foregroundStyle(.white).multilineTextAlignment(.center)
                 Text(incident.detail).font(.title3).foregroundStyle(.white.opacity(0.85)).multilineTextAlignment(.center).frame(maxWidth: 720)
                 if !incident.exe.isEmpty {
                     Text(incident.exe).font(.callout.monospaced()).foregroundStyle(.white.opacity(0.7)).textSelection(.enabled)
+                }
+                if story {
+                    StoryChain(incident: incident).padding(20).frame(maxWidth: 900)
+                        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(.black.opacity(0.28)))
+                } else {
+                    Button("How it happened") { story = true }.buttonStyle(.glass)
                 }
                 HStack(spacing: 14) {
                     Button("End it") { done(true) }.buttonStyle(.glassProminent).tint(.white).foregroundStyle(Color(red: 0.55, green: 0.02, blue: 0.08))

@@ -86,6 +86,7 @@ struct Config {
     var alertUntil: TimeInterval = 0    // learning mode: alert only until this time (seconds since 1970)
     var selftest = false
     var checkConfig = false
+    var listRules = false
 
     init(_ argv: [String]) {
         var i = 1
@@ -110,6 +111,7 @@ struct Config {
             case "--alert-until": alertUntil = TimeInterval(value) ?? 0; i += 1
             case "--selftest": selftest = true
             case "--check-config": checkConfig = true
+            case "--rules": listRules = true
             default: break
             }
             i += 1
@@ -128,6 +130,7 @@ struct Proc {
     var group: Int32 = 0        // process group
     var ppid: Int32 = 0
     var euid = -1
+    var responsible: Int32 = 0  // the process macOS holds responsible for it, such as the app behind a helper
 
     init(_ d: [String: Any]?) {
         guard let d else { return }
@@ -140,6 +143,7 @@ struct Proc {
         signingID = d["signing_id"] as? String ?? ""
         group = Int32(truncatingIfNeeded: d["group_id"] as? Int ?? 0)
         ppid = Int32(truncatingIfNeeded: d["ppid"] as? Int ?? 0)
+        responsible = Int32(truncatingIfNeeded: (d["responsible_audit_token"] as? [String: Any])?["pid"] as? Int ?? 0)
     }
     init(pid: Int32, exe: String, teamID: String = "", platform: Bool = false) {
         self.pid = pid; self.exe = exe; self.teamID = teamID; self.platform = platform
@@ -174,7 +178,8 @@ func firstPath(_ v: Any?) -> String? {
 
 /// Team ID for code signed through Apple, "apple" for Apple's own, "adhoc" for ad-hoc,
 /// "self-signed" for a certificate Apple didn't issue (or a broken signature), nil when unsigned.
-func signer(_ path: String) -> String? {
+/// `quick` checks who signed it without rehashing every page of the program: for the storyline's labels only.
+func signer(_ path: String, quick: Bool = false) -> String? {
     var code: SecStaticCode?
     guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code else { return nil }
     var info: CFDictionary?
@@ -183,7 +188,7 @@ func signer(_ path: String) -> String? {
     func satisfies(_ r: String) -> Bool {
         var req: SecRequirement?
         return SecRequirementCreateWithString(r as CFString, [], &req) == errSecSuccess
-            && SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSDoNotValidateResources), req) == errSecSuccess
+            && SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSDoNotValidateResources | (quick ? kSecCSDoNotValidateExecutable : 0)), req) == errSecSuccess
     }
     let flags = (d[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
     if flags & 0x2 != 0 { return "adhoc" }
@@ -839,6 +844,8 @@ func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
     if v.resume > 1 { kill(v.resume, SIGCONT) }
     let mode = responseMode(cfg)
     if v.freeze && mode != "alert" { (froze, id, scope) = freeze(p, orGroup: v.rule == "tamper") }
+    // How it got started, read after the freeze (so it never delays one) and before an end, while it's all still there.
+    let story = storyline(p)
     if froze && mode == "end" { end(scope, id) }
     let incident = UUID().uuidString
     let action = froze ? (mode == "end" ? "ended" : "frozen") : (v.freeze && mode != "alert" ? "freeze-failed" : "alert")
@@ -846,13 +853,16 @@ func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
         "id": incident, "time": iso.string(from: Date()), "severity": v.severity.rawValue,
         "rule": v.rule, "title": v.title, "detail": v.detail, "pid": p.pid, "pgid": id, "scope": scope,
         "exe": p.exe, "team": p.teamID, "platform": p.platform, "target": v.target, "action": action,
+        "did": Engine.did[v.rule] ?? v.title, "chain": story.chain,
     ]
+    if let r = story.responsible { fields["responsible"] = r }
     record(fields)
     if action == "frozen" && cfg.endAfter > 0 {
         // Nobody answered in time: end it, and say so with a line the app reads as this incident's outcome.
         DispatchQueue.global().asyncAfter(deadline: .now() + cfg.endAfter) {
             guard scope == "scripts" || stillFrozen(id) else { return }      // resumed by the user, or already gone
             end(scope, id)
+            for k in ["did", "chain", "responsible"] { fields[k] = nil }      // the story belongs to the catch, not its ending
             fields["id"] = UUID().uuidString
             fields["time"] = iso.string(from: Date())
             fields["rule"] = "auto-end"
@@ -866,6 +876,195 @@ func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
         // After a tamper, give a killed app a second to be gone, or open would only find the dying one.
         if v.rule == "tamper" { DispatchQueue.global().asyncAfter(deadline: .now() + 1) { surfaceApp(cfg) } } else { surfaceApp(cfg) }
     }
+}
+
+// MARK: - Storyline: the programs that led to a catch
+
+extension Engine {
+    /// What each rule caught a program doing, in plain words, recorded with every catch. Every rule has them: the
+    /// self-test fails on a rule it raises that isn't here, and the app's self-test checks each has an outcome and a checklist.
+    static let did: [String: String] = [
+        "decoy": "opened a decoy that only something hunting for passwords would look for",
+        "guarded-file": "read a file you guarded without being the app it belongs to",
+        "browser-credentials": "read a browser's saved passwords or cookies without being that browser",
+        "fake-password-prompt": "showed a fake password prompt to capture your login password",
+        "password-check": "tested a password against your Mac account",
+        "browser-key": "asked the keychain for the key that unlocks your browser's saved passwords",
+        "finder-file-grab": "told Finder to copy your files",
+        "archive-upload": "started uploading a packed archive from a temporary folder",
+        "ransomware": "rewrote many of your files with scrambled data within seconds",
+        "crypto-miner": "started mining cryptocurrency",
+        "hidden-home-binary": "ran a hidden, unsigned program from your home folder",
+        "pipe-to-shell": "downloaded a script and ran it straight away",
+        "unsigned-temp": "ran an unsigned program from a folder any program can write to",
+        "terminal-killed": "closed Terminal from a script",
+        "gatekeeper-off": "tried to turn off Gatekeeper",
+        "gatekeeper-override": "was opened after macOS warned it couldn't be checked",
+        "persistence": "set something to start every time you log in",
+        "xprotect": "was flagged by Apple's own malware scanner",
+        "new-user": "created a new user account",
+        "screen-sharing": "started viewing this screen from somewhere else",
+        "tamper": "tried to stop, pause or change Deadfall",
+    ]
+}
+
+/// A process's arguments as macOS keeps them (KERN_PROCARGS2): argc, the program's path, padding, the arguments, then
+/// the environment, which is never read.
+func procArgs(_ buf: [UInt8]) -> [String] {
+    guard buf.count > 4 else { return [] }
+    let argc = Int(buf.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) })
+    var i = 4, out: [String] = []
+    while i < buf.count && buf[i] != 0 { i += 1 }        // the program's path
+    while i < buf.count && buf[i] == 0 { i += 1 }        // padding
+    while out.count < argc && i < buf.count {
+        let start = i
+        while i < buf.count && buf[i] != 0 { i += 1 }
+        out.append(String(decoding: buf[start..<i], as: UTF8.self))
+        i += 1
+    }
+    return out
+}
+
+func procArgs(_ pid: Int32) -> [String] {
+    var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid], size = 0
+    guard sysctl(&mib, 3, nil, &size, nil, 0) == 0, size > 4 else { return [] }
+    var buf = [UInt8](repeating: 0, count: size)
+    guard sysctl(&mib, 3, &buf, &size, nil, 0) == 0 else { return [] }
+    return procArgs(Array(buf.prefix(size)))
+}
+
+/// The patterns `masked` uses, compiled once: the event loop masks arguments for every catch.
+enum Mask {
+    static let name = #"[\w.-]*(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[-_]?key|access[-_]?key|private[-_]?key|auth\w*|credential|cookie|session|signature)[\w.-]*"#
+    static func re(_ p: String, anyCase: Bool = true) -> NSRegularExpression { try! NSRegularExpression(pattern: p, options: anyCase ? [.caseInsensitive] : []) }
+    static let flag = re("^--?" + name + "$")                                                     // --password hunter2
+    static let assigned = re("(" + name + "=)[^&\\s]+")                                          // --token=x, ?sig=x
+    static let userinfo = re(#"(://[^/:@\s]+:)[^@/\s]+@"#)                                       // https://me:pw@host
+    static let userpass = re(#"^([^:]*:).+$"#)                                                    // curl -u me:pw
+    static let header = re(#"^((?:authorization|cookie|x-api-key|[\w-]*token)\s*:\s*(?:bearer\s+|basic\s+)?).+$"#)
+    static let shapes = re([#"AKIA[0-9A-Z]{16}"#, #"ASIA[0-9A-Z]{16}"#, #"gh[pousr]_[A-Za-z0-9]{20,}"#, #"github_pat_\w{20,}"#, #"xox[abprs]-[\w-]{10,}"#,
+                            #"sk-[\w-]{20,}"#, #"eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}"#, #"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*"#].joined(separator: "|"), anyCase: false)
+    static let opaque = re(#"^[A-Za-z0-9+/=_-]{40,}$"#)
+
+    static func sub(_ r: NSRegularExpression, _ s: String, _ with: String) -> String {
+        r.stringByReplacingMatches(in: s, range: NSRange(s.startIndex..., in: s), withTemplate: with)
+    }
+    static func hits(_ r: NSRegularExpression, _ s: String) -> Bool { r.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)) != nil }
+}
+
+/// Arguments fit for the catch log: anything that looks like a secret becomes •••, and long ones are cut short.
+/// ponytail: shape-based, so a secret in a shape it doesn't know (a bare password as an argument) is kept; the log is root's.
+func masked(_ args: [String]) -> [String] {
+    let authonly = args.firstIndex { $0.lowercased().hasSuffix("authonly") }       // dscl . authonly <user> <password>
+    let addsPassword = args.first.map { ($0 as NSString).lastPathComponent == "security" } == true && args.contains { $0.hasPrefix("add-") }
+    var out: [String] = [], total = 0
+    for (k, arg) in args.enumerated() {
+        let prev = k > 0 ? args[k - 1] : ""
+        // Only the first 160 characters are kept; masking 40 more first means a secret cut in half there is still caught.
+        var s = String(arg.prefix(200))
+        if (prev.hasPrefix("-") && prev.count < 64 && Mask.hits(Mask.flag, prev)) || (authonly.map { k > $0 + 1 } ?? false) || (addsPassword && prev == "-w") {
+            s = "•••"
+        } else {
+            // Each pattern only where it could match: most arguments are short and plain.
+            if ["-u", "--user", "-U", "--proxy-user"].contains(prev) { s = Mask.sub(Mask.userpass, s, "$1•••") }
+            if s.contains("=") { s = Mask.sub(Mask.assigned, s, "$1•••") }
+            if s.contains("://") { s = Mask.sub(Mask.userinfo, s, "$1•••@") }
+            if s.contains(":") { s = Mask.sub(Mask.header, s, "$1•••") }
+            if s.count >= 20 { s = Mask.sub(Mask.shapes, s, "•••") }
+            // A long opaque string that mixes cases and digits, and isn't a path: a key of some kind.
+            if s.count >= 40, !s.hasPrefix("/"), !s.hasPrefix("~"), Mask.hits(Mask.opaque, s),
+               s.contains(where: \.isUppercase), s.contains(where: \.isLowercase), s.contains(where: \.isNumber) {
+                s = "•••"
+            }
+        }
+        if arg.count > 160 && s != "•••" { s = String(s.prefix(160)) + "…" }
+        if total > 800 { out.append("…and \(args.count - k) more"); break }
+        total += s.count
+        out.append(s)
+    }
+    return out
+}
+
+func xattr(_ path: String, _ name: String) -> Data? {
+    let n = getxattr(path, name, nil, 0, 0, XATTR_NOFOLLOW)
+    guard n > 0 else { return nil }
+    var buf = [UInt8](repeating: 0, count: n)
+    return getxattr(path, name, &buf, n, 0, XATTR_NOFOLLOW) == n ? Data(buf) : nil
+}
+
+/// Where a program was downloaded from: its quarantine stamp, and the address the browser saved, on the file or its app.
+func downloadOrigin(_ exe: String) -> (quarantine: String?, from: String?) {
+    var paths = [exe]
+    if let r = exe.range(of: ".app/") { paths.append(String(exe[..<r.lowerBound]) + ".app") }       // the outer app, as downloaded
+    var q: String?, from: String?
+    for p in paths {
+        q = q ?? xattr(p, "com.apple.quarantine").map { String(decoding: $0, as: UTF8.self) }
+        from = from ?? xattr(p, "com.apple.metadata:kMDItemWhereFroms")
+            .flatMap { (try? PropertyListSerialization.propertyList(from: $0, format: nil)) as? [String] }?.first.map { masked([$0])[0] }
+    }
+    return (q, from)
+}
+
+/// Signers by file and version, so a burst of catches from one program checks its signature once.
+var signers: [String: String] = [:]
+func signerLabel(_ path: String) -> String {
+    var st = stat()
+    guard !path.isEmpty, lstat(path, &st) == 0 else { return "gone" }
+    let key = "\(path)|\(st.st_ino)|\(st.st_ctimespec.tv_sec).\(st.st_ctimespec.tv_nsec)"
+    if let s = signers[key] { return s }
+    if signers.count > 512 { signers = [:] }
+    // ponytail: quick, so a program changed after signing still shows its signer's name here; catching that is the scanner's job.
+    let s = signer(path, quick: true) ?? "unsigned"
+    signers[key] = s
+    return s
+}
+
+/// Programs already read, by pid, start time and path, so a burst of catches from one process tree reads each once.
+var storyNodes: [String: [String: Any]] = [:]
+
+/// One running process as the storyline records it, and its parent. Full info needs root for other users' processes;
+/// short info still gives the name and parent, so the self-test, run as you, gets up to launchd too.
+func storyNode(_ pid: Int32) -> (node: [String: Any], ppid: Int32)? {
+    func text<T>(_ t: T) -> String { withUnsafeBytes(of: t) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) } }
+    var info = proc_bsdinfo(), short = proc_bsdshortinfo()
+    let full = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)) == Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard full || proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &short, Int32(MemoryLayout<proc_bsdshortinfo>.size)) == Int32(MemoryLayout<proc_bsdshortinfo>.size)
+    else { return nil }
+    let exe = execPath(pid), ppid = Int32(bitPattern: full ? info.pbi_ppid : short.pbsi_ppid)
+    let key = full ? "\(pid)|\(info.pbi_start_tvsec).\(info.pbi_start_tvusec)|\(exe)" : ""
+    if let n = storyNodes[key] { return (n, ppid) }
+    var n: [String: Any] = ["pid": Int(pid), "name": exe.isEmpty ? text(full ? info.pbi_comm : short.pbsi_comm) : (exe as NSString).lastPathComponent,
+                            "exe": exe, "signer": exe.isEmpty ? "unknown" : signerLabel(exe)]
+    if full { n["started"] = iso.string(from: Date(timeIntervalSince1970: TimeInterval(info.pbi_start_tvsec))) }
+    let args = masked(procArgs(pid))
+    if !args.isEmpty { n["args"] = args }
+    let (q, from) = downloadOrigin(exe)
+    if let q { n["quarantine"] = q }
+    if let from { n["from"] = from }
+    if full {
+        if storyNodes.count > 256 { storyNodes = [:] }
+        storyNodes[key] = n
+    }
+    return (n, ppid)
+}
+
+/// The programs that led to `p`, launchd first and `p` last, plus the one macOS holds responsible when it isn't among them.
+/// A program already gone (an alert about a tool that ran for a millisecond) is described from the event, and the
+/// walk goes on from its parent.
+func storyline(_ p: Proc) -> (chain: [[String: Any]], responsible: [String: Any]?) {
+    var out: [[String: Any]] = [], pid = p.pid, seen = Set<Int32>()
+    if p.pid > 0, !p.exe.isEmpty, execPath(p.pid) != p.exe {
+        out.append(["pid": Int(p.pid), "name": p.name, "exe": p.exe, "gone": true,
+                    "signer": p.platform ? "apple" : p.teamID.isEmpty ? signerLabel(p.exe) : p.teamID])
+        seen.insert(p.pid)
+        pid = p.ppid
+    }
+    while pid > 0, out.count < 32, seen.insert(pid).inserted, let (n, parent) = storyNode(pid) {
+        out.append(n)
+        pid = parent
+    }
+    let r = p.responsible > 1 && !seen.contains(p.responsible) ? storyNode(p.responsible)?.node : nil
+    return (out.reversed(), r)
 }
 
 // MARK: - Stream
@@ -993,14 +1192,16 @@ func selftest() -> Never {
     var cfg = Config(["deadfalld", "--home", "/Users/u", "--decoy", "/Users/u/.aws/credentials"])
     cfg.uid = 501
     let e = Engine(cfg: cfg)
+    var raised = Set<String>()                  // every rule the checks below set off, to prove each has plain words
+    func noted(_ v: Verdict?) -> Verdict? { if let v { raised.insert(v.rule) }; return v }
     func open(_ exe: String, _ path: String, team: String = "", platform: Bool = false) -> Verdict? {
-        e.evaluate(["process": ["audit_token": ["pid": 4242], "executable": ["path": exe], "team_id": team, "is_platform_binary": platform],
-                    "event": ["open": ["fflag": 1, "file": ["path": path]]]])?.1
+        noted(e.evaluate(["process": ["audit_token": ["pid": 4242], "executable": ["path": exe], "team_id": team, "is_platform_binary": platform],
+                          "event": ["open": ["fflag": 1, "file": ["path": path]]]])?.1)
     }
     func exec(_ exe: String, _ args: [String], team: String = "", platform: Bool = true) -> Verdict? {
-        e.evaluate(["process": ["audit_token": ["pid": 1], "executable": ["path": "/bin/zsh"]],
-                    "event": ["exec": ["target": ["audit_token": ["pid": 4242], "executable": ["path": exe],
-                                                  "team_id": team, "is_platform_binary": platform], "args": args]]])?.1
+        noted(e.evaluate(["process": ["audit_token": ["pid": 1], "executable": ["path": "/bin/zsh"]],
+                          "event": ["exec": ["target": ["audit_token": ["pid": 4242], "executable": ["path": exe],
+                                                        "team_id": team, "is_platform_binary": platform], "args": args]]])?.1)
     }
     let chrome = "/Users/u/Library/Application Support/Google/Chrome/Default/Login Data"
 
@@ -1024,8 +1225,8 @@ func selftest() -> Never {
         "--trust", #"{"path":"/Applications/Backup.app","team":"BACKUP1234"}"#,
         "--response", "end", "--end-after", "300", "--alert-until", "2000000000"]))
     func gopen(_ exe: String, _ path: String, team: String = "", platform: Bool = false) -> Verdict? {
-        g.evaluate(["process": ["audit_token": ["pid": 4242], "executable": ["path": exe], "team_id": team, "is_platform_binary": platform],
-                    "event": ["open": ["fflag": 1, "file": ["path": path]]]])?.1
+        noted(g.evaluate(["process": ["audit_token": ["pid": 4242], "executable": ["path": exe], "team_id": team, "is_platform_binary": platform],
+                          "event": ["open": ["fflag": 1, "file": ["path": path]]]])?.1)
     }
     let wallet = "/Users/u/Library/Application Support/Exodus/exodus.wallet/seed.seco"
     precondition(gopen("/Applications/Exodus.app/Contents/MacOS/Exodus", wallet, team: "EXODUS1234") == nil, "the wallet app reads its own data")
@@ -1077,8 +1278,8 @@ func selftest() -> Never {
     func write(_ name: String, _ bytes: [UInt8], pid: Int = 4242, platform: Bool = false, exe: String = "/tmp/locker") -> Verdict? {
         let path = home + "/Documents/" + name
         FileManager.default.createFile(atPath: path, contents: Data(bytes))
-        return r.evaluate(["process": ["audit_token": ["pid": pid], "executable": ["path": exe], "is_platform_binary": platform],
-                           "event": ["close": ["modified": true, "target": ["path": path]]]])?.1
+        return noted(r.evaluate(["process": ["audit_token": ["pid": pid], "executable": ["path": exe], "is_platform_binary": platform],
+                                 "event": ["close": ["modified": true, "target": ["path": path]]]])?.1)
     }
     func random() -> [UInt8] { (0..<4096).map { _ in UInt8.random(in: 0...255) } }
     let text = Array(String(repeating: "Quarterly report, draft three. ", count: 150).utf8)
@@ -1118,7 +1319,7 @@ func selftest() -> Never {
         ["audit_token": ["pid": pid, "euid": euid], "executable": ["path": exe], "team_id": team, "is_platform_binary": platform,
          "signing_id": signing, "group_id": group, "ppid": ppid]
     }
-    func ev(_ by: [String: Any], _ event: [String: Any], at: Date = now) -> Verdict? { t.evaluate(["process": by, "event": event], now: at)?.1 }
+    func ev(_ by: [String: Any], _ event: [String: Any], at: Date = now) -> Verdict? { noted(t.evaluate(["process": by, "event": event], now: at)?.1) }
     func signal(_ sig: Int32, to target: [String: Any]) -> [String: Any] { ["signal": ["sig": Int(sig), "target": target]] }
     func changed(_ path: String) -> [String: Any] { ["close": ["modified": true, "target": ["path": path]]] }
     func rename(_ from: String, into dir: String, _ name: String) -> [String: Any] {
@@ -1268,12 +1469,80 @@ func selftest() -> Never {
     precondition(clean && hasACL(log), "an access list is noticed")
     try? FileManager.default.removeItem(atPath: log)
 
+    // The rules no check above sets off, each with something innocent beside it
+    func any(_ event: [String: Any]) -> Verdict? { noted(e.evaluate(["process": proc("/usr/libexec/x", platform: true), "event": event])?.1) }
+    precondition(exec("/usr/bin/osascript", ["osascript", "-e", "tell application \"Finder\" to duplicate (every file of folder \"Documents\") to folder \"x\""])?.rule == "finder-file-grab"
+                 && exec("/usr/bin/osascript", ["osascript", "-e", "tell application \"Finder\" to activate"]) == nil, "Finder copying your files, not Finder coming forward")
+    precondition(exec("/usr/bin/killall", ["killall", "Terminal"])?.rule == "terminal-killed" && exec("/usr/bin/killall", ["killall", "Dock"]) == nil)
+    precondition(exec("/usr/sbin/spctl", ["spctl", "--master-disable"])?.rule == "gatekeeper-off" && exec("/usr/sbin/spctl", ["spctl", "--status"]) == nil)
+    let added: [String: Any] = ["btm_launch_item_add": ["executable_path": "/tmp/.agent", "item": ["item_url": "file:///Users/u/Library/LaunchAgents/x.plist"]]]
+    let calculator: [String: Any] = ["btm_launch_item_add": ["executable_path": "/System/Applications/Calculator.app/Contents/MacOS/Calculator", "item": [:]]]
+    precondition(any(added)?.severity == .high && any(calculator)?.severity == .medium, "a hidden startup item weighs more than Apple's")
+    precondition(any(["xp_malware_detected": ["malware_identifier": "OSX.Test", "detected_path": "/tmp/x"]])?.rule == "xprotect"
+                 && any(["gatekeeper_user_override": ["file": ["path": "/Users/u/Downloads/x.app"]]])?.rule == "gatekeeper-override"
+                 && any(["od_create_user": ["user_name": "support"]])?.rule == "new-user"
+                 && any(["screensharing_attach": ["source_address": "203.0.113.9"]])?.rule == "screen-sharing")
+    precondition(raised == Set(Engine.did.keys), "every rule has plain words and a check (no words: \(raised.subtracting(Engine.did.keys).sorted()), untested: \(Set(Engine.did.keys).subtracting(raised).sorted()))")
+
+    // Storyline: arguments as macOS stores them, never the environment after them
+    let stored: [UInt8] = [3, 0, 0, 0] + Array("/bin/zsh".utf8) + [0, 0, 0, 0] + Array("zsh\0-c\0echo hi\0HOME=/Users/u\0SECRET=x\0".utf8)
+    precondition(procArgs(stored) == ["zsh", "-c", "echo hi"] && procArgs([1, 0]) == [], "arguments are read, the environment isn't")
+    // Secrets-looking values are masked; ordinary arguments are kept as they are
+    precondition(masked(["dscl", ".", "authonly", "u", "hunter2"]) == ["dscl", ".", "authonly", "u", "•••"], "the password dscl tests")
+    let c = masked(["curl", "-u", "me:pw", "-H", "Authorization: Bearer abc.def", "https://a:b@x.example/p?token=abc&x=1", "--password", "pw2", "--api-key=k"])
+    precondition(c == ["curl", "-u", "me:•••", "-H", "Authorization: Bearer •••", "https://a:•••@x.example/p?token=•••&x=1", "--password", "•••", "--api-key=•••"], "curl's secrets (\(c))")
+    precondition(masked(["aws", "--key", "AKIAABCDEFGHIJKLMNOP", "ghp_abcdefghijklmnopqrstuvwxyz0123456789"]) == ["aws", "--key", "•••", "•••"], "token shapes")
+    precondition(masked(["security", "add-generic-password", "-s", "x", "-w", "pw"]).last == "•••"
+                 && masked(["security", "find-generic-password", "-wa", "Chrome Safe Storage"]).last == "Chrome Safe Storage", "a password being stored, not the name of one being read")
+    let plain = [["swift", "build", "-c", "release"], ["shasum", "-a", "256", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+                 ["git", "clone", "https://github.com/apple/swift.git"], ["open", "/Users/u/Library/Application Support/SomeLongAppName1234567890ABCDEF/x"],
+                 ["osascript", "-e", "display dialog \"Update\" default answer \"\" with hidden answer"]]
+    for a in plain { precondition(masked(a) == a, "kept as is: \(a)") }
+    let long = masked(["x"] + Array(repeating: String(repeating: "a", count: 300), count: 50))
+    precondition(long.count < 10 && long.last?.hasPrefix("…and ") == true && long.allSatisfy { $0.count <= 161 }, "long arguments are cut short (\(long.count))")
+    let straddling = masked(["sh", "-c", String(repeating: "echo hi; ", count: 16) + "curl -H 'x: ghp_abcdefghijklmnopqrstuvwxyz0123456789' https://x.example"])
+    precondition(!straddling.joined().contains("ghp_abcdefghij") && straddling[2].hasPrefix("echo hi; echo hi;") && straddling[2].hasSuffix("…"),
+                 "a token across the cut is masked, not half kept (\(straddling))")
+
+    // Where a program came from: on the file itself, or on the app it's inside
+    let dl = FileManager.default.temporaryDirectory.appending(path: "deadfalld-selftest-\(getpid()).app").path
+    try! FileManager.default.createDirectory(atPath: dl + "/Contents/MacOS", withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(atPath: dl) }
+    FileManager.default.createFile(atPath: dl + "/Contents/MacOS/x", contents: Data())
+    let stamp = "0083;675a1b2c;Safari;6A0D8C1E-6C24-4F2B-9D3B-2D5E1B3C4F5A"
+    let froms = try! PropertyListSerialization.data(fromPropertyList: ["https://me:pw@evil.example/a.dmg?token=abc", "https://evil.example/"], format: .binary, options: 0)
+    _ = stamp.withCString { setxattr(dl, "com.apple.quarantine", $0, strlen($0), 0, 0) }
+    _ = froms.withUnsafeBytes { setxattr(dl, "com.apple.metadata:kMDItemWhereFroms", $0.baseAddress, froms.count, 0, 0) }
+    let origin = downloadOrigin(dl + "/Contents/MacOS/x")
+    precondition(origin.quarantine == stamp && origin.from == "https://me:•••@evil.example/a.dmg?token=•••", "download origin, with its secrets masked (\(origin))")
+    precondition(downloadOrigin(selfExe).quarantine == nil, "something built here wasn't downloaded")
+
+    // The live chain of this self-test: launchd first, this program last, with its arguments
+    let mine = storyline(Proc(pid: getpid(), exe: selfExe))
+    let last = mine.chain.last ?? [:]
+    precondition(storyline(Proc(pid: getpid(), exe: selfExe)).chain.map { $0["pid"] as? Int } == mine.chain.map { $0["pid"] as? Int }, "a second catch reads the same chain")
+    precondition(mine.chain.first?["pid"] as? Int == 1 && last["pid"] as? Int == Int(getpid()) && (last["args"] as? [String])?.contains("--selftest") == true
+                 && last["started"] != nil && last["signer"] != nil && mine.chain.count >= 3 && mine.responsible == nil,
+                 "the chain runs from launchd to the program caught (\(mine.chain.map { "\($0["pid"] ?? "?") \($0["name"] ?? "?")" }))")
+    // A tool that already exited is told from the event, and the walk goes on from its parent; the responsible app is kept apart
+    let gone = storyline(Proc(["audit_token": ["pid": 99_999_9], "executable": ["path": "/tmp/gone-tool"], "is_platform_binary": false,
+                               "ppid": Int(getpid()), "responsible_audit_token": ["pid": Int(getppid())]]))
+    precondition(gone.chain.last?["gone"] as? Bool == true && gone.chain.last?["name"] as? String == "gone-tool"
+                 && gone.chain.dropLast().last?["pid"] as? Int == Int(getpid()) && gone.responsible == nil, "an exited tool keeps its place in the chain")
+    let behalf = storyline(Proc(["audit_token": ["pid": 99_999_9], "executable": ["path": "/tmp/gone-tool"], "responsible_audit_token": ["pid": Int(getpid())]]))
+    precondition(behalf.chain.count == 1 && behalf.responsible?["pid"] as? Int == Int(getpid()), "the app responsible for it, when it isn't a parent")
+
     print("deadfalld selftest: all checks passed")
     exit(0)
 }
 
 let cfg = Config(CommandLine.arguments)
 if cfg.selftest { selftest() }
+if cfg.listRules {
+    // Every rule and its plain words, so the app's self-test can check each has an outcome and a recovery checklist.
+    print(String(decoding: try! JSONSerialization.data(withJSONObject: Engine.did, options: [.sortedKeys]), as: UTF8.self))
+    exit(0)
+}
 if cfg.checkConfig {
     // Prints the settings as parsed, so the app's self-test can prove both sides read the arguments the same way.
     let d: [String: Any] = ["decoys": cfg.decoys.sorted(), "trusted": cfg.trusted.map { [$0.path, $0.team] },

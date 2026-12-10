@@ -17,6 +17,8 @@ final class Integrations {
         var severity: String = ""
         var action: String = ""
         var date = Date()
+        /// The programs that led to it, one per line; empty when the helper didn't record them.
+        var story = ""
     }
 
     private let defaults = UserDefaults.standard
@@ -24,7 +26,7 @@ final class Integrations {
     /// Called for every catch. Never throws or blocks: a broken integration must not get in the way of protection.
     func report(_ c: Catch) {
         if let name = shortcutName { Self.runShortcut(name, with: c) }
-        if telegramReady { Task { _ = await sendTelegram("🪤 \(c.title)\n\(c.detail)" + (c.program.isEmpty ? "" : "\n\(c.program)")) } }
+        if telegramReady { Task { _ = await sendTelegram(Self.message(c)) } }
         if let folder = obsidianFolder { try? Self.writeNote(c, in: URL(filePath: folder)) }
     }
 
@@ -67,6 +69,11 @@ final class Integrations {
         didSet { defaults.set(telegramBot, forKey: "telegramBot") }
     }
     var telegramReady: Bool { !telegramChat.isEmpty && Secrets.get("telegram") != nil }
+
+    /// A catch as a Telegram message, which holds 4,096 characters at most.
+    nonisolated static func message(_ c: Catch) -> String {
+        "🪤 \(c.title)\n\(c.detail)" + (c.program.isEmpty ? "" : "\n\(c.program)") + (c.story.isEmpty ? "" : "\n\nHow it started:\n" + String(c.story.prefix(3000)))
+    }
 
     nonisolated static func validToken(_ t: String) -> Bool { t.range(of: #"^\d{5,}:[A-Za-z0-9_-]{30,}$"#, options: .regularExpression) != nil }
 
@@ -140,6 +147,7 @@ final class Integrations {
         props.append("tags: [deadfall]")
         let body = "---\n" + props.joined(separator: "\n") + "\n---\n\n# \(c.title)\n\n\(c.detail)\n"
             + (c.program.isEmpty ? "" : "\nProgram: `\(c.program)`\n")
+            + (c.story.isEmpty ? "" : "\n## How it started\n\n\(c.story)\n")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try body.write(to: url, atomically: true, encoding: .utf8)
         return url
