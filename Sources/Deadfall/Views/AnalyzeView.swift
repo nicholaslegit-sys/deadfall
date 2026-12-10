@@ -7,6 +7,8 @@ struct AnalyzeView: View {
     @State private var choosing = false
     @State private var confirming = false
     @State private var hasKey = Secrets.get("virustotal") != nil
+    @State private var removing = false
+    @State private var removed: String?
 
     var body: some View {
         let a = model.analyzer
@@ -23,6 +25,7 @@ struct AnalyzeView: View {
             } else {
                 Page(title: "Look inside an app before you trust it.",
                      subtitle: "Deadfall reads who signed it, whether anyone changed it since, what it installed and where it came from. Nothing leaves your Mac unless you ask.") {
+                    if let removed { Text(removed).font(.headline).foregroundStyle(Palette.lichen) }
                     dropZone
                 }
             }
@@ -35,6 +38,10 @@ struct AnalyzeView: View {
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.applicationBundle]) { result in
             if case .success(let url) = result { model.analyzing = url }
         }
+        .sheet(isPresented: $removing) {
+            if let r = a.report { RemoveSheet(report: r) { removed = $0; model.analyzing = nil } }
+        }
+        .onChange(of: model.analyzing) { if $1 != nil { removed = nil } }
     }
 
     private var dropZone: some View {
@@ -133,6 +140,15 @@ struct AnalyzeView: View {
                 Button("Run it in the cage") { _ = model.cage.open(r.app); model.selection = .cage }.buttonStyle(.glassProminent)
             }
         }
+
+        SectionTitle(text: "Remove it")
+        Ledger {
+            let refusal = Uninstall.refusal(app: r.app, bundleID: r.bundleID, signer: r.main.signer)
+            LedgerRow(symbol: "trash.fill", tint: Palette.flare, title: "Remove it and what it left",
+                      value: refusal ?? "The app, its helpers, settings, caches and containers, all to the Trash. You pick what goes.") {
+                Button("Remove…") { removing = true }.buttonStyle(.glass).disabled(refusal != nil)
+            }
+        }
     }
 
     private func header(_ r: Analysis.Report, caught: Int) -> some View {
@@ -151,6 +167,13 @@ struct AnalyzeView: View {
                 HStack {
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([r.app]) }.buttonStyle(.glass)
                     Button("Choose another…") { choosing = true }.buttonStyle(.glass)
+                    if Uninstall.refusal(app: r.app, bundleID: r.bundleID, signer: r.main.signer) == nil {
+                        if r.level == .bad {
+                            Button("Remove…") { removing = true }.buttonStyle(.glassProminent).tint(Palette.flare)
+                        } else {
+                            Button("Remove…") { removing = true }.buttonStyle(.glass)
+                        }
+                    }
                 }
                 .padding(.top, 6)
             }
@@ -288,6 +311,82 @@ struct AnalyzeView: View {
         case .apple, .appStore, .developerID(true): Palette.lichen
         case .developerID(false), .development: Palette.brass
         default: Palette.flare
+        }
+    }
+}
+
+/// AppCleaner's job: the app and everything it left. Ticked when Deadfall is sure it's the app's; all of it to the Trash.
+private struct RemoveSheet: View {
+    let report: Analysis.Report
+    let done: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var items: [Uninstall.Item]?
+    @State private var ticked = Set<String>()
+    @State private var working = false
+    @State private var problem: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Remove \(report.name) and what it left?").font(.title2.bold())
+            Text("Everything ticked goes to the Trash, so you can put it back until you empty it. Files found only by name may belong to another app, so they start unticked.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let items {
+                List(items) { i in
+                    HStack(alignment: .top) {
+                        Toggle(isOn: Binding(get: { ticked.contains(i.path) },
+                                             set: { if $0 { ticked.insert(i.path) } else { ticked.remove(i.path) } })) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(i.why)
+                                Text(i.path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(i.path)
+                                if i.admin { Text("Asks for your password").font(.caption).foregroundStyle(.tertiary) }
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+                        Spacer()
+                        Text(i.size.formatted(.byteCount(style: .file))).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                .frame(minHeight: 280)
+            } else {
+                ProgressView("Looking for what it left…").frame(maxWidth: .infinity, minHeight: 280)
+            }
+            if let problem { Text(problem).foregroundStyle(Palette.flare).fixedSize(horizontal: false, vertical: true) }
+            HStack {
+                let chosen = items?.filter { ticked.contains($0.path) } ?? []
+                Text("\(chosen.count) ticked, \(chosen.reduce(0) { $0 + $1.size }.formatted(.byteCount(style: .file)))").foregroundStyle(.secondary)
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Move to Trash", role: .destructive) { Task { await remove(chosen) } }
+                    .buttonStyle(.glassProminent).tint(Palette.flare).disabled(chosen.isEmpty || working)
+            }
+        }
+        .padding(24)
+        .frame(width: 640)
+        .task {
+            let (app, id, name, helpers) = (report.app, report.bundleID, report.name, report.helpers)
+            let groups = report.main.entitlements["com.apple.security.application-groups"] as? [String] ?? []
+            let found = await Task.detached { Uninstall.leftovers(app: app, bundleID: id, name: name, helpers: helpers, groups: groups) }.value
+            ticked = Set(found.filter(\.sure).map(\.path))
+            items = found
+        }
+    }
+
+    private func remove(_ chosen: [Uninstall.Item]) async {
+        working = true
+        defer { working = false }
+        problem = nil
+        if chosen.contains(where: { $0.path == report.app.standardizedFileURL.path }), !(await Uninstall.quit(report.app)) {
+            problem = "\(report.name) didn't quit. Quit it yourself, then try again."
+            return
+        }
+        let r = await Uninstall.remove(chosen)
+        let left = r.failed.isEmpty ? "" : " Still here: \(r.failed.joined(separator: ", "))."
+        if r.failed.isEmpty || !FileManager.default.fileExists(atPath: report.app.path) {
+            done("Moved \(r.moved == 1 ? "1 item" : "\(r.moved) items") of \(report.name) to the Trash." + left)
+            dismiss()
+        } else {
+            problem = (r.cancelled ? "You cancelled the password dialog, so the items that needed it stayed." : "Some items didn't move.") + left
+            items = items?.filter { FileManager.default.fileExists(atPath: $0.path) }
         }
     }
 }

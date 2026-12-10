@@ -856,6 +856,33 @@ enum SelfTest {
         }
         check(owns("com.apphousekitchen.aldente-pro.helper") && !owns("com.apphousekitchen.aldente-pro-setapp.helper"),
               "an app's helpers match by exact name, so a look-alike app's helper isn't blamed on it")
+
+        // Removing an app finds what it left by its ID; what only its name or a shared group points at starts unticked
+        let (fakeHome, fakeSystem, testApp) = (dir.appending(path: "home").path, dir.appending(path: "syslib").path, dir.appending(path: "Test.app"))
+        for p in ["Library/Application Support/com.test.app", "Library/Caches/com.test.app.helper", "Library/Caches/com.test.apphelper",
+                  "Library/Caches/com.apple.test", "Library/Application Support/Test", "Library/Group Containers/ABCDE12345.com.test", "Library/Preferences"] {
+            try? FileManager.default.createDirectory(atPath: fakeHome + "/" + p, withIntermediateDirectories: true)
+        }
+        try? FileManager.default.createDirectory(atPath: fakeSystem + "/Preferences", withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: fakeHome + "/Library/Preferences/com.test.app.plist", contents: Data())
+        FileManager.default.createFile(atPath: fakeSystem + "/Preferences/com.test.app.plist", contents: Data())
+        let agent = Analysis.Helper(label: "com.test.app.helper", plist: fakeHome + "/Library/LaunchAgents/com.test.app.helper.plist",
+                                    program: "/usr/bin/open", root: false, signer: .apple, sha: nil, sameAsBundled: nil)
+        let left = Uninstall.leftovers(app: testApp, bundleID: "com.test.app", name: "Test", helpers: [agent], groups: ["ABCDE12345.com.test"],
+                                       home: fakeHome, system: fakeSystem)
+        let short = { (items: [Uninstall.Item]) in Set(items.map { $0.path.replacingOccurrences(of: dir.path, with: "") }) }
+        check(short(left.filter(\.sure)) == ["/Test.app", "/home/Library/LaunchAgents/com.test.app.helper.plist", "/home/Library/Caches/com.test.app.helper",
+                                              "/home/Library/Application Support/com.test.app", "/home/Library/Preferences/com.test.app.plist",
+                                              "/syslib/Preferences/com.test.app.plist"]
+              && short(left.filter { !$0.sure }) == ["/home/Library/Application Support/Test", "/home/Library/Group Containers/ABCDE12345.com.test"]
+              && left.first { $0.path.hasSuffix("helper.plist") }?.job == "gui/\(getuid())/com.test.app.helper",
+              "removing an app finds its leftovers, not a look-alike's or the program its helper borrows (\(left.map { "\($0.sure ? "+" : "?")\($0.path.replacingOccurrences(of: dir.path, with: ""))" }))")
+        check(short(Uninstall.leftovers(app: testApp, bundleID: "com.apple.test", name: "", helpers: [], groups: [], home: fakeHome, system: fakeSystem)) == ["/Test.app"],
+              "an app claiming an Apple ID takes nothing of Apple's with it")
+        check(Uninstall.refusal(app: URL(fileURLWithPath: "/Applications/Safari.app"), bundleID: "com.apple.Safari", signer: .apple) != nil
+              && Uninstall.refusal(app: testApp, bundleID: "local.deadfall.app", signer: .development) != nil
+              && Uninstall.refusal(app: testApp, bundleID: "com.test.app", signer: .selfSigned("x")) == nil,
+              "macOS's own apps and Deadfall itself can't be removed")
         let weak = Analysis.weakHelpers(["a.helper": #"identifier "a.helper""#,
                                          "b.helper": #"anchor apple generic and identifier "b.helper" and certificate leaf[subject.OU] = "ABCDE12345""#])
         let clients = Analysis.authorizedClients(in: Data("x<key>SMAuthorizedClients</key><array><string>identifier \"a\"</string><string>anchor apple generic</string></array>y".utf8))
