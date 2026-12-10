@@ -499,6 +499,16 @@ enum SelfTest {
         } else { check(false, "fake internet starts") }
         check(FakeInternet.endpoint("10.0.0.5:8080") != nil && FakeInternet.endpoint("inetsim") == nil, "INetSim addresses are host:port")
 
+        // The tripped wire lines baits up in the order they tripped, counting repeats
+        let (dA, dB) = (Decoy.catalog[0], Decoy.catalog[1])
+        func trip(_ id: String, _ time: String, _ target: String) -> Incident {
+            Incident(id: id, time: time, severity: "critical", rule: "decoy", title: "T", detail: "", pid: 1, pgid: 1, scope: "",
+                     exe: "/x", team: "", platform: false, target: target, action: "frozen")
+        }
+        let tr = TripwireView.trips([trip("2", "2026-01-01T00:00:05Z", dA.path), trip("1", "2026-01-01T00:00:01Z", dB.path),
+                                     trip("3", "2026-01-01T00:00:09Z", dA.path), trip("4", "2026-01-01T00:00:12Z", "")], decoys: [dA, dB])
+        check(tr.map(\.label) == [dB.label, dA.label, "T"] && tr.map(\.hits) == [1, 2, 1], "tripped baits line up in the order they tripped (\(tr.map(\.label)))")
+
         // Integrations: what a shortcut gets, Obsidian notes, Telegram tokens
         let sc = (try? JSONSerialization.jsonObject(with: Integrations.shortcutInput(.init(title: "T", detail: "D", program: "/a b/c", rule: "decoy",
                                                                                          severity: "critical", action: "frozen")))) as? [String: String]
@@ -661,8 +671,9 @@ enum SelfTest {
         }
 
         if Bundle.main.url(forResource: "deadfalld", withExtension: nil) != nil {      // running from the built app
-            let sound = Bundle.main.url(forResource: "Tripped", withExtension: "caf").flatMap { NSSound(contentsOf: $0, byReference: true) }
-            check((0.5..<30).contains(sound?.duration ?? 0), "the caught-bait sound ships, short enough for a notification")
+            check((0.5..<30).contains(Alarm.sound(nil)?.duration ?? 0), "the caught-bait sound loads, short enough for a notification")
+            check(Alarm.appleSounds.contains("Sosumi") && Alarm.sound("Sosumi") != nil && Alarm.soundFile("Sosumi") == "Sosumi.aiff",
+                  "macOS's own alert sounds are listed and load")
         }
 
         if let helper = Bundle.main.url(forResource: "deadfalld", withExtension: nil) {

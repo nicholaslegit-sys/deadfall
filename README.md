@@ -21,7 +21,8 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
   - **Canary keys:** paste a free canarytokens.org AWS key or kubeconfig as a decoy's content. You get an email if a thief tries it, even if it got past Deadfall.
   - **Decoy rewrites:** Deadfall writes each decoy beside its spot and renames it into place, so it never opens a decoy the helper watches.
   - **When something trips:** freeze and ask (the default), freeze then end it after N minutes with no answer, alert only, or end it at once.
-  - **Alarm:** a notification, or a full-screen red alert. Either way, a catch plays Deadfall's own sound: two soft bell strikes falling a tritone, played twice. It's gentle, but it doesn't sound like good news.
+  - **Alarm:** a notification, or a full-screen red alert. Either way, a catch plays the sound you pick: Deadfall's own (two soft bell strikes falling a tritone, played twice; gentle, but it doesn't sound like good news) or one of macOS's built-in alert sounds.
+  - **Critical catches** (bait taken, a fake password prompt, ransomware) never hide behind Focus. If Apple grants Deadfall critical alerts (the `com.apple.developer.usernotifications.critical-alerts` entitlement), they arrive as critical alerts that break through Focus and mute. Until then they always get the full-screen alert, even when the alarm is set to a notification.
   - **Learning mode:** alerts only for 24 hours. Alerts about decoys, guarded files and browser stores offer **Trust this app**.
   - **Trusted apps,** such as backup tools, may read decoys, browser stores and guarded files. Trust is pinned to the developer team that signed the app.
   - **Applying:** settings reach the root helper when you apply them, with one admin password prompt.

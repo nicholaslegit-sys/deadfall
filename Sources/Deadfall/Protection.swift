@@ -284,7 +284,14 @@ final class Protection {
             Task { @MainActor in self?.poll() }
         }
         configureDownloadWatch()
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in
+            // Asked for apart, so a Mac that refuses it can't spoil the request above. Only Apple can grant it.
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .criticalAlert]) { _, _ in
+                Task { @MainActor in
+                    criticalAlertsAllowed = await UNUserNotificationCenter.current().notificationSettings().criticalAlertSetting == .enabled
+                }
+            }
+        }
         // Real files change as they're used; once a week the decoys' dates move so they keep looking lived-in.
         let week: TimeInterval = 7 * 86_400
         if -(UserDefaults.standard.object(forKey: "decoysFreshened") as? Date ?? .distantPast).timeIntervalSinceNow > week {
@@ -332,12 +339,14 @@ final class Protection {
         incidents = all.filter { $0.rule != "auto-end" }.reversed()
         for i in incidents where !seen.contains(i.id) {
             seen.insert(i.id)
-            if i.frozen && tripwire.alarm == .fullScreen && resolutions[i.id] == nil {
+            // A critical catch must not hide behind Focus: without critical alerts, it gets the full-screen alarm.
+            let critical = i.level == .critical
+            if i.frozen && resolutions[i.id] == nil && (tripwire.alarm == .fullScreen || critical && !criticalAlertsAllowed) {
                 Alarm.show(i, protection: self)
             } else if i.level >= .medium {
                 let caught = i.frozen || i.action == "ended"
                 notify(i.title, i.frozen ? "Deadfall froze it. Open Deadfall to decide what happens next."
-                                : caught ? "Deadfall ended it. " + i.detail : i.detail, caught: caught)
+                                : caught ? "Deadfall ended it. " + i.detail : i.detail, caught: caught, critical: critical)
             }
             if i.level >= .medium {
                 Integrations.shared.report(.init(title: i.title, detail: i.detail, program: i.exe, rule: i.rule, severity: i.severity,
@@ -503,11 +512,23 @@ final class Protection {
     }
 }
 
-/// `caught` plays Deadfall's own sound, made by scripts/make-sound.swift, for something it froze or ended.
-func notify(_ title: String, _ body: String, caught: Bool = false) {
+/// Whether macOS lets Deadfall send critical alerts, which break through Focus and mute. Only an entitlement Apple grants turns it on.
+@MainActor var criticalAlertsAllowed = false
+
+/// `caught` plays the alarm sound chosen in Tripwire settings, for something Deadfall froze or ended.
+/// `critical` sends it as a critical alert when macOS allows them; until then the caller shows the full-screen alarm instead.
+@MainActor func notify(_ title: String, _ body: String, caught: Bool = false, critical: Bool = false) {
     let c = UNMutableNotificationContent()
     c.title = title
     c.body = body
-    c.sound = caught ? UNNotificationSound(named: UNNotificationSoundName("Tripped.caf")) : .default
+    if critical && criticalAlertsAllowed {
+        // ponytail: untested until Apple grants com.apple.developer.usernotifications.critical-alerts and the app is signed with it
+        c.interruptionLevel = .critical
+        c.sound = .criticalSoundNamed(UNNotificationSoundName(Alarm.soundFile(Tripwire.saved.sound)), withAudioVolume: 1)
+    } else if caught {
+        Alarm.playSound()       // Deadfall plays it itself, so the sound you picked plays whichever it is, Apple's or Deadfall's
+    } else {
+        c.sound = .default
+    }
     UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
 }

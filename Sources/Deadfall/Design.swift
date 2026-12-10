@@ -353,13 +353,39 @@ struct ScoreRing: View {
 /// The overview's signature: a glowing wire strung between two stakes with the real decoys
 /// hanging from it as colored bait. When something takes the bait, the wire is drawn snapped.
 struct TripwireView: View {
-    enum Mode: Hashable { case packed, blind, armed, tripped(Int) }
+    enum Mode: Hashable { case packed, blind, armed, tripped }
 
-    let baits: [(label: String, symbol: String)]
+    struct Bait: Hashable {
+        var label: String
+        var symbol: String
+        var hits = 0
+        var date: Date?
+    }
+
+    let baits: [Bait]
+    /// What tripped, first trip first. Only drawn when `mode` is `.tripped`.
+    var trips: [Bait] = []
     let mode: Mode
 
     @State private var glint: CGFloat = -0.1
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Open incidents as baits, in the order they tripped. The same bait tripped twice is one bait with two hits.
+    static func trips(_ open: [Incident], decoys: [Decoy]) -> [Bait] {
+        var out: [Bait] = []
+        for i in open.sorted(by: { $0.date < $1.date }) {
+            let d = decoys.first { $0.path == i.target }
+            let label = d?.label ?? (i.target.isEmpty ? i.title : URL(filePath: i.target).lastPathComponent)
+            if let k = out.firstIndex(where: { $0.label == label }) { out[k].hits += 1; continue }
+            out.append(Bait(label: label, symbol: d?.symbol ?? "exclamationmark.triangle.fill", hits: 1, date: i.date))
+        }
+        return out
+    }
+
+    /// Each bait keeps its colour from the armed wire; anything that isn't a decoy is red.
+    static func hue(_ b: Bait, in all: [Bait]) -> Hue {
+        all.firstIndex { $0.label == b.label }.map { Hue(Palette.rainbow[$0 % Palette.rainbow.count]) } ?? .bad
+    }
 
     struct Wire: Shape {
         func path(in r: CGRect) -> Path {
@@ -370,70 +396,54 @@ struct TripwireView: View {
         }
     }
 
-    private func point(_ t: CGFloat, _ a: CGPoint, _ c: CGPoint, _ b: CGPoint) -> CGPoint {
+    static func point(_ t: CGFloat, _ a: CGPoint, _ c: CGPoint, _ b: CGPoint) -> CGPoint {
         let u = 1 - t
         return CGPoint(x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y)
     }
 
     var body: some View {
+        if mode == .tripped {
+            SnappedWire(trips: trips, rest: baits.filter { b in !trips.contains { $0.label == b.label } }, all: baits)
+        } else {
+            standing
+        }
+    }
+
+    private var standing: some View {
         GeometryReader { geo in
             let w = geo.size.width
             let a = CGPoint(x: 16, y: 30), b = CGPoint(x: w - 16, y: 30), c = CGPoint(x: w / 2, y: 74)
             let n = max(baits.count, 1)
             let ts = (0..<baits.count).map { CGFloat($0 + 1) / CGFloat(n + 1) }
-            let broken: Int? = if case .tripped(let i) = mode { i } else { nil }
             let live = mode == .armed
             let wireStyle = LinearGradient(colors: mode == .packed ? [Palette.dusk.opacity(0.5)] : [Palette.brass, Palette.pink, Palette.violet, Palette.cyan],
                                            startPoint: .leading, endPoint: .trailing)
 
             ZStack {
-                ForEach([a, b], id: \.x) { s in
-                    Capsule()
-                        .fill(LinearGradient(colors: [.white.opacity(0.85), Palette.dusk], startPoint: .top, endPoint: .bottom))
-                        .frame(width: 5, height: 40)
-                        .position(x: s.x, y: s.y + 4)
-                }
-
-                if let k = broken, k < ts.count {
-                    let at = point(ts[k], a, c, b)
-                    let fall = CGPoint(x: at.x, y: at.y + 58)
-                    Path { p in
-                        p.move(to: a); p.addQuadCurve(to: CGPoint(x: fall.x - 10, y: fall.y), control: CGPoint(x: at.x - 40, y: at.y + 70))
-                        p.move(to: b); p.addQuadCurve(to: CGPoint(x: fall.x + 10, y: fall.y), control: CGPoint(x: at.x + 40, y: at.y + 70))
-                    }
-                    .stroke(Palette.flare, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                    .shadow(color: Palette.flare, radius: 6)
-                } else {
+                Posts(a: a, b: b)
+                Wire()
+                    .stroke(wireStyle, style: StrokeStyle(lineWidth: live ? 2.4 : 1.8, lineCap: .round, dash: mode == .packed ? [4, 6] : []))
+                    .shadow(color: live ? Palette.pink.opacity(0.8) : .clear, radius: 6)
+                    .opacity(mode == .blind ? 0.5 : 1)
+                if live {
                     Wire()
-                        .stroke(wireStyle, style: StrokeStyle(lineWidth: live ? 2.4 : 1.8, lineCap: .round, dash: mode == .packed ? [4, 6] : []))
-                        .shadow(color: live ? Palette.pink.opacity(0.8) : .clear, radius: 6)
-                        .opacity(mode == .blind ? 0.5 : 1)
-                    if live {
-                        Wire()
-                            .trim(from: max(0, glint - 0.08), to: min(1, max(0, glint)))
-                            .stroke(.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                            .blur(radius: 1.5)
-                            .shadow(color: .white, radius: 6)
-                    }
+                        .trim(from: max(0, glint - 0.08), to: min(1, max(0, glint)))
+                        .stroke(.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        .blur(radius: 1.5)
+                        .shadow(color: .white, radius: 6)
                 }
 
                 ForEach(Array(baits.enumerated()), id: \.offset) { i, bait in
-                    let snapped = broken == i
-                    let at = point(ts[i], a, c, b)
-                    let hang = snapped ? CGPoint(x: at.x, y: at.y + 58) : at
-                    let color = Palette.rainbow[i % Palette.rainbow.count]
-                    if !snapped && broken == nil {
-                        Path { p in p.move(to: at); p.addLine(to: CGPoint(x: at.x, y: at.y + 18)) }
-                            .stroke(.white.opacity(mode == .packed ? 0.25 : 0.6), lineWidth: 1)
-                    }
-                    IconTile(symbol: bait.symbol, hue: snapped ? .bad : Hue(color), size: 34)
+                    let at = Self.point(ts[i], a, c, b)
+                    Path { p in p.move(to: at); p.addLine(to: CGPoint(x: at.x, y: at.y + 18)) }
+                        .stroke(.white.opacity(mode == .packed ? 0.25 : 0.6), lineWidth: 1)
+                    IconTile(symbol: bait.symbol, hue: Hue(Palette.rainbow[i % Palette.rainbow.count]), size: 34)
                         .opacity(mode == .packed ? 0.55 : mode == .blind ? 0.75 : 1)
                         .saturation(mode == .packed ? 0.6 : 1)
-                        .rotationEffect(.degrees(snapped ? 18 : 0))
-                        .position(x: hang.x, y: hang.y + (snapped ? 16 : 36))
+                        .position(x: at.x, y: at.y + 36)
                         .help(bait.label)
                         .accessibilityElement()
-                        .accessibilityLabel(bait.label + (snapped ? ", touched" : ""))
+                        .accessibilityLabel(bait.label)
                 }
             }
         }
@@ -442,6 +452,220 @@ struct TripwireView: View {
             guard mode == .armed, !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 2.6).delay(0.4).repeatForever(autoreverses: false)) { glint = 1.1 }
         }
+    }
+}
+
+private struct Posts: View {
+    let a: CGPoint, b: CGPoint
+    var body: some View {
+        ForEach([a, b], id: \.x) { s in
+            Capsule()
+                .fill(LinearGradient(colors: [.white.opacity(0.85), Palette.dusk], startPoint: .top, endPoint: .bottom))
+                .frame(width: 5, height: 40)
+                .position(x: s.x, y: s.y + 4)
+        }
+    }
+}
+
+/// The wire pulls taut under the first bait that tripped, snaps with a spark, and everything drops.
+/// What tripped lands in the order it tripped; everything untouched slides up behind it into a counted pile.
+/// Click the first bait to see it again.
+private struct SnappedWire: View {
+    let trips: [TripwireView.Bait]
+    let rest: [TripwireView.Bait]
+    let all: [TripwireView.Bait]
+
+    @State private var start = Date()
+    @State private var settled = false
+    @State private var showPile = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private let snapAt = 0.55, fall = 0.6, ground: CGFloat = 110, size: CGFloat = 34
+
+    var body: some View {
+        TimelineView(.animation(paused: settled || reduceMotion)) { ctx in
+            let t = reduceMotion ? 10 : ctx.date.timeIntervalSince(start)
+            GeometryReader { geo in scene(t, width: geo.size.width) }
+        }
+        .frame(height: 140)
+        .task(id: start) {
+            settled = false
+            try? await Task.sleep(for: .seconds(3.4))
+            settled = true      // the last frame is the resting one; no redraws while you read the page
+        }
+    }
+
+    private struct Placed { var x: CGFloat, y: CGFloat, angle: Double, red: Double, hanging: Bool }
+
+    private func scene(_ t: Double, width w: CGFloat) -> some View {
+        let order = trips + rest
+        let a = CGPoint(x: 16, y: 30), b = CGPoint(x: w - 16, y: 30), c = CGPoint(x: w / 2, y: 74)
+        let n = CGFloat(max(order.count, 1))
+        let slot = { (i: Int) in TripwireView.point(CGFloat(i + 1) / (n + 1), a, c, b) }
+        let spacing = (w - 32) / (n + 1)
+        let pileX = slot(max(trips.count, 1) - 1).x + max(size + 12, min(spacing, 84))
+
+        // The wire, pulled down under the first bait until it snaps
+        let t0 = 1 / (n + 1)
+        let sink = 16 * ease(t / snapAt) * ease(t / snapAt)
+        let p = CGPoint(x: slot(0).x, y: slot(0).y + sink)
+        let u = t - snapAt
+        let s = u < 0 ? 0 : 1 - exp(-4.5 * u) * cos(11 * u)       // recoil: whips past, then settles
+        let leftEnd = mix(p, CGPoint(x: a.x + 30, y: ground + 14), s), leftCtl = mix(mix(a, c, t0), CGPoint(x: a.x + 2, y: ground + 8), s)
+        let rightEnd = mix(p, CGPoint(x: p.x + 42, y: ground + 14), s), rightCtl = mix(mix(c, b, t0), CGPoint(x: b.x - 26, y: ground + 16), s)
+
+        func place(_ i: Int) -> Placed {
+            let home = slot(i)
+            let pile = i - trips.count                            // < 0 for baits that tripped
+            let release = snapAt + 0.07 * Double(i)              // the wire goes slack outward from the break
+            let v = t - release
+            if v < 0 {
+                let shake = i == 0 ? sin(t * 75) * 2.6 * min(1, t / snapAt) : 0
+                return Placed(x: home.x + shake, y: home.y + 36 + (i == 0 ? sink : sink * 0.3), angle: 0, red: 0, hanging: true)
+            }
+            let drop = bounce(v / fall)
+            let y = home.y + 36 + (ground - home.y - 36) * drop
+            if pile < 0 {
+                let tilt = i == 0 ? -13.0 : (i % 2 == 0 ? -5 : 6)
+                return Placed(x: home.x + (i == 0 ? 6 * ease(v / fall) : 0), y: y, angle: tilt * ease(v / fall), red: ease(v / 0.3), hanging: false)
+            }
+            let k = min(pile, 4)
+            let slide = ease((v - fall - 0.05 * Double(pile)) / 0.5)
+            let tilt = [-9.0, 6, -4, 8, 0][k]
+            return Placed(x: home.x + (pileX + CGFloat(k) * 8 - home.x) * slide, y: y, angle: tilt * slide, red: 0, hanging: false)
+        }
+
+        return ZStack {
+            Posts(a: a, b: b)
+
+            if u < 0 {
+                Path { q in q.move(to: a); q.addQuadCurve(to: p, control: mix(a, c, t0)); q.addQuadCurve(to: b, control: mix(c, b, t0)) }
+                    .stroke(LinearGradient(colors: [Palette.brass, Palette.pink, Palette.violet, Palette.cyan], startPoint: .leading, endPoint: .trailing),
+                            style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+                    .shadow(color: Palette.pink.opacity(0.4 + 0.6 * ease(t / snapAt)), radius: 6)
+            } else {
+                Path { q in
+                    q.move(to: a); q.addQuadCurve(to: leftEnd, control: leftCtl)
+                    q.move(to: b); q.addQuadCurve(to: rightEnd, control: rightCtl)
+                }
+                .stroke(Palette.flare, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                .shadow(color: Palette.flare, radius: 6)
+                if u < 0.45 { Spark(at: p, progress: u / 0.45) }
+            }
+
+            // Strings for whatever still hangs
+            Path { q in
+                for i in order.indices where place(i).hanging {
+                    let at = place(i)
+                    q.move(to: CGPoint(x: at.x, y: at.y - 36)); q.addLine(to: CGPoint(x: at.x, y: at.y - size / 2))
+                }
+            }
+            .stroke(.white.opacity(0.6), lineWidth: 1)
+
+            // The pile first, so what tripped lands in front of it
+            ForEach(Array(rest.enumerated()).reversed(), id: \.offset) { j, bait in
+                let at = place(trips.count + j)
+                IconTile(symbol: bait.symbol, hue: TripwireView.hue(bait, in: all), size: size)
+                    .saturation(0.75)
+                    .rotationEffect(.degrees(at.angle))
+                    .position(x: at.x, y: at.y)
+            }
+            if !rest.isEmpty {
+                let front = place(trips.count)
+                Count(n: rest.count, tint: Palette.dusk)
+                    .opacity(ease((t - snapAt - 0.9 - 0.07 * Double(trips.count)) / 0.3))
+                    .position(x: front.x + size / 2 + 2, y: front.y - size / 2 - 2)
+                Color.clear
+                    .frame(width: size + 46, height: size + 16)
+                    .contentShape(Rectangle())
+                    .onHover { showPile = $0 }
+                    .popover(isPresented: $showPile, arrowEdge: .bottom) { pileList }
+                    .position(x: pileX + 16, y: ground)
+                    .accessibilityElement()
+                    .accessibilityLabel("\(rest.count) untouched: " + rest.map(\.label).joined(separator: ", "))
+            }
+
+            ForEach(Array(trips.enumerated()).reversed(), id: \.offset) { i, bait in
+                let at = place(i)
+                ZStack {
+                    IconTile(symbol: bait.symbol, hue: TripwireView.hue(bait, in: all), size: size)
+                    IconTile(symbol: bait.symbol, hue: .bad, size: size).opacity(at.red)
+                }
+                .shadow(color: Palette.flare.opacity(at.red * 0.7), radius: 8)
+                .rotationEffect(.degrees(at.angle))
+                .overlay(alignment: .topTrailing) { if bait.hits > 1 { Count(n: bait.hits, tint: Palette.flare).offset(x: 8, y: -8) } }
+                .position(x: at.x, y: at.y)
+                .onTapGesture { if i == 0 { start = .now } }
+                .help(bait.label + (bait.date.map { ", tripped \($0.relative)" } ?? "") + (bait.hits > 1 ? ", \(bait.hits) times" : ""))
+                .accessibilityElement()
+                .accessibilityLabel("\(bait.label), tripped" + (bait.hits > 1 ? " \(bait.hits) times" : ""))
+            }
+        }
+    }
+
+    private var pileList: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Untouched").font(.headline)
+            ForEach(rest, id: \.label) { bait in
+                HStack(spacing: 8) {
+                    IconTile(symbol: bait.symbol, hue: TripwireView.hue(bait, in: all), size: 20)
+                    Text(bait.label)
+                }
+            }
+        }
+        .padding(14)
+    }
+
+    private func mix(_ p: CGPoint, _ q: CGPoint, _ k: Double) -> CGPoint { CGPoint(x: p.x + (q.x - p.x) * k, y: p.y + (q.y - p.y) * k) }
+    private func ease(_ x: Double) -> Double { let x = min(max(x, 0), 1); return x * x * (3 - 2 * x) }
+    private func bounce(_ x: Double) -> Double {       // falls, bounces twice, rests
+        let x = min(max(x, 0), 1)
+        if x < 1 / 2.75 { return 7.5625 * x * x }
+        if x < 2 / 2.75 { let y = x - 1.5 / 2.75; return 7.5625 * y * y + 0.75 }
+        if x < 2.5 / 2.75 { let y = x - 2.25 / 2.75; return 7.5625 * y * y + 0.9375 }
+        let y = x - 2.625 / 2.75; return 7.5625 * y * y + 0.984375
+    }
+}
+
+/// The flash where the wire breaks: a ring and ten sparks flying out.
+private struct Spark: View {
+    let at: CGPoint
+    let progress: Double
+    var body: some View {
+        let e = 1 - (1 - progress) * (1 - progress)
+        ZStack {
+            Circle().stroke(.white.opacity((1 - e) * 0.7), lineWidth: 2).frame(width: 8 + 70 * e, height: 8 + 70 * e)
+            Path { q in
+                for k in 0..<10 {
+                    let angle = Double(k) * .pi / 5 + 0.3
+                    let r0 = 4 + 30 * e, r1 = r0 + 12 * (1 - e)
+                    q.move(to: CGPoint(x: cos(angle) * r0, y: sin(angle) * r0))
+                    q.addLine(to: CGPoint(x: cos(angle) * r1, y: sin(angle) * r1))
+                }
+            }
+            .stroke(Palette.flare, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            .offset(x: 40, y: 40)
+            .frame(width: 80, height: 80)
+            .opacity(1 - progress)
+        }
+        .shadow(color: .white, radius: 4)
+        .position(at)
+        .allowsHitTesting(false)
+    }
+}
+
+/// A tiny count in a tile's corner.
+private struct Count: View {
+    let n: Int
+    let tint: Color
+    var body: some View {
+        Text("\(n)")
+            .font(.system(size: 10, weight: .bold).monospacedDigit())
+            .foregroundStyle(.white)
+            .padding(.horizontal, 5)
+            .frame(minWidth: 17, minHeight: 17)
+            .background(Capsule().fill(tint))
+            .overlay(Capsule().strokeBorder(.white.opacity(0.7), lineWidth: 1))
     }
 }
 

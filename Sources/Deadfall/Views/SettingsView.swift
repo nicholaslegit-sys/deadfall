@@ -68,9 +68,22 @@ private struct TripwireSettings: View {
                         Text("Notification").tag(Tripwire.Alarm.notification)
                         Text("Full-screen red alert").tag(Tripwire.Alarm.fullScreen)
                     }
-                    Button("Play sound", systemImage: "speaker.wave.2.fill") { NSSound(named: "Tripped")?.play() }.labelStyle(.iconOnly)
-                        .help("The sound Deadfall plays when it catches something")
                     Button("Preview full screen") { Alarm.show(Alarm.sample, protection: p, preview: true) }
+                }
+                HStack {
+                    Picker("Sound", selection: $p.tripwire.sound) {
+                        Text("Deadfall").tag(String?.none)
+                        Divider()
+                        ForEach(Alarm.appleSounds, id: \.self) { Text($0).tag(String?.some($0)) }
+                    }
+                    .onChange(of: t.sound) { Alarm.playSound() }
+                    Button("Play sound", systemImage: "speaker.wave.2.fill") { Alarm.playSound() }.labelStyle(.iconOnly)
+                        .help("The sound Deadfall plays when it catches something")
+                }
+                if t.alarm == .notification {
+                    Text(criticalAlertsAllowed ? "Critical catches, like something taking the bait, come as critical alerts that break through Focus and mute."
+                         : "Critical catches, like something taking the bait, still get the full-screen alert, so Focus can't hide them. macOS only lets notifications break through once Apple grants Deadfall critical alerts.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             } footer: {
                 Text(t.response == .alert ? "Nothing is frozen. You get an alert and decide yourself."

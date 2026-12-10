@@ -96,10 +96,10 @@ struct OverviewView: View {
 
     private var snares: some View {
         let p = model.protection
-        let baits = (p.state == .off ? p.enabledDecoys.filter(\.placeable) : p.activeDecoys).map { ($0.label, $0.symbol) }
-        let tripped = p.open.first
-        let index = tripped.flatMap { i in p.activeDecoys.firstIndex { $0.path == i.target } } ?? baits.count / 2
-        let mode: TripwireView.Mode = tripped != nil ? .tripped(index) : p.state == .on ? .armed : p.state == .off ? .packed : .blind
+        let baits = (p.state == .off ? p.enabledDecoys.filter(\.placeable) : p.activeDecoys).map { TripwireView.Bait(label: $0.label, symbol: $0.symbol) }
+        let trips = TripwireView.trips(p.open, decoys: p.decoys)
+        let tripped: Incident? = p.open.first
+        let mode: TripwireView.Mode = tripped != nil ? .tripped : p.state == .on ? .armed : p.state == .off ? .packed : .blind
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Tripwire").font(.display(17, .semibold))
@@ -108,7 +108,8 @@ struct OverviewView: View {
                     .font(.caption.weight(.semibold)).padding(.horizontal, 10).padding(.vertical, 4)
                     .background(Capsule().fill((mode == .armed ? Palette.lichen : tripped != nil ? Palette.flare : Palette.dusk).opacity(0.25)))
             }
-            TripwireView(baits: baits, mode: mode).id(mode)
+            TripwireView(baits: baits, trips: trips, mode: mode)
+                .id(["\(mode)"] + trips.map { "\($0.label)\($0.hits)" })     // a new catch snaps the wire again
         }
         .padding(18)
         .glassEffect(.regular.tint(.white.opacity(0.02)), in: .rect(cornerRadius: 24))

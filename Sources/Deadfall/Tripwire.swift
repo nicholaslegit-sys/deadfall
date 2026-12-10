@@ -105,6 +105,8 @@ struct Tripwire: Codable, Equatable {
     var learnUntil: Date?
     var alarm = Alarm.notification
     var canaries: [String: String] = [:]
+    /// The alarm sound: nil for Deadfall's own, or the name of one of macOS's (Sosumi, Basso…). Optional so older settings still load.
+    var sound: String?
 
     static var saved: Tripwire {
         UserDefaults.standard.data(forKey: "tripwire").flatMap { try? JSONDecoder().decode(Tripwire.self, from: $0) } ?? Tripwire()
@@ -160,6 +162,30 @@ private final class AlarmPanel: NSPanel {
 enum Alarm {
     private static var panel: NSPanel?
 
+    private static var playing: NSSound?
+
+    /// macOS's own alert sounds, by name.
+    nonisolated static var appleSounds: [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: "/System/Library/Sounds")) ?? [])
+            .filter { $0.hasSuffix(".aiff") }.map { String($0.dropLast(5)) }.sorted()
+    }
+
+    /// nil is Deadfall's own sound, loaded by URL: NSSound(named:) never finds it, because name lookup skips .caf files.
+    nonisolated static func sound(_ name: String?) -> NSSound? {
+        guard let name else { return Bundle.main.url(forResource: "Tripped", withExtension: "caf").flatMap { NSSound(contentsOf: $0, byReference: true) } }
+        return NSSound(named: name)
+    }
+
+    /// The sound's file name, as a notification asks for it.
+    nonisolated static func soundFile(_ name: String?) -> String { name.map { "\($0).aiff" } ?? "Tripped.caf" }
+
+    /// Plays the sound chosen in Tripwire settings. Kept until it finishes, or it would stop as soon as it started.
+    static func playSound() {
+        playing?.stop()
+        playing = sound(Tripwire.saved.sound)
+        playing?.play()
+    }
+
     /// Covers the screen in red until you choose. `preview` shows it without touching any process.
     static func show(_ i: Incident, protection: Protection, preview: Bool = false) {
         dismiss()
@@ -177,7 +203,7 @@ enum Alarm {
         w.setFrame(screen.frame, display: true)
         w.makeKeyAndOrderFront(nil)
         NSApp.activate()
-        NSSound(named: "Tripped")?.play()
+        playSound()
         panel = w
     }
 
