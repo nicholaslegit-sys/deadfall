@@ -43,24 +43,88 @@ struct HardeningView: View {
 
 struct NetworkView: View {
     @Environment(AppModel.self) private var model
+    @State private var tab = Tab.ports
+    @State private var clearing = false
+
+    enum Tab: String, CaseIterable { case ports = "Open ports", connections = "Connections", history = "History" }
 
     var body: some View {
         let a = model.audits
-        let exposed = a.listeners.filter(\.exposed)
-        Page(title: exposed.isEmpty ? "Nothing here answers your network." :
-                (exposed.count == 1 ? "One program accepts connections from your network." : "\(spelled(exposed.count)) programs accept connections from your network."),
-             subtitle: "Anyone on the same Wi-Fi can reach these. Programs limited to this Mac are listed after them.") {
-            Ledger {
-                ForEach(a.listeners) { l in
-                    LedgerRow(symbol: l.exposed ? "wifi.exclamationmark" : "desktopcomputer", tint: l.exposed ? Palette.brass : Palette.lichen,
-                              title: "\(l.process) on port \(l.port)",
-                              value: (l.exposed ? "Open to your network. " + advice(l) : "This Mac only.") + (l.path.isEmpty ? "" : "\n\(l.path)")) {
-                        Text(l.address).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+        Group {
+            switch tab {
+            case .ports:
+                let exposed = a.listeners.filter(\.exposed)
+                Page(title: exposed.isEmpty ? "Nothing here answers your network." :
+                        (exposed.count == 1 ? "One program accepts connections from your network." : "\(spelled(exposed.count)) programs accept connections from your network."),
+                     subtitle: "Anyone on the same Wi-Fi can reach these. Programs limited to this Mac are listed after them.") {
+                    picker
+                    Ledger {
+                        ForEach(a.listeners) { l in
+                            LedgerRow(symbol: l.exposed ? "wifi.exclamationmark" : "desktopcomputer", tint: l.exposed ? Palette.brass : Palette.lichen,
+                                      title: "\(l.process) on port \(l.port)",
+                                      value: (l.exposed ? "Open to your network. " + advice(l) : "This Mac only.") + (l.path.isEmpty ? "" : "\n\(l.path)")) {
+                                Text(l.address).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
+                        }
+                    }
+                    Button("Check again") { Task { await a.refreshAll() } }.buttonStyle(.glass).disabled(a.loading)
+                }
+            case .connections:
+                let programs = Dictionary(grouping: a.connections, by: \.owner).sorted { $0.value[0].process.lowercased() < $1.value[0].process.lowercased() }
+                Page(title: programs.isEmpty ? "Nothing is talking to the internet right now." :
+                        (programs.count == 1 ? "One program is connected to the internet." : "\(spelled(programs.count)) programs are connected to the internet."),
+                     subtitle: "Live connections from programs running as you, checked every 15 seconds. macOS's own services and connections inside this Mac aren't shown.") {
+                    picker
+                    Ledger {
+                        ForEach(programs, id: \.key) { owner, conns in
+                            let ports = Set(conns.map(\.port)).sorted { (Int($0) ?? 0) < (Int($1) ?? 0) }
+                            LedgerRow(symbol: "arrow.up.right", tint: Palette.lichen,
+                                      title: "\(conns[0].process), \(conns.count == 1 ? "one connection" : "\(conns.count) connections")",
+                                      value: conns.prefix(6).map { "\($0.remote) (\($0.proto))" }.joined(separator: "\n")
+                                        + (conns.count > 6 ? "\nand \(conns.count - 6) more" : "") + (owner.hasPrefix("/") ? "\n\(owner)" : "")) {
+                                Text(ports.count == 1 ? "Port \(ports[0])" : "Ports \(ports.prefix(4).joined(separator: ", "))\(ports.count > 4 ? "…" : "")")
+                                    .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
+                        }
+                    }
+                    Button("Check again") { Task { await a.pollNetwork() } }.buttonStyle(.glass)
+                }
+            case .history:
+                Page(title: a.signals == 0 ? "No network signals yet." : a.signals == 1 ? "One network signal so far." : "\(a.signals.formatted()) network signals so far.",
+                     subtitle: "Every connection and open port Deadfall has seen, newest first. One that opens and closes between checks can be missed.") {
+                    HStack {
+                        picker
+                        Spacer()
+                        Button("Clear all", role: .destructive) { clearing = true }.buttonStyle(.glass).disabled(a.signals == 0)
+                    }
+                    Ledger {
+                        ForEach(a.history) { s in
+                            let open = s.listening && Listener(process: "", pid: 0, path: "", address: s.what).exposed
+                            LedgerRow(symbol: s.listening ? (open ? "wifi.exclamationmark" : "desktopcomputer") : "arrow.up.right",
+                                      tint: open ? Palette.brass : Palette.lichen,
+                                      title: s.listening ? "\(s.process) opened port \(s.what.split(separator: ":").last ?? "")" : "\(s.process) connected to \(s.what)",
+                                      value: "First seen \(s.first.formatted(date: .abbreviated, time: .shortened)), last seen \(s.last.formatted(.relative(presentation: .named)))."
+                                        + (s.opened > 1 ? " Seen opening \(s.opened) times." : "") + (open ? " Open to your network." : "")
+                                        + (s.path.isEmpty ? "" : "\n\(s.path)")) {
+                                Text(s.what).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
+                        }
+                    }
+                    if a.signals > a.history.count {
+                        Text("Showing the newest \(a.history.count) of \(a.signals.formatted()).").font(.caption).foregroundStyle(.tertiary)
                     }
                 }
+                .alert("Clear the network history?", isPresented: $clearing) {
+                    Button("Clear all", role: .destructive) { a.clearHistory() }
+                    Button("Cancel", role: .cancel) {}
+                } message: { Text("All \(a.signals.formatted()) signals are deleted. Deadfall starts recording again at its next check.") }
             }
-            Button("Check again") { Task { await a.refreshAll() } }.buttonStyle(.glass).disabled(a.loading)
         }
+    }
+
+    private var picker: some View {
+        Picker("Show", selection: $tab) { ForEach(Tab.allCases, id: \.self) { Text($0.rawValue) } }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
     }
 
     private func advice(_ l: Listener) -> String {

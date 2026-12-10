@@ -50,6 +50,18 @@ struct Listener: Identifiable {
     var port: String { address.split(separator: ":").last.map(String.init) ?? "" }
 }
 
+/// A connection a program has open to another computer: TCP, or UDP aimed at one address (QUIC, as browsers use).
+struct Connection: Identifiable {
+    var id: String { "\(pid)-\(proto)-\(local)-\(remote)" }
+    let process: String
+    let pid: Int32
+    let proto, local, remote: String
+    var path = ""
+    var port: String { remote.split(separator: ":").last.map(String.init) ?? "" }
+    /// Who the history files it under: the program's path, or its name when the path can't be read.
+    var owner: String { path.isEmpty ? process : path }
+}
+
 @Observable @MainActor
 final class Audits {
     var checks: [Check] = []
@@ -58,7 +70,12 @@ final class Audits {
     var browserExtensions: [BrowserExtension] = []
     var blockedBrowsers: [String] = []
     var listeners: [Listener] = []
+    var connections: [Connection] = []
+    var history: [Store.NetSignal] = []
+    var signals = 0                         // everything in the history, not just the rows shown
     var loading = false
+    private var seenNet = Set<String>()     // what the last check saw, so a connection still open isn't counted again
+    private var netTimer: Timer?
     var fixMessage: String?
 
     var score: (passing: Int, total: Int) { (checks.filter(\.passing).count, checks.count) }
@@ -73,6 +90,31 @@ final class Audits {
         (checks, startup, extensions, listeners, browserExtensions) = await (c, s, e, l, b)
         blockedBrowsers = await Task.detached { Self.blockedBrowsers() }.value
         loading = false
+    }
+
+    /// Checks open ports and live connections every 15 seconds and adds anything new to the history.
+    // ponytail: polls lsof, so a connection that opens and closes between checks is missed. A Network Extension filter sees every one, but needs Apple's entitlement.
+    func watchNetwork() {
+        netTimer?.invalidate()
+        netTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in Task { @MainActor in await self?.pollNetwork() } }
+        Task { await pollNetwork() }
+    }
+
+    func pollNetwork() async {
+        let before = seenNet
+        let (l, c, keys, history, signals) = await Task.detached {
+            let l = Self.listListeners(), c = Self.listConnections()
+            let rows = l.map { Store.NetRow(key: "listen|\($0.path.isEmpty ? $0.process : $0.path)|\($0.address)", process: $0.process, path: $0.path, what: $0.address, listening: true) }
+                + c.map { Store.NetRow(key: "out|\($0.owner)|\($0.proto)|\($0.remote)", process: $0.process, path: $0.path, what: $0.remote, listening: false) }
+            Store.shared.recordNet(rows, new: { !before.contains($0) }, at: Date())
+            return (l, c, Set(rows.map(\.key)), Store.shared.netHistory(limit: 300), Store.shared.netCount())
+        }.value
+        (listeners, connections, seenNet, self.history, self.signals) = (l, c, keys, history, signals)
+    }
+
+    func clearHistory() {
+        Store.shared.clearNet()
+        (seenNet, history, signals) = ([], [], 0)
     }
 
     /// Stops a startup item in your own LaunchAgents and moves its plist to quarantine, where it can be restored.
@@ -209,13 +251,55 @@ final class Audits {
             case "n":
                 let addr = String(line.dropFirst())
                 guard seen.insert("\(pid)\(addr)").inserted else { continue }
-                var buf = [CChar](repeating: 0, count: 4096)
-                let path = proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : ""
-                result.append(Listener(process: cmd, pid: pid, path: path, address: addr))
+                result.append(Listener(process: cmd, pid: pid, path: exe(pid), address: addr))
             default: break
             }
         }
         return result.sorted { ($0.exposed ? 0 : 1, $0.process) < ($1.exposed ? 0 : 1, $1.process) }
+    }
+
+    nonisolated static func exe(_ pid: Int32) -> String {
+        var buf = [CChar](repeating: 0, count: 4096)
+        return proc_pidpath(pid, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : ""
+    }
+
+    /// Programs running as you that are connected to another computer right now. Without administrator rights
+    /// lsof can't see macOS's own services, and connections inside this Mac are left out.
+    nonisolated static func listConnections() -> [Connection] {
+        var paths: [Int32: String] = [:]
+        return connections(sh("/usr/sbin/lsof", ["-nP", "-i", "-F", "pcPnT"]).out).map { c in
+            var c = c
+            c.path = paths[c.pid] ?? exe(c.pid)
+            paths[c.pid] = c.path
+            return c
+        }
+    }
+
+    /// Reads `lsof -F pcPnT`: TCP connections that are established, and UDP sockets aimed at one address.
+    nonisolated static func connections(_ out: String) -> [Connection] {
+        var pid: Int32 = 0, cmd = "", proto = "", name = "", state = ""
+        var result: [Connection] = [], seen = Set<String>()
+        func flush() {
+            defer { (proto, name, state) = ("", "", "") }
+            guard let arrow = name.range(of: "->"), proto == "UDP" || state == "ESTABLISHED" else { return }
+            let local = String(name[..<arrow.lowerBound]), remote = String(name[arrow.upperBound...])
+            guard !["127.", "[::1]", "localhost"].contains(where: remote.hasPrefix), seen.insert("\(pid)\(proto)\(name)").inserted else { return }
+            result.append(Connection(process: cmd, pid: pid, proto: proto, local: local, remote: remote))
+        }
+        for line in out.split(separator: "\n") {
+            let v = String(line.dropFirst())
+            switch line.first {
+            case "p": flush(); pid = Int32(v) ?? 0
+            case "c": cmd = v
+            case "f": flush()
+            case "P": proto = v
+            case "n": name = v
+            case "T": if v.hasPrefix("ST=") { state = String(v.dropFirst(3)) }
+            default: break
+            }
+        }
+        flush()
+        return result.sorted { ($0.process.lowercased(), $0.remote) < ($1.process.lowercased(), $1.remote) }
     }
 }
 

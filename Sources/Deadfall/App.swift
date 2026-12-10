@@ -143,6 +143,7 @@ final class AppModel {
 
     init() {
         Task { await audits.refreshAll() }
+        audits.watchNetwork()
         schedule = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in Task { @MainActor in await self?.runSchedule() } }
         Task { try? await Task.sleep(for: .seconds(90)); await runSchedule() }      // after launch settles
     }
@@ -632,6 +633,21 @@ enum SelfTest {
                   "the cage hears what its walls stopped (\(stopped.all.map(\.what)))")
             try? FileManager.default.removeItem(at: home)
         } else { check(false, "cage home for the walls test") }
+
+        // Network: live connections read from lsof, and the history counts a connection once per opening
+        let conns = Audits.connections("""
+        p720\ncMail\nf29\nPTCP\nn192.168.1.12:60496->17.156.200.43:993\nTST=ESTABLISHED\nTQR=0\nf30\nPTCP\nn192.168.1.12:60496->17.156.200.43:993\nTST=ESTABLISHED
+        f31\nPTCP\nn192.168.1.12:60500->17.1.1.1:443\nTST=CLOSE_WAIT\nf32\nPTCP\n*:8080\nTST=LISTEN\np708\nccloudd\nf14\nPUDP\nn192.168.1.12:56249->17.248.207.66:443
+        f15\nPUDP\nn*:5353\nf16\nPTCP\nn127.0.0.1:5000->127.0.0.1:6000\nTST=ESTABLISHED
+        """)
+        check(conns.map { "\($0.process) \($0.proto) \($0.remote)" } == ["cloudd UDP 17.248.207.66:443", "Mail TCP 17.156.200.43:993"],
+              "live connections skip listeners, closing sockets, duplicates and this Mac (\(conns.map(\.remote)))")
+        let key = "selftest|\(UUID().uuidString)", row = [Store.NetRow(key: key, process: "x", path: "/x", what: "1.2.3.4:443", listening: false)]
+        Store.shared.recordNet(row, new: { _ in true }, at: Date())
+        Store.shared.recordNet(row, new: { _ in false }, at: Date())          // still open at the next check
+        Store.shared.recordNet(row, new: { _ in true }, at: Date())           // closed, then opened again
+        check(Store.shared.netHistory(limit: 5000).first { $0.id == key }?.opened == 2, "the network history counts each opening once")
+        Store.shared.exec("DELETE FROM net WHERE key LIKE 'selftest|%'")
 
         // The tripped wire lines baits up in the order they tripped, counting repeats
         let (dA, dB) = (Decoy.catalog[0], Decoy.catalog[1])

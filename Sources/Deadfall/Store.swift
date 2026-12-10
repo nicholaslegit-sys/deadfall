@@ -33,6 +33,7 @@ private func bind(_ st: OpaquePointer, _ values: [Any?]) {
 ///  - dirs:    each directory path stored once.
 ///  - hashes:  known-malware SHA-256s (raw bytes) pointing at a shared family-name table.
 ///  - vt:      VirusTotal answers per hash, so a lookup never spends API credits twice.
+///  - net:     the Network page's history: each connection or open port once, first and last seen.
 final class Store: @unchecked Sendable {
     static let shared = Store()
     static let sources = ["MalwareBazaar": 1, "You": 2, "SelfTest": 9]
@@ -60,6 +61,8 @@ final class Store: @unchecked Sendable {
         CREATE TABLE IF NOT EXISTS ignored(sha BLOB PRIMARY KEY) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS apps(path TEXT PRIMARY KEY, stamp INTEGER, sig INTEGER) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS net(key TEXT PRIMARY KEY, process TEXT, path TEXT, what TEXT, listening INTEGER,
+                                       first INTEGER, last INTEGER, opened INTEGER) WITHOUT ROWID;
         """)
         // Verdicts saved before self-signed apps got their own code called them "Apple". Forget them once.
         if meta("apps.version") != "2" { exec("DELETE FROM apps"); setMeta("apps.version", "2") }
@@ -215,6 +218,34 @@ final class Store: @unchecked Sendable {
     func ignoredHashes() -> Set<Data> { Set(query("SELECT sha FROM ignored") { blob($0, 0) ?? Data() }) }
 
     // MARK: Metadata
+
+    // MARK: Network history: each connection or open port once, with when it was first and last seen
+
+    struct NetRow: Sendable { let key, process, path, what: String; let listening: Bool }
+    struct NetSignal: Identifiable, Sendable {
+        let id, process, path, what: String
+        let listening: Bool
+        let first, last: Date
+        let opened: Int                 // how many separate times it was seen opening
+    }
+
+    /// Adds what one check saw. `new` says whether a row wasn't there at the check before, so it counts as opened again.
+    func recordNet(_ rows: [NetRow], new: (String) -> Bool, at now: Date) {
+        let t = Int64(now.timeIntervalSince1970)
+        _ = batch("INSERT INTO net VALUES(?1,?2,?3,?4,?5,?6,?6,1) ON CONFLICT(key) DO UPDATE SET last=?6, opened=opened+?7",
+                  rows.map { [$0.key, $0.process, $0.path, $0.what, $0.listening ? 1 : 0, t, new($0.key) ? 1 : 0] })
+        // ponytail: keeps the newest 5,000; a full log of every connection belongs in a real flow logger.
+        exec("DELETE FROM net WHERE key NOT IN (SELECT key FROM net ORDER BY last DESC LIMIT 5000)")
+    }
+    func netHistory(limit: Int) -> [NetSignal] {
+        query("SELECT key, process, path, what, listening, first, last, opened FROM net ORDER BY last DESC LIMIT ?", [limit]) {
+            NetSignal(id: col($0, 0), process: col($0, 1), path: col($0, 2), what: col($0, 3), listening: int($0, 4) != 0,
+                      first: Date(timeIntervalSince1970: TimeInterval(int($0, 5))), last: Date(timeIntervalSince1970: TimeInterval(int($0, 6))),
+                      opened: int($0, 7))
+        }
+    }
+    func netCount() -> Int { query("SELECT count(*) FROM net") { int($0, 0) }.first ?? 0 }
+    func clearNet() { exec("DELETE FROM net") }
 
     func meta(_ key: String) -> String? { query("SELECT value FROM meta WHERE key=?", [key]) { col($0, 0) }.first }
     func setMeta(_ key: String, _ value: String) { batch("INSERT OR REPLACE INTO meta VALUES(?,?)", [[key, value]]) }
