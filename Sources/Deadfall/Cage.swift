@@ -266,7 +266,16 @@ final class Cage {
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
         guard (try? p.run()) != nil else { return nil }
-        _ = Task.detached { for try await line in out.fileHandleForReading.bytes.lines { if let b = Cage.blocked(line) { found(b) } } }
+        let listening = DispatchSemaphore(value: 0)
+        _ = Task.detached {
+            var first = true
+            for try await line in out.fileHandleForReading.bytes.lines {
+                if first { first = false; listening.signal() }          // "Filtering the log data using …": it's listening
+                if let b = Cage.blocked(line) { found(b) }
+            }
+        }
+        // ponytail: blocks the caller up to 2 s so the app's first tries aren't missed; usually ~100 ms. Launch on that signal if it ever drags.
+        _ = listening.wait(timeout: .now() + 2)
         return p
     }
 
