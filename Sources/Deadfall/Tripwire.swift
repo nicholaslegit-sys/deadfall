@@ -179,8 +179,20 @@ enum Alarm {
     /// The sound's file name, as a notification asks for it.
     nonisolated static func soundFile(_ name: String?) -> String { name.map { "\($0).aiff" } ?? "Tripped.caf" }
 
+    /// At most one alarm sound every `quiet` seconds, however many catches arrive together. Every sound Deadfall makes
+    /// for a catch, its own or a notification's, asks here first, so a burst of catches can't turn into a burst of sound.
+    static let quiet: TimeInterval = 10
+    private static var lastChime = Date.distantPast
+    static func mayChime(_ now: Date = Date()) -> Bool {
+        guard now.timeIntervalSince(lastChime) >= quiet || now < lastChime else { return false }
+        lastChime = now
+        return true
+    }
+
     /// Plays the sound chosen in Tripwire settings. Kept until it finishes, or it would stop as soon as it started.
-    static func playSound() {
+    /// `force` is for you pressing Play in Settings; catches always go through `mayChime`.
+    static func playSound(force: Bool = false) {
+        guard force || mayChime() else { return }
         playing?.stop()
         playing = sound(Tripwire.saved.sound)
         playing?.play()

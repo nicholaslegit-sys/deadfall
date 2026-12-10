@@ -76,8 +76,8 @@ private struct TripwireSettings: View {
                         Divider()
                         ForEach(Alarm.appleSounds, id: \.self) { Text($0).tag(String?.some($0)) }
                     }
-                    .onChange(of: t.sound) { Alarm.playSound() }
-                    Button("Play sound", systemImage: "speaker.wave.2.fill") { Alarm.playSound() }.labelStyle(.iconOnly)
+                    .onChange(of: t.sound) { Alarm.playSound(force: true) }
+                    Button("Play sound", systemImage: "speaker.wave.2.fill") { Alarm.playSound(force: true) }.labelStyle(.iconOnly)
                         .help("The sound Deadfall plays when it catches something")
                 }
                 if t.alarm == .notification {

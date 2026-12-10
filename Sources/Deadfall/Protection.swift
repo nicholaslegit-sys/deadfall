@@ -337,23 +337,34 @@ final class Protection {
         // The helper ended a frozen process nobody answered for: that's the earlier incident's outcome, not news.
         for m in all where m.rule == "auto-end" && resolutions[m.target] == nil { settle(m.target, as: "auto-ended") }
         incidents = all.filter { $0.rule != "auto-end" }.reversed()
-        for i in incidents where !seen.contains(i.id) {
-            seen.insert(i.id)
+        let fresh = incidents.filter { !seen.contains($0.id) && $0.level >= .medium }
+        seen.formUnion(incidents.map(\.id))
+        let (alerts, extra) = Self.burst(fresh.count)
+        var alarmed = false
+        for i in fresh.prefix(alerts) {
             // A critical catch must not hide behind Focus: without critical alerts, it gets the full-screen alarm.
             let critical = i.level == .critical
             if i.frozen && resolutions[i.id] == nil && (tripwire.alarm == .fullScreen || critical && !criticalAlertsAllowed) {
-                Alarm.show(i, protection: self)
-            } else if i.level >= .medium {
+                if !alarmed { Alarm.show(i, protection: self) }      // one at a time; the rest wait in the app
+                alarmed = true
+            } else {
                 let caught = i.frozen || i.action == "ended"
                 notify(i.title, i.frozen ? "Deadfall froze it. Open Deadfall to decide what happens next."
                                 : caught ? "Deadfall ended it. " + i.detail : i.detail, caught: caught, critical: critical)
             }
-            if i.level >= .medium {
-                Integrations.shared.report(.init(title: i.title, detail: i.detail, program: i.exe, rule: i.rule, severity: i.severity,
-                                                 action: i.action, date: i.date))
-            }
+            Integrations.shared.report(.init(title: i.title, detail: i.detail, program: i.exe, rule: i.rule, severity: i.severity,
+                                             action: i.action, date: i.date))
+        }
+        if extra > 0 {
+            let title = extra == 1 ? "One more catch" : "\(extra) more catches"
+            notify(title, "They came all at once, so they're grouped. Open Deadfall to see each one.")
+            Integrations.shared.report(.init(title: title, detail: "Grouped because they came all at once. Open Deadfall to see each one.",
+                                             program: "", rule: "burst", severity: "high", action: "", date: .now))
         }
     }
+
+    /// How many catches from one check get their own alert, and how many are grouped into one.
+    nonisolated static func burst(_ n: Int) -> (alerts: Int, grouped: Int) { (min(n, 3), max(0, n - 3)) }
 
     // MARK: Install
 
@@ -524,11 +535,11 @@ final class Protection {
     if critical && criticalAlertsAllowed {
         // ponytail: untested until Apple grants com.apple.developer.usernotifications.critical-alerts and the app is signed with it
         c.interruptionLevel = .critical
-        c.sound = .criticalSoundNamed(UNNotificationSoundName(Alarm.soundFile(Tripwire.saved.sound)), withAudioVolume: 1)
+        c.sound = Alarm.mayChime() ? .criticalSoundNamed(UNNotificationSoundName(Alarm.soundFile(Tripwire.saved.sound)), withAudioVolume: 1) : nil
     } else if caught {
         Alarm.playSound()       // Deadfall plays it itself, so the sound you picked plays whichever it is, Apple's or Deadfall's
     } else {
-        c.sound = .default
+        c.sound = Alarm.mayChime() ? .default : nil
     }
     UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
 }

@@ -622,15 +622,18 @@ enum SelfTest {
               && reports.map { $0?.count } == [1, 3, 1, 1, 1, 1, nil, 1, 1] && reports.compactMap { $0 }.filter(\.serious).count == 3,
               "sandbox reports read as plain words (\(reports.map { "\($0?.what ?? "-") ×\($0?.count ?? 0)" }))")
         if let home = try? Cage.makeHome() {
+            // Never the real keychain: Deadfall's own tripwire guards it, and every self-test run would set off the alarm.
             let stopped = Heard<Cage.Blocked>(), keys = dir.appending(path: "keys.sh")
+            let bait = Paths.home.appending(path: "Library/Caches/deadfall-selftest-\(UUID().uuidString)"), want = "read ~/Library/Caches/" + bait.lastPathComponent
+            try? Data("x".utf8).write(to: bait)
             let watch = Cage.watch(home.lastPathComponent, stopped.add)
-            try? "cat '\(h)/Library/Keychains/login.keychain-db' > /dev/null 2>&1\n".write(to: keys, atomically: true, encoding: .utf8)
+            try? "cat '\(bait.path)' > /dev/null 2>&1\n".write(to: keys, atomically: true, encoding: .utf8)
             if let (pid, _) = try? Cage.launch(keys, internet: .cut, home: home) { waitpid(pid, nil, 0) }
             let end = Date().addingTimeInterval(5)
-            while Date() < end && !stopped.all.contains(where: { $0.what == "read ~/Library/Keychains/login.keychain-db" }) { usleep(100_000) }
+            while Date() < end && !stopped.all.contains(where: { $0.what == want }) { usleep(100_000) }
             watch?.terminate()
-            check(stopped.all.contains { $0.what == "read ~/Library/Keychains/login.keychain-db" && $0.serious },
-                  "the cage hears what its walls stopped (\(stopped.all.map(\.what)))")
+            check(stopped.all.contains { $0.what == want && !$0.serious }, "the cage hears what its walls stopped (\(stopped.all.map(\.what)))")
+            try? FileManager.default.removeItem(at: bait)
             try? FileManager.default.removeItem(at: home)
         } else { check(false, "cage home for the walls test") }
 
@@ -819,6 +822,15 @@ enum SelfTest {
                       "the helper reads Tripwire settings exactly as the app writes them (\(out))")
             }
         }
+
+        // A burst of catches rings once: one sound per quiet window, three alerts, the rest grouped
+        let t = Date(timeIntervalSinceNow: 1_000_000)
+        let gated = MainActor.assumeIsolated {             // --selftest runs on the main thread
+            Alarm.mayChime(t) && !Alarm.mayChime(t + 1) && !Alarm.mayChime(t + Alarm.quiet - 0.1) && Alarm.mayChime(t + Alarm.quiet) && Alarm.mayChime(Date())
+        }
+        check(gated, "alarm sounds wait out the quiet window, and a clock set back doesn't silence them")
+        check(Protection.burst(1) == (1, 0) && Protection.burst(3) == (3, 0) && Protection.burst(250) == (3, 247),
+              "a burst of catches gets three alerts and one summary")
 
         if Bundle.main.url(forResource: "deadfalld", withExtension: nil) != nil {      // running from the built app
             check((0.5..<30).contains(Alarm.sound(nil)?.duration ?? 0), "the caught-bait sound loads, short enough for a notification")
