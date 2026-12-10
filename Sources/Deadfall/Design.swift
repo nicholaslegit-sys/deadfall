@@ -371,11 +371,13 @@ struct TripwireView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// Open incidents as baits, in the order they tripped. The same bait tripped twice is one bait with two hits.
+    /// Anything that isn't a decoy is counted under the program that did it, so an app reading 160 guarded files is one bait, not 160.
     static func trips(_ open: [Incident], decoys: [Decoy]) -> [Bait] {
         var out: [Bait] = []
         for i in open.sorted(by: { $0.date < $1.date }) {
             let d = decoys.first { $0.path == i.target }
-            let label = d?.label ?? (i.target.isEmpty ? i.title : URL(filePath: i.target).lastPathComponent)
+            let program = URL(filePath: TrustedApp.owner(of: i.exe)).deletingPathExtension().lastPathComponent
+            let label = d?.label ?? (program.isEmpty ? i.title : program)
             if let k = out.firstIndex(where: { $0.label == label }) { out[k].hits += 1; continue }
             out.append(Bait(label: label, symbol: d?.symbol ?? "exclamationmark.triangle.fill", hits: 1, date: i.date))
         }
@@ -401,9 +403,14 @@ struct TripwireView: View {
         return CGPoint(x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y)
     }
 
+    /// The most tripped baits drawn on the wire; the rest wait behind a "+N" chip with a plain list.
+    static let cap = 6
+    static func split(_ trips: [Bait]) -> (shown: [Bait], more: [Bait]) { (Array(trips.prefix(cap)), Array(trips.dropFirst(cap))) }
+
     var body: some View {
         if mode == .tripped {
-            SnappedWire(trips: trips, rest: baits.filter { b in !trips.contains { $0.label == b.label } }, all: baits)
+            let (shown, more) = Self.split(trips)
+            SnappedWire(trips: shown, more: more, rest: baits.filter { b in !trips.contains { $0.label == b.label } }, all: baits)
         } else {
             standing
         }
@@ -472,12 +479,17 @@ private struct Posts: View {
 /// Click the first bait to see it again.
 private struct SnappedWire: View {
     let trips: [TripwireView.Bait]
+    let more: [TripwireView.Bait]       // tripped too, but past the cap: one "+N" chip
     let rest: [TripwireView.Bait]
     let all: [TripwireView.Bait]
 
     @State private var start = Date()
     @State private var settled = false
     @State private var showPile = false
+    @State private var showMore = false
+
+    /// What lands on the ground in front of the pile: the tripped baits, then the chip for the rest.
+    private var row: [TripwireView.Bait] { more.isEmpty ? trips : trips + [.init(label: "+\(more.count)", symbol: "plus")] }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let snapAt = 0.55, fall = 0.6, ground: CGFloat = 110, size: CGFloat = 34
@@ -498,12 +510,12 @@ private struct SnappedWire: View {
     private struct Placed { var x: CGFloat, y: CGFloat, angle: Double, red: Double, hanging: Bool }
 
     private func scene(_ t: Double, width w: CGFloat) -> some View {
-        let order = trips + rest
+        let order = row + rest.prefix(5)          // a pile of five looks the same as sixteen, and draws faster
         let a = CGPoint(x: 16, y: 30), b = CGPoint(x: w - 16, y: 30), c = CGPoint(x: w / 2, y: 74)
         let n = CGFloat(max(order.count, 1))
         let slot = { (i: Int) in TripwireView.point(CGFloat(i + 1) / (n + 1), a, c, b) }
         let spacing = (w - 32) / (n + 1)
-        let pileX = slot(max(trips.count, 1) - 1).x + max(size + 12, min(spacing, 84))
+        let pileX = slot(max(row.count, 1) - 1).x + max(size + 12, min(spacing, 84))
 
         // The wire, pulled down under the first bait until it snaps
         let t0 = 1 / (n + 1)
@@ -516,7 +528,7 @@ private struct SnappedWire: View {
 
         func place(_ i: Int) -> Placed {
             let home = slot(i)
-            let pile = i - trips.count                            // < 0 for baits that tripped
+            let pile = i - row.count                              // < 0 for baits that tripped
             let release = snapAt + 0.07 * Double(i)              // the wire goes slack outward from the break
             let v = t - release
             if v < 0 {
@@ -563,17 +575,17 @@ private struct SnappedWire: View {
             .stroke(.white.opacity(0.6), lineWidth: 1)
 
             // The pile first, so what tripped lands in front of it
-            ForEach(Array(rest.enumerated()).reversed(), id: \.offset) { j, bait in
-                let at = place(trips.count + j)
+            ForEach(Array(rest.prefix(5).enumerated()).reversed(), id: \.offset) { j, bait in
+                let at = place(row.count + j)
                 IconTile(symbol: bait.symbol, hue: TripwireView.hue(bait, in: all), size: size)
                     .saturation(0.75)
                     .rotationEffect(.degrees(at.angle))
                     .position(x: at.x, y: at.y)
             }
             if !rest.isEmpty {
-                let front = place(trips.count)
+                let front = place(row.count)
                 Count(n: rest.count, tint: Palette.dusk)
-                    .opacity(ease((t - snapAt - 0.9 - 0.07 * Double(trips.count)) / 0.3))
+                    .opacity(ease((t - snapAt - 0.9 - 0.07 * Double(row.count)) / 0.3))
                     .position(x: front.x + size / 2 + 2, y: front.y - size / 2 - 2)
                 Color.clear
                     .frame(width: size + 46, height: size + 16)
@@ -583,6 +595,20 @@ private struct SnappedWire: View {
                     .position(x: pileX + 16, y: ground)
                     .accessibilityElement()
                     .accessibilityLabel("\(rest.count) untouched: " + rest.map(\.label).joined(separator: ", "))
+            }
+
+            if !more.isEmpty {
+                let at = place(trips.count)
+                Text("+\(more.count)")
+                    .font(.system(size: 13, weight: .bold, design: .rounded)).monospacedDigit()
+                    .frame(minWidth: size, minHeight: size)
+                    .padding(.horizontal, 4)
+                    .background(RoundedRectangle(cornerRadius: 10).fill(Palette.flare.opacity(0.85)))
+                    .position(x: at.x, y: at.y)
+                    .onHover { showMore = $0 }
+                    .popover(isPresented: $showMore, arrowEdge: .bottom) { moreList }
+                    .accessibilityElement()
+                    .accessibilityLabel("\(more.count) more tripped: " + more.map(\.label).joined(separator: ", "))
             }
 
             ForEach(Array(trips.enumerated()).reversed(), id: \.offset) { i, bait in
@@ -601,6 +627,26 @@ private struct SnappedWire: View {
                 .accessibilityLabel("\(bait.label), tripped" + (bait.hits > 1 ? " \(bait.hits) times" : ""))
             }
         }
+    }
+
+    /// Plain rows, built only as they scroll into view: no tiles, shadows or glass, however many there are.
+    private var moreList: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(more, id: \.label) { bait in
+                    HStack(spacing: 8) {
+                        Image(systemName: bait.symbol).foregroundStyle(Palette.flare).frame(width: 16)
+                        Text(bait.label).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: 8)
+                        if bait.hits > 1 { Text("\(bait.hits)×").monospacedDigit().foregroundStyle(.secondary) }
+                        if let d = bait.date { Text(d.relative).font(.caption).foregroundStyle(.tertiary) }
+                    }
+                    .font(.callout)
+                }
+            }
+            .padding(12)
+        }
+        .frame(width: 300, height: min(CGFloat(more.count) * 26 + 24, 320))
     }
 
     private var pileList: some View {

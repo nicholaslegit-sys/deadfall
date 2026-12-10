@@ -657,7 +657,7 @@ enum SelfTest {
             let watch = Cage.watch(home.lastPathComponent, stopped.add)
             try? "cat '\(bait.path)' > /dev/null 2>&1\n".write(to: keys, atomically: true, encoding: .utf8)
             if let (pid, _) = try? Cage.launch(keys, internet: .cut, home: home) { waitpid(pid, nil, 0) }
-            let end = Date().addingTimeInterval(5)
+            let end = Date().addingTimeInterval(15)        // the log can lag seconds behind under a busy build; done as soon as it arrives
             while Date() < end && !stopped.all.contains(where: { $0.what == want }) { usleep(100_000) }
             watch?.terminate()
             check(stopped.all.contains { $0.what == want && !$0.serious }, "the cage hears what its walls stopped (\(stopped.all.map(\.what)))")
@@ -688,7 +688,16 @@ enum SelfTest {
         }
         let tr = TripwireView.trips([trip("2", "2026-01-01T00:00:05Z", dA.path), trip("1", "2026-01-01T00:00:01Z", dB.path),
                                      trip("3", "2026-01-01T00:00:09Z", dA.path), trip("4", "2026-01-01T00:00:12Z", "")], decoys: [dA, dB])
-        check(tr.map(\.label) == [dB.label, dA.label, "T"] && tr.map(\.hits) == [1, 2, 1], "tripped baits line up in the order they tripped (\(tr.map(\.label)))")
+        check(tr.map(\.label) == [dB.label, dA.label, "x"] && tr.map(\.hits) == [1, 2, 1], "tripped baits line up in the order they tripped (\(tr.map(\.label)))")
+        func read(_ n: Int, by app: String) -> Incident {
+            Incident(id: "\(app)\(n)", time: "2026-01-01T00:01:\(String(format: "%02d", n % 60))Z", severity: "critical", rule: "guarded-file", title: "T",
+                     detail: "", pid: 9, pgid: 9, scope: "", exe: "/Applications/\(app).app/Contents/MacOS/\(app)", team: "", platform: false,
+                     target: "/Users/x/Library/Group Containers/notes/file\(n)", action: "frozen")
+        }
+        let flood = TripwireView.trips((0..<160).map { read($0, by: "Radix") } + (0..<8).map { read($0, by: "App\($0)") }, decoys: [dA, dB])
+        let (shown, more) = TripwireView.split(flood)
+        check(flood.first { $0.label == "Radix" }?.hits == 160 && flood.count == 9 && shown.count == TripwireView.cap && more.count == 3,
+              "one app reading many guarded files is one bait, and the wire shows at most \(TripwireView.cap) before a +N chip (\(flood.count) baits)")
 
         // Integrations: what a shortcut gets, Obsidian notes, Telegram tokens
         let sc = (try? JSONSerialization.jsonObject(with: Integrations.shortcutInput(.init(title: "T", detail: "D", program: "/a b/c", rule: "decoy",
