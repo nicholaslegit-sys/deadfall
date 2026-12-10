@@ -237,6 +237,8 @@ struct Engine {
         guard let event = msg["event"] as? [String: Any] else { return nil }
         let actor = Proc(msg["process"] as? [String: Any])
         if let hit = tamper(event, actor, now: now) { return hit }
+        if let v = onChange(event, actor, now: now) { return (actor, v) }
+        if let t = event["tcc_modify"] as? [String: Any] { return onPermission(t, actor) }
 
         if let open = event["open"] as? [String: Any], let path = firstPath(open["file"]) {
             return onOpen(actor, path).map { (actor, $0) }
@@ -890,10 +892,11 @@ func interesting(_ line: UnsafePointer<CChar>, _ len: Int, _ needles: [[UInt8]])
     return false
 }
 
-/// Close events matter only when they land in the user's folders.
-func writeNeedles(_ e: Engine) -> (close: [[UInt8]], roots: [[UInt8]]) {
-    let roots = e.protectedRoots + e.protectedRoots.map { $0.replacingOccurrences(of: "/", with: "\\/") }
-    return ([Array("\"close\"".utf8)], roots.map { Array($0.utf8) })
+/// Close events matter only when they land in the user's folders; changes, only in startup places, wallet apps and permission records.
+func writeNeedles(_ e: Engine) -> (close: [[UInt8]], roots: [[UInt8]], changes: [[UInt8]], watched: [[UInt8]]) {
+    func escaped(_ a: [String]) -> [[UInt8]] { (a + a.map { $0.replacingOccurrences(of: "/", with: "\\/") }).map { Array($0.utf8) } }
+    return ([Array("\"close\"".utf8)], escaped(e.protectedRoots),
+            ["close", "rename", "link", "clone", "truncate", "unlink"].map { Array("\"\($0)\"".utf8) }, escaped(e.watchedNeedles))
 }
 
 var liveSources: [AnyObject] = []         // dispatch sources run() keeps for its whole life
@@ -908,8 +911,10 @@ func run(_ cfg: Config) -> Never {
         sleep(10); exit(78)
     }
     let engine = Engine(cfg: cfg)
-    let pats = needles(cfg), writePats = writeNeedles(engine)
+    let pats = needles(cfg), writePats = writeNeedles(engine), btmPats = [Array("\"btm_launch_item_".utf8)]
     restoreFrozenGroups()
+    engine.rememberFootholds()
+    refreshStartup(cfg)
 
     let es = Process()
     es.executableURL = URL(fileURLWithPath: "/usr/bin/eslogger")
@@ -931,9 +936,12 @@ func run(_ cfg: Config) -> Never {
     // and the app, which would keep every alert to itself. Wall-clock time, so it beats right after the Mac wakes.
     let beat = DispatchSource.makeTimerSource(queue: .global())
     beat.schedule(wallDeadline: .now() + 30, repeating: 30)
+    var beats = 0
     beat.setEventHandler {
         guard es.isRunning else { return }
         writeStatus("running", appProblem(cfg) ?? "")
+        beats += 1
+        if beats % 20 == 0 { refreshStartup(cfg) }          // every ten minutes, besides each change to login items
         if stillFrozen(es.processIdentifier) {
             kill(es.processIdentifier, SIGCONT)
             recordAlert("Something paused Deadfall's event stream", "While it was paused, Deadfall saw nothing. Deadfall resumed it.", exe: "/usr/bin/eslogger")
@@ -967,7 +975,9 @@ func run(_ cfg: Config) -> Never {
         let n = getline(&buf, &cap, fp)
         if n < 0 { break }
         guard let line = buf, interesting(line, n, pats)
-                || (interesting(line, n, writePats.close) && interesting(line, n, writePats.roots)) else { continue }
+                || (interesting(line, n, writePats.close) && interesting(line, n, writePats.roots))
+                || (interesting(line, n, writePats.changes) && interesting(line, n, writePats.watched)) else { continue }
+        if interesting(line, n, btmPats) { refreshStartup(cfg, after: 5) }
         let data = Data(bytes: line, count: n)
         guard let msg = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let (proc, verdict) = engine.evaluate(msg), proc.pid != getpid(), proc.pid != es.processIdentifier
@@ -1267,6 +1277,8 @@ func selftest() -> Never {
     try! acl.run(); acl.waitUntilExit()
     precondition(clean && hasACL(log), "an access list is noticed")
     try? FileManager.default.removeItem(atPath: log)
+
+    footholdSelftest()
 
     print("deadfalld selftest: all checks passed")
     exit(0)

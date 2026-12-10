@@ -138,38 +138,29 @@ struct NetworkView: View {
 
 struct StartupView: View {
     @Environment(AppModel.self) private var model
+    @State private var expanded: Set<Footholds.Kind> = []
+    /// Rows shown per place before "Show all": a long list of fine items is noise, and costs frames.
+    private let cap = 6
 
     var body: some View {
         let a = model.audits
         let concerning = a.startup.filter { !$0.concerns.isEmpty }.count
         Page(title: concerning == 0 ? "Every startup item checks out." :
                 (concerning == 1 ? "One startup item needs a look." : "\(spelled(concerning)) startup items need a look."),
-             subtitle: "Programs that start on their own. Malware nearly always installs one to survive a restart.") {
+             subtitle: "Everything that starts on its own, grouped by where it hides. Malware nearly always installs something here to survive a restart.") {
             if let m = a.fixMessage { Text(m).foregroundStyle(.secondary) }
-            Ledger {
-                ForEach(a.startup) { item in
-                    HStack(alignment: .top, spacing: 14) {
-                        IconTile(symbol: item.concerns.isEmpty ? "checkmark" : "exclamationmark", hue: item.concerns.isEmpty ? .good : .warn, size: 32)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.label).font(.headline)
-                            Text(item.program).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                            Text("\(item.scope). \(item.signature.label).").font(.caption).foregroundStyle(.tertiary)
-                            if !item.concerns.isEmpty {
-                                Text(item.concerns.joined(separator: ". ") + ".").font(.callout).foregroundStyle(Palette.brass)
-                            }
-                            VTLookup(path: item.program)
-                        }
-                        Spacer(minLength: 12)
-                        VStack(alignment: .trailing, spacing: 8) {
-                            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.plist)]) }
-                                .buttonStyle(.glass)
-                            if item.scope == "You" {
-                                Button("Remove", role: .destructive) { Task { await a.remove(item, into: model.quarantine) } }
-                                    .buttonStyle(.glass).help("Stop it now and move its plist to Quarantine")
-                            }
+            if let n = a.startupNote { Text(n).foregroundStyle(Palette.brass).fixedSize(horizontal: false, vertical: true) }
+            ForEach(Footholds.Kind.allCases, id: \.self) { kind in
+                let items = a.startup.filter { $0.kind == kind }.sorted { ($0.concerns.isEmpty ? 1 : 0, $0.label) < ($1.concerns.isEmpty ? 1 : 0, $1.label) }
+                if !items.isEmpty {
+                    let flagged = items.filter { !$0.concerns.isEmpty }.count
+                    SectionTitle(text: kind.rawValue + (flagged > 0 ? ", \(flagged) to check" : ""), detail: kind.detail)
+                    Ledger {
+                        ForEach(expanded.contains(kind) ? items : Array(items.prefix(max(cap, flagged)))) { row($0) }
+                        if items.count > max(cap, flagged) && !expanded.contains(kind) {
+                            Button("Show all \(items.count)") { expanded.insert(kind) }.buttonStyle(.link).padding(.vertical, 10)
                         }
                     }
-                    .padding(.vertical, 12)
                 }
             }
             if !a.extensions.isEmpty {
@@ -183,7 +174,35 @@ struct StartupView: View {
                     }
                 }
             }
+            Button("Check again") { Task { await a.refreshAll() } }.buttonStyle(.glass).disabled(a.loading)
         }
+    }
+
+    private func row(_ item: StartupItem) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            IconTile(symbol: item.concerns.isEmpty ? "checkmark" : "exclamationmark", hue: item.concerns.isEmpty ? .good : .warn, size: 32)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.label).font(.headline).lineLimit(2).truncationMode(.middle)
+                if item.program != item.label { Text(item.program).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled) }
+                Text(([item.scope] + [item.signature?.label].compactMap { $0 }).joined(separator: ". ") + ".").font(.caption).foregroundStyle(.tertiary)
+                if !item.concerns.isEmpty {
+                    Text(item.concerns.joined(separator: ". ") + ".").font(.callout).foregroundStyle(Palette.brass).fixedSize(horizontal: false, vertical: true)
+                }
+                if item.signature != nil { VTLookup(path: item.program) }
+            }
+            Spacer(minLength: 12)
+            VStack(alignment: .trailing, spacing: 8) {
+                if item.program.hasPrefix("/") {
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.kind == .launchd ? item.plist : item.program)]) }
+                        .buttonStyle(.glass)
+                }
+                if item.kind == .launchd && item.scope == "You" {
+                    Button("Remove", role: .destructive) { Task { await model.audits.remove(item, into: model.quarantine) } }
+                        .buttonStyle(.glass).help("Stop it now and move its plist to Quarantine")
+                }
+            }
+        }
+        .padding(.vertical, 12)
     }
 }
 

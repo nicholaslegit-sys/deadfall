@@ -23,8 +23,9 @@ struct StartupItem: Identifiable {
     let plist: String
     let program: String
     let scope: String           // "You", "All users", "System"
-    let signature: Signature
+    let signature: Signature?   // nil for what isn't code: shell files, cron lines, policies
     let concerns: [String]
+    var kind = Footholds.Kind.launchd
 }
 
 struct SystemExtension: Identifiable {
@@ -77,6 +78,11 @@ final class Audits {
     private var seenNet = Set<String>()     // what the last check saw, so a connection still open isn't counted again
     private var netTimer: Timer?
     var fixMessage: String?
+    var startupNote: String?                // startup places that need the helper to read
+    var grants: [Footholds.Grant] = []
+    var grantsBlocked = false               // a permission database needs Full Disk Access
+    var wallets: [Footholds.WalletCheck] = []
+    private var warnedWallets = Set<String>()
 
     var score: (passing: Int, total: Int) { (checks.filter(\.passing).count, checks.count) }
 
@@ -84,10 +90,18 @@ final class Audits {
         loading = true
         async let c = Task.detached { Self.runChecks() }.value
         async let s = Task.detached { Self.listStartupItems() }.value
+        async let f = Task.detached { Footholds.startup() }.value
+        async let g = Task.detached { Footholds.grants() }.value
+        async let w = Task.detached { Footholds.checkWallets() }.value
         async let e = Task.detached { Self.listExtensions() }.value
         async let l = Task.detached { Self.listListeners() }.value
         async let b = Task.detached { Self.listBrowserExtensions() }.value
         (checks, startup, extensions, listeners, browserExtensions) = await (c, s, e, l, b)
+        let more = await f
+        (startup, startupNote) = (startup + more.items, more.note)
+        (grants, grantsBlocked) = await g
+        wallets = await w
+        for x in wallets where x.level == .bad && warnedWallets.insert(x.path).inserted { notify(x.headline, x.detail, critical: true) }
         blockedBrowsers = await Task.detached { Self.blockedBrowsers() }.value
         loading = false
     }
@@ -127,7 +141,7 @@ final class Audits {
             try quarantine.add(Finding(path: item.plist, name: "Startup item \(item.label)", engine: "Startup items", severity: .low))
             fixMessage = "\(item.label) is stopped and its plist is in Quarantine. Restore it there to undo."
         } catch { fixMessage = error.localizedDescription }
-        startup = await Task.detached { Self.listStartupItems() }.value
+        startup = await Task.detached { Self.allStartupItems() }.value
     }
 
     func apply(_ check: Check) async {

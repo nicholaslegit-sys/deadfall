@@ -8,6 +8,7 @@ struct OverviewView: View {
             VStack(alignment: .leading, spacing: 16) {
                 hero
                 snares
+                if !model.audits.wallets.isEmpty { wallets }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 14)], spacing: 14) { tiles }
             }
             .frame(maxWidth: 920, alignment: .leading)
@@ -115,6 +116,29 @@ struct OverviewView: View {
         .glassEffect(.regular.tint(.white.opacity(0.02)), in: .rect(cornerRadius: 24))
     }
 
+    // MARK: Wallet apps
+
+    /// Each wallet app, checked file by file against its signature. A swapped copy is the one thing here worth shouting about.
+    private var wallets: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Wallet apps").font(.display(17, .semibold))
+            ForEach(model.audits.wallets) { w in
+                HStack(alignment: .top, spacing: 12) {
+                    IconTile(symbol: w.level == .good ? "checkmark.seal.fill" : w.level == .warn ? "exclamationmark" : "xmark.octagon.fill",
+                             hue: w.level == .good ? .good : w.level == .warn ? .warn : .bad, size: 30)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(w.headline).font(.headline).foregroundStyle(w.level == .bad ? Palette.flare : .primary).fixedSize(horizontal: false, vertical: true)
+                        Text(w.detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Button("Analyze") { model.analyzing = URL(fileURLWithPath: w.path); model.selection = .analyze }.buttonStyle(.glass)
+                }
+            }
+        }
+        .padding(18)
+        .glassEffect(.regular.tint((model.audits.wallets.contains { $0.level == .bad } ? Palette.flare : Color.white).opacity(0.04)), in: .rect(cornerRadius: 24))
+    }
+
     // MARK: Tiles
 
     @ViewBuilder private var tiles: some View {
@@ -151,7 +175,7 @@ struct OverviewView: View {
         }
         StatTile(symbol: "power", hue: concerning == 0 ? .power : .warn,
                  value: a.startup.isEmpty ? "Checking…" : concerning == 0 ? "All clear" : "\(concerning) to check", title: "Startup items",
-                 detail: a.startup.isEmpty ? "Reading launch items." : concerning == 0 ? "All \(a.startup.count) are signed by known developers." : "\(concerning) of \(a.startup.count) need a look.") {
+                 detail: a.startup.isEmpty ? "Reading launch items." : concerning == 0 ? "All \(a.startup.count) check out." : "\(concerning) of \(a.startup.count) need a look.") {
             open(.startup)
         }
         let pv = model.privacy

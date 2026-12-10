@@ -136,6 +136,7 @@ nonisolated func appName(_ path: String) -> String {
 
 struct PrivacyView: View {
     @Environment(AppModel.self) private var model
+    @State private var allGrants = false
 
     var body: some View {
         @Bindable var p = model.privacy
@@ -165,6 +166,38 @@ struct PrivacyView: View {
                 if p.keyboard.isEmpty { quiet("keyboard", "Nothing is watching key presses.") }
                 ForEach(p.keyboard) { row($0, symbol: "keyboard.fill") }
             }
+
+            SectionTitle(text: "Permissions",
+                         detail: "Apps you've allowed to read all your files, see your screen or keys, use the camera or microphone, or control other apps. Read from macOS's own records; change them in System Settings.")
+            permissions
+        }
+    }
+
+    @ViewBuilder private var permissions: some View {
+        let a = model.audits
+        let settings = "x-apple.systempreferences:com.apple.preference.security?"
+        if a.grantsBlocked {
+            Text("macOS lets Deadfall read its permission records only with Full Disk Access. Give Deadfall Full Disk Access in System Settings, then check again.")
+                .foregroundStyle(Palette.brass).fixedSize(horizontal: false, vertical: true)
+        }
+        Ledger {
+            let shown = allGrants ? a.grants : Array(a.grants.prefix(max(8, a.grants.filter { $0.flag != nil }.count)))
+            if a.grants.isEmpty && !a.grantsBlocked { quiet("hand.raised.slash.fill", "No app holds these permissions.") }
+            ForEach(shown) { g in
+                LedgerRow(symbol: g.flag == nil ? "hand.raised.fill" : "exclamationmark", tint: g.flag == nil ? Palette.lichen : Palette.brass,
+                          title: g.name, value: g.powers.joined(separator: ", ") + "\n" + (g.flag ?? g.signature?.label ?? "")) {
+                    Button("Review in System Settings") { NSWorkspace.shared.open(URL(string: settings + g.anchor)!) }.buttonStyle(.glass)
+                }
+            }
+            if a.grants.count > shown.count {
+                Button("Show all \(a.grants.count)") { allGrants = true }.buttonStyle(.link).padding(.vertical, 10)
+            }
+        }
+        HStack {
+            if a.grantsBlocked {
+                Button("Open Full Disk Access") { NSWorkspace.shared.open(URL(string: settings + "Privacy_AllFiles")!) }.buttonStyle(.glassProminent)
+            }
+            Button("Check again") { Task { await a.refreshAll() } }.buttonStyle(.glass).disabled(a.loading)
         }
     }
 

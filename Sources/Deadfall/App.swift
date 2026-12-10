@@ -1028,6 +1028,9 @@ enum SelfTest {
               && VirusTotal.Gate.delay(after: four, now: t0 + 61) == 0 && VirusTotal.Gate.delay(after: four + [t0 + 30], now: t0 + 40) == 21,
               "VirusTotal: four requests a minute go through, the fifth waits its turn")
 
+        // Startup places, permissions and wallet apps
+        Footholds.selftest(dir: dir, check)
+
         if failures.isEmpty { print("Deadfall selftest: all checks passed (\(first.count) findings in fixtures)") }
         for f in failures { print("FAIL: \(f)") }
         return failures.isEmpty ? 0 : 1
