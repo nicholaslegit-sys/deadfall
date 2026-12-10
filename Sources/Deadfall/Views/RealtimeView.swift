@@ -112,7 +112,11 @@ struct RealtimeView: View {
     @ViewBuilder private var incidents: some View {
         let p = model.protection
         if !p.incidents.isEmpty {
-            SectionTitle(text: "What was caught", detail: "Newest first. Ending a process is final; letting it continue resumes it where it paused.")
+            HStack(alignment: .firstTextBaseline) {
+                SectionTitle(text: "What was caught", detail: "Newest first. Ending a process is final; letting it continue resumes it where it paused.")
+                Spacer()
+                ClearCatchesButton()
+            }
             VStack(alignment: .leading, spacing: 0) {
                 Divider()
                 ForEach(p.incidents.prefix(60)) { i in
@@ -278,5 +282,23 @@ struct IncidentRow: View {
         case "auto-ended": "Ended, no answer"
         default: incident.action == "freeze-failed" ? "Couldn't freeze" : incident.action == "ended" ? "Ended at once" : "Alert"
         }
+    }
+}
+
+/// Clears the list of catches after asking. Used on Real-time protection and on the tripwire.
+struct ClearCatchesButton: View {
+    @Environment(AppModel.self) private var model
+    @State private var asking = false
+
+    var body: some View {
+        let p = model.protection
+        Button("Clear all…") { asking = true }
+            .buttonStyle(.glass).disabled(p.incidents.isEmpty || p.busy)
+            .alert("Clear all \(p.incidents.count) catches?", isPresented: $asking) {
+                Button("Clear all", role: .destructive) { Task { await p.clearCatches() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("They leave the list and the tripwire. Deadfall keeps a compressed copy in its system folder, and macOS asks for your password so nothing else can wipe them.")
+            }
     }
 }

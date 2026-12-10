@@ -926,6 +926,17 @@ enum SelfTest {
         check((try? JSONSerialization.data(withJSONObject: old)).flatMap { try? JSONDecoder().decode(Tripwire.self, from: $0) }?.lock == nil,
               "settings saved before the lock existed still load")
 
+        // Clearing the catches refuses while something is still frozen: it must be able to tell a paused process
+        let sleeper = Process()
+        sleeper.executableURL = URL(fileURLWithPath: "/bin/sleep"); sleeper.arguments = ["30"]
+        if (try? sleeper.run()) != nil {
+            let pid = sleeper.processIdentifier
+            let running = Protection.stopped(pid)
+            kill(pid, SIGSTOP); usleep(200_000)
+            check(!running && Protection.stopped(pid) && !Protection.stopped(getpid()), "a paused process is told apart from a running one")
+            kill(pid, SIGKILL); sleeper.waitUntilExit()
+        }
+
         // A burst of catches rings once: one sound per quiet window, three alerts, the rest grouped
         let t = Date(timeIntervalSinceNow: 1_000_000)
         let gated = MainActor.assumeIsolated {             // --selftest runs on the main thread

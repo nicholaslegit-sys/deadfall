@@ -104,6 +104,7 @@ struct OverviewView: View {
             HStack {
                 Text("Tripwire").font(.display(17, .semibold))
                 Spacer()
+                if tripped != nil { ClearCatchesButton().controlSize(.small) }
                 Text(mode == .armed ? "Armed" : mode == .packed ? "Packed away" : tripped != nil ? "Tripped" : "Blind")
                     .font(.caption.weight(.semibold)).padding(.horizontal, 10).padding(.vertical, 4)
                     .background(Capsule().fill((mode == .armed ? Palette.lichen : tripped != nil ? Palette.flare : Palette.dusk).opacity(0.25)))

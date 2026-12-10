@@ -635,6 +635,37 @@ final class Protection {
         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: Paths.daemonBinary)])
     }
 
+    /// Moves every catch out of the list into a dated, compressed archive in Deadfall's system folder. It takes your
+    /// password, so nothing running as you can wipe the record of what it did. Anything still frozen is decided first.
+    func clearCatches() async {
+        if let still = open.first(where: { Self.stopped($0.pid) }) {
+            message = "\(appName(still.exe)) is still frozen. End it or let it continue first, then clear the list."
+            return
+        }
+        guard await lock.unlock("clear the list of catches") else { return }
+        let stamp = ISO8601DateFormatter().string(from: .now).replacingOccurrences(of: ":", with: "-")
+        let marker = shellQuote(Paths.applying.path), log = shellQuote(Paths.incidents.path)
+        let archive = shellQuote(Paths.systemSupport.appending(path: "incidents-\(stamp).jsonl").path)
+        let r = await runAsAdmin([": > \(marker)", "/bin/mv \(log) \(archive)", "/usr/bin/gzip -f \(archive)",
+                                  ": > \(log)", "/bin/chmod 644 \(log)", "/bin/rm -f \(marker)"])
+        guard r.ok else {
+            if !r.err.contains("-128") { message = "The list wasn't cleared: \(r.err)" }      // -128: you cancelled the password
+            return
+        }
+        resolutions = [:]
+        UserDefaults.standard.set(resolutions, forKey: "resolutions")
+        incidentsSize = -1          // it shrank because you asked, not because something cut it
+        message = nil
+        poll()
+    }
+
+    /// Whether a process is paused (SIGSTOP) right now.
+    nonisolated static func stopped(_ pid: Int32) -> Bool {
+        var info = proc_bsdinfo()
+        guard pid > 0, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)) > 0 else { return false }
+        return info.pbi_status == UInt32(SSTOP)
+    }
+
     // MARK: Respond
 
     func resolve(_ i: Incident, end: Bool) async {
