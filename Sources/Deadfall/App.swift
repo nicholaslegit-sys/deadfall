@@ -56,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        Look.applySaved()
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         center.setNotificationCategories([UNNotificationCategory(identifier: "lure", actions: [
@@ -151,23 +152,6 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .quarantine: "archivebox.fill"
         case .database: "books.vertical.fill"
         case .drill: "flame.fill"
-        }
-    }
-    var hue: Hue {
-        switch self {
-        case .overview: .shield
-        case .scan: .scan
-        case .realtime: .bolt
-        case .privacy: .privacy
-        case .cage: .cage
-        case .analyze: Hue(Palette.cyan, Palette.violet)
-        case .startup: .power
-        case .browsers: .puzzle
-        case .network: .network
-        case .hardening: .lock
-        case .quarantine: .box
-        case .database: .books
-        case .drill: .drill
         }
     }
 }
@@ -277,9 +261,7 @@ struct RootView: View {
             .id(item)
         }
         .ignoresSafeArea(edges: .top)
-        .background { Backdrop(hue: model.protection.open.isEmpty ? item.hue : .bad) }
-        .tint(Palette.violet)
-        .preferredColorScheme(.dark)
+        .printed()
         .task { if !UserDefaults.standard.bool(forKey: "welcomed") { openWindow(id: "welcome") } }
         .sheet(item: $telemetry.asking) { CrashOffer(report: $0) }
         .onChange(of: model.protection.open.count) { old, new in
@@ -288,8 +270,8 @@ struct RootView: View {
     }
 }
 
-/// The main menu: part of the window rather than a system sidebar. Grouped sections, each item in its own color,
-/// and a soft highlight in the selected item's hue that slides from item to item.
+/// The main menu: part of the window rather than a system sidebar, printed on the same paper as the page and set
+/// off from it by an ink rule. The selected item is a block of ink that slides from item to item.
 struct MainMenu: View {
     @Environment(AppModel.self) private var model
     @Namespace private var highlight
@@ -302,23 +284,27 @@ struct MainMenu: View {
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 10) {
-                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 34, height: 34)
-                Text("Deadfall").font(.display(19))
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36)
+                    .accessibilityHidden(true)
+                Text("Deadfall").font(.display(21)).tracking(-0.4)
             }
-            .padding(.horizontal, 10)
-            .padding(.top, 48)
-            .padding(.bottom, 12)
+            .padding(.horizontal, 8)
+            .padding(.top, 46)
+            .padding(.bottom, 14)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
 
             ScrollView(.vertical, showsIndicators: false) {           // scrolls only when the window is short
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     ForEach(Self.sections, id: \.items) { section in
                         if let title = section.title {
-                            Text(title.uppercased())
-                                .font(.system(size: 10.5, weight: .semibold, design: .rounded)).tracking(0.9)
-                                .foregroundStyle(.white.opacity(0.42))
-                                .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 3)
+                            Text(title)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 4)
+                                .accessibilityAddTraits(.isHeader)
                         }
                         ForEach(section.items) { MenuRow(item: $0, highlight: highlight) }
                     }
@@ -328,10 +314,11 @@ struct MainMenu: View {
             Spacer(minLength: 12)
             StatusCard()
         }
-        .padding(.horizontal, 12)
-        .padding(.bottom, 14)
+        .padding(.leading, 12)
+        .padding(.trailing, 14)
+        .padding(.bottom, 16)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(LinearGradient(colors: [.black.opacity(0.28), .black.opacity(0.12)], startPoint: .leading, endPoint: .trailing))
+        .overlay(alignment: .trailing) { Rectangle().fill(Palette.ink).frame(width: 2) }
     }
 }
 
@@ -339,49 +326,59 @@ struct MenuRow: View {
     let item: SidebarItem
     let highlight: Namespace.ID
     @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
     var body: some View {
         let selected = (model.selection ?? .overview) == item
         let count = model.badge(item)
+        let alarm = item == .realtime && !model.protection.open.isEmpty
         Button {
-            withAnimation(.spring(duration: 0.35, bounce: 0.2)) { model.selection = item }
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { model.selection = item }
         } label: {
-            HStack(spacing: 11) {
-                IconTile(symbol: item.symbol, hue: item.hue, size: 28)
-                    .scaleEffect(hovering && !selected ? 1.06 : 1)
+            HStack(spacing: 10) {
+                Image(systemName: item.symbol)
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 20)
                 Text(item.title)
-                    .font(.system(size: 14, weight: selected ? .semibold : .medium, design: .rounded))
-                    .foregroundStyle(.white.opacity(selected ? 1 : 0.78))
+                    .font(.system(size: 14, weight: selected ? .semibold : .medium))
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if count > 0 {
                     Text("\(count)")
-                        .font(.system(size: 11, weight: .bold, design: .rounded))
-                        .padding(.horizontal, 7).padding(.vertical, 2)
-                        .background(Capsule().fill(item.hue.gradient).opacity(0.85))
+                        .font(.system(size: 11, weight: .bold)).monospacedDigit()
+                        .contentTransition(.numericText(value: Double(count)))
+                        .animation(reduceMotion ? nil : .snappy, value: count)
+                        .foregroundStyle(alarm ? Palette.paper : selected ? Palette.ink : Palette.paper)
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(alarm ? Palette.rust : selected ? Palette.paper : Palette.ink, in: .rect(cornerRadius: 2))
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .foregroundStyle(selected ? Palette.paper : Palette.ink)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
             .background {
                 if selected {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous)
-                        .fill(LinearGradient(colors: [item.hue.a.opacity(0.32), item.hue.b.opacity(0.14)], startPoint: .leading, endPoint: .trailing))
-                        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).strokeBorder(.white.opacity(0.14), lineWidth: 0.6))
-                        .shadow(color: item.hue.b.opacity(0.35), radius: 10, y: 3)
+                    Rectangle().fill(Palette.ink)
                         .matchedGeometryEffect(id: "selection", in: highlight)
                 } else if hovering {
-                    RoundedRectangle(cornerRadius: 13, style: .continuous).fill(.white.opacity(0.06))
+                    Rectangle().fill(Palette.paperDeep)
                 }
             }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .focusEffectDisabled()      // the colored highlight already marks the selection
-        .onHover { h in withAnimation(.easeOut(duration: 0.15)) { hovering = h } }
+        .focusEffectDisabled()      // the ink block already marks the selection
+        .onHover { hovering = $0 }
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityLabel(item.title + (count > 0 ? ", \(count) to review" : ""))
+    }
+}
+
+extension Protection {
+    /// How the menu, the menu bar and the overview mark protection at a glance.
+    var glance: (symbol: String, tone: Tone) {
+        !open.isEmpty ? ("exclamationmark.shield.fill", .alarm) : state == .on ? ("checkmark.shield.fill", .ink) : ("shield.slash.fill", .calm)
     }
 }
 
@@ -391,23 +388,27 @@ struct StatusCard: View {
 
     var body: some View {
         let p = model.protection
-        let hue: Hue = !p.open.isEmpty ? .bad : p.state == .on ? .good : .warn
-        HStack(spacing: 10) {
-            IconTile(symbol: !p.open.isEmpty ? "exclamationmark.shield.fill" : p.state == .on ? "checkmark.shield.fill" : "shield.slash.fill",
-                     hue: hue, size: 30)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(p.open.first?.waiting(short: true) ?? (p.state == .on ? "Protected" : "Protection off"))
-                    .font(.system(size: 13, weight: .semibold, design: .rounded))
-                Text(!p.open.isEmpty ? "Review now" : p.state == .on ? "Tripwire armed" : "Turn on")
-                    .font(.system(size: 11.5, design: .rounded)).foregroundStyle(.secondary)
+        Button {
+            model.selection = p.open.isEmpty && p.state != .on ? .overview : .realtime
+        } label: {
+            HStack(spacing: 10) {
+                IconTile(symbol: p.glance.symbol, tone: p.glance.tone, size: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(p.open.first?.waiting(short: true) ?? (p.state == .on ? "Protected" : "Protection off"))
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(p.glance.tone == .alarm ? Palette.rust : Palette.ink)
+                    Text(!p.open.isEmpty ? "Review now" : p.state == .on ? "Tripwire armed" : "Turn on")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+            .padding(10)
+            .contentShape(Rectangle())
         }
-        .padding(10)
-        .glassEffect(.regular.tint(hue.a.opacity(0.14)).interactive(), in: .rect(cornerRadius: 16))
-        .onTapGesture { withAnimation(.spring(duration: 0.35)) { model.selection = p.open.isEmpty && p.state != .on ? .overview : .realtime } }
+        .buttonStyle(.plain)
+        .panel(p.glance.tone == .alarm ? .alarm : .ink, seed: 3)
+        .padding(.trailing, 4)
         .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isButton)
     }
 }
 
@@ -417,16 +418,14 @@ struct MenuBarPanel: View {
 
     var body: some View {
         let p = model.protection
-        let hue: Hue = !p.open.isEmpty ? .bad : p.state == .on ? .good : .warn
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
-                IconTile(symbol: !p.open.isEmpty ? "exclamationmark.shield.fill" : p.state == .on ? "checkmark.shield.fill" : "shield.slash.fill",
-                         hue: hue, size: 40)
+                IconTile(symbol: p.glance.symbol, tone: p.glance.tone, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(p.open.first?.waiting() ?? (p.state == .on ? "Protected" : "Protection off"))
-                        .font(.display(17))
+                        .font(.display(17)).offRegister(1.5)
                     Text(p.open.first?.title ?? (p.state == .on ? "\(p.activeDecoys.count) snares set, nothing touched" : "Scans still work"))
-                        .font(.callout).foregroundStyle(p.open.isEmpty ? Color.secondary : Palette.flare).lineLimit(2)
+                        .font(.callout).foregroundStyle(p.open.isEmpty ? Color.secondary : Palette.rust).lineLimit(2)
                 }
             }
             if model.scanner.running {
@@ -436,18 +435,17 @@ struct MenuBarPanel: View {
                 Button { model.scanner.start(.quick); model.selection = .scan; openWindow(id: "main"); NSApp.activate() } label: {
                     Label("Run quick scan", systemImage: "magnifyingglass").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.glassProminent).disabled(model.scanner.running)
+                .buttonStyle(.inked).disabled(model.scanner.running)
                 HStack(spacing: 8) {
                     Button("Open Deadfall") { openWindow(id: "main"); NSApp.activate() }.frame(maxWidth: .infinity)
                     Button("Quit") { NSApp.terminate(nil) }
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.outlined)
             }
         }
         .padding(16)
         .frame(width: 290, alignment: .leading)
-        .tint(Palette.violet)
-        .preferredColorScheme(.dark)
+        .printed()
     }
 }
 
@@ -1379,6 +1377,15 @@ enum SelfTest {
               && CrashReports.report(moved("/Applications/Deadfall.app/Contents/Resources/deadfall-drill"), running: "0.9.0") == nil
               && CrashReports.report(moved("/Users/USER/*/build/Deadfall.app/Contents/MacOS/Deadfall"), running: "0.9.0") == nil,
               "crash report: the installed helper is reported as deadfalld; the fire drill and copies outside /Applications not at all")
+
+        let dirty = "/Users/jdoe/Library/x read by Jane Doe (jane) on Janes-MacBook-Pro.local, jane.doe@example.com, 192.168.1.20, fe80::1c:2a, "
+            + "2001:db8:0:0:0:0:2:1, aa:bb:cc:dd:ee:ff, 9B2D6A41-1C3E-4D8F-A2B7-3E5F6A7B8C9D, /Users/other/y, /Users/Shared/z at 18:35:36"
+        let scrubbed = Diagnostics.scrub(dirty, home: "/Users/jdoe", names: ["Jane Doe", "jdoe", "Jane", "Doe"], mac: ["Janes-MacBook-Pro.local", "Janes-MacBook-Pro"])
+        check(["jdoe", "Jane", "Doe", "MacBook", "example.com", "192.168", "fe80", "2001:db8", "aa:bb", "9B2D6A41", "other"].allSatisfy { !scrubbed.contains($0) }
+              && scrubbed.hasPrefix("~/Library/x read by [REDACTED] ([REDACTED]) on [REDACTED], [REMOVED FOR PRIVACY], [REMOVED FOR PRIVACY]")
+              && scrubbed.contains("[CLASSIFIED], /Users/[REDACTED]/y, /Users/Shared/z") && scrubbed.hasSuffix("at 18:35:36")
+              && Diagnostics.scrub("/Users/bob/x by Ted", home: "/nowhere", names: ["Ted"], mac: []) == "/Users/[REDACTED]/x by [REDACTED]",
+              "diagnostics: the report tags home folders, names, the Mac's name, email, IP and hardware addresses and IDs, and keeps times (\(scrubbed))")
 
         if failures.isEmpty { print("Deadfall selftest: all checks passed (\(first.count) findings in fixtures)") }
         for f in failures { print("FAIL: \(f)") }

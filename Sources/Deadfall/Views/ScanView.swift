@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct ScanView: View {
     @Environment(AppModel.self) private var model
     @State private var choosingFolder = false
+    @State private var dropping = false
     @State private var problem: String?
 
     var body: some View {
@@ -11,7 +12,7 @@ struct ScanView: View {
         Page(title: title, subtitle: subtitle) {
             launcher
             if s.running || s.stats.seen > 0 { counters }
-            if let problem { Text(problem).foregroundStyle(Palette.flare) }
+            if let problem { Text(problem).foregroundStyle(Palette.rust) }
 
             let serious = s.findings.filter { $0.severity >= .medium }
             let notes = s.findings.filter { $0.severity < .medium }
@@ -36,7 +37,7 @@ struct ScanView: View {
             guard let url = urls.first, !s.running else { return false }
             s.start(.folder, folder: url)
             return true
-        }
+        } isTargeted: { dropping = $0 }
     }
 
     private func row(_ f: Finding) -> some View {
@@ -49,7 +50,7 @@ struct ScanView: View {
         @Bindable var s = model.scanner
         return HStack(spacing: 24) {
             Button { s.running ? s.stop() : s.start(.quick) } label: {
-                Orb(hue: s.running ? Hue(Palette.cyan, Palette.violet) : .scan, size: 128, spinning: true, fast: s.running) {
+                Seal(tone: .ink, size: 128, turning: s.running, fast: true) {
                     VStack(spacing: 2) {
                         Image(systemName: s.running ? "stop.fill" : "magnifyingglass").font(.system(size: 30, weight: .bold))
                         Text(s.running ? "Stop" : "Quick scan").font(.display(14, .semibold))
@@ -63,9 +64,9 @@ struct ScanView: View {
                 Text("Drop any file or folder here to scan just that.").foregroundStyle(.secondary)
                 HStack(spacing: 10) {
                     Button { s.start(.full) } label: { Label("Full scan", systemImage: "internaldrive.fill") }
-                        .buttonStyle(.glass)
+                        .buttonStyle(.outlined)
                     Button { choosingFolder = true } label: { Label("Choose…", systemImage: "folder.fill") }
-                        .buttonStyle(.glass)
+                        .buttonStyle(.outlined)
                 }
                 .controlSize(.large)
                 .disabled(s.running)
@@ -82,17 +83,17 @@ struct ScanView: View {
             Spacer(minLength: 0)
         }
         .padding(20)
-        .glassEffect(.regular.tint(Hue.scan.a.opacity(0.08)), in: .rect(cornerRadius: 28))
+        .panel(seed: 31, pressed: dropping)
     }
 
     private var counters: some View {
         let st = model.scanner.stats
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 12)], spacing: 12) {
-            StatTile(symbol: "folder.fill", hue: .shield, value: st.seen.grouped, title: "Walked", detail: "Every file looked at.")
-            StatTile(symbol: "brain.fill", hue: .good, value: st.remembered.grouped, title: "Remembered", detail: "Unchanged, skipped without reading.")
-            StatTile(symbol: "number", hue: .bolt, value: st.hashed.grouped, title: "Fingerprinted", detail: "New or changed since last time.")
-            StatTile(symbol: "text.magnifyingglass", hue: .scan, value: st.scanned.grouped, title: "Rule-checked", detail: "Never seen by these rules before.")
-            StatTile(symbol: "icloud.fill", hue: .idle, value: st.cloud.grouped, title: "In iCloud only", detail: "Skipped, never downloaded.")
+            StatTile(symbol: "folder.fill", tone: .ink, value: st.seen.grouped, title: "Walked", detail: "Every file looked at.")
+            StatTile(symbol: "brain.fill", tone: .calm, value: st.remembered.grouped, title: "Remembered", detail: "Unchanged, skipped without reading.")
+            StatTile(symbol: "number", tone: .ink, value: st.hashed.grouped, title: "Fingerprinted", detail: "New or changed since last time.")
+            StatTile(symbol: "text.magnifyingglass", tone: .ink, value: st.scanned.grouped, title: "Rule-checked", detail: "Never seen by these rules before.")
+            StatTile(symbol: "icloud.fill", tone: .calm, value: st.cloud.grouped, title: "In iCloud only", detail: "Skipped, never downloaded.")
         }
     }
 
@@ -130,12 +131,12 @@ struct FindingRow: View {
                 VTLookup(path: finding.path, sha: finding.sha256)
             }
             Spacer(minLength: 12)
-            Button("Quarantine", action: quarantine).buttonStyle(.glass)
+            Button("Quarantine", action: quarantine).buttonStyle(.outlined)
             Menu {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: finding.path)]) }
                 Button("Ignore this file from now on", action: ignore)
             } label: { Image(systemName: "ellipsis") }
-                .menuStyle(.button).buttonStyle(.glass).fixedSize()
+                .menuStyle(.button).buttonStyle(.outlined).fixedSize()
         }
         .padding(.vertical, 12)
     }
@@ -161,7 +162,7 @@ struct VTLookup: View {
         case .unknown:
             Text("VirusTotal has never seen this file. That's common for new or personal files.").font(.callout).foregroundStyle(.secondary)
         case .failed(let m):
-            Text(m).font(.callout).foregroundStyle(Palette.flare)
+            Text(m).font(.callout).foregroundStyle(Palette.rust)
         case .done(let r):
             VTVerdicts(report: r)
         }
@@ -189,10 +190,10 @@ struct VTVerdicts: View {
         let r = report
         VStack(alignment: .leading, spacing: 3) {
             Text(r.flagged == 0 ? "None of \(r.total) engines flag this \(what)." : "\(r.flagged) of \(r.total) engines flag this \(what).")
-                .font(.callout.weight(.semibold)).foregroundStyle(r.flagged == 0 ? Palette.lichen : Palette.flare)
+                .font(.callout.weight(.semibold)).foregroundStyle(r.flagged == 0 ? Palette.ink : Palette.rust)
             ForEach(r.verdicts, id: \.engine) { v in
                 Text("\(v.engine): \(v.result ?? "clean")").font(.caption)
-                    .foregroundStyle(v.result == nil ? Color.secondary : Palette.flare)
+                    .foregroundStyle(v.result == nil ? Color.secondary : Palette.rust)
             }
             Link("Open the full report", destination: r.link).font(.caption)
         }

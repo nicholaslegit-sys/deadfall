@@ -6,10 +6,10 @@ struct OverviewView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                hero
-                snares
-                if !model.audits.wallets.isEmpty { wallets }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 14)], spacing: 14) { tiles }
+                hero.printIn(0)
+                snares.printIn(2)
+                if !model.audits.wallets.isEmpty { wallets.printIn(3) }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 14)], spacing: 14) { tiles }.printIn(4)
             }
             .frame(maxWidth: 920, alignment: .leading)
             .padding(.horizontal, 28)
@@ -20,25 +20,29 @@ struct OverviewView: View {
 
     // MARK: Hero
 
-    private var status: (hue: Hue, symbol: String) {
+    private var status: (tone: Tone, symbol: String) {
         let p = model.protection
-        if !p.open.isEmpty { return (.bad, "exclamationmark.shield.fill") }
+        if !p.open.isEmpty { return (.alarm, "exclamationmark.shield.fill") }
         switch p.state {
-        case .on: return (.good, "checkmark.shield.fill")
-        case .needsAccess, .starting: return (.warn, "eye.slash.fill")
-        case .failed: return (.bad, "xmark.shield.fill")
-        case .off: return (Hue(Palette.violet, Palette.blue), "shield.lefthalf.filled")
+        case .on: return (.ink, "checkmark.shield.fill")
+        case .needsAccess, .starting: return (.ink, "eye.slash.fill")
+        case .failed: return (.alarm, "xmark.shield.fill")
+        case .off: return (.calm, "shield.lefthalf.filled")
         }
     }
 
     /// Centered, the way a home screen should feel: the state of this Mac, then the one thing to do about it.
     private var hero: some View {
         VStack(spacing: 14) {
-            Orb(hue: status.hue, size: 176) {
+            Seal(tone: status.tone, size: 176) {
                 Image(systemName: status.symbol).font(.system(size: 64, weight: .bold)).symbolEffect(.pulse, isActive: !model.protection.open.isEmpty)
             }
             .padding(.bottom, 6)
-            Text(headline).font(.display(32)).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            .accessibilityHidden(true)
+            Text(headline).font(.display(32)).tracking(-0.6).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(status.tone == .alarm ? Palette.rust : Palette.ink)
+                .offRegister(2)
+                .accessibilityAddTraits(.isHeader)
             Text(subline).font(.title3).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 .frame(maxWidth: 600).fixedSize(horizontal: false, vertical: true)
             actions.padding(.top, 8)
@@ -78,17 +82,17 @@ struct OverviewView: View {
         let p = model.protection
         HStack(spacing: 10) {
             if !p.open.isEmpty {
-                Button("Review what was caught") { model.selection = .realtime }.buttonStyle(.glassProminent).tint(Palette.flare)
+                Button("Review what was caught") { model.selection = .realtime }.buttonStyle(.alarm)
             } else if p.state == .off {
                 Button { Task { await p.turnOn() } } label: { Label("Turn on protection", systemImage: "bolt.fill") }
-                    .buttonStyle(.glassProminent).disabled(p.busy)
+                    .buttonStyle(.inked).disabled(p.busy)
             } else if p.state == .needsAccess {
-                Button("Grant Full Disk Access") { model.selection = .realtime; p.openFullDiskAccess() }.buttonStyle(.glassProminent)
+                Button("Grant Full Disk Access") { model.selection = .realtime; p.openFullDiskAccess() }.buttonStyle(.inked)
             }
             Button { model.scanner.start(.quick); model.selection = .scan } label: {
                 Label(model.scanner.running ? "Scanning…" : "Quick scan", systemImage: "magnifyingglass")
             }
-            .buttonStyle(.glass).disabled(model.scanner.running)
+            .buttonStyle(.outlined).disabled(model.scanner.running)
         }
         .controlSize(.large)
     }
@@ -103,18 +107,17 @@ struct OverviewView: View {
         let mode: TripwireView.Mode = tripped != nil ? .tripped : p.state == .on ? .armed : p.state == .off ? .packed : .blind
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("Tripwire").font(.display(17, .semibold))
+                Text("Tripwire").font(.display(19, .bold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if tripped != nil { ClearCatchesButton().controlSize(.small) }
-                Text(mode == .armed ? "Armed" : mode == .packed ? "Packed away" : tripped.map { $0.tookBait ? "Tripped" : "Frozen" } ?? "Blind")
-                    .font(.caption.weight(.semibold)).padding(.horizontal, 10).padding(.vertical, 4)
-                    .background(Capsule().fill((mode == .armed ? Palette.lichen : tripped != nil ? Palette.flare : Palette.dusk).opacity(0.25)))
+                Stamp(mode == .armed ? "Armed" : mode == .packed ? "Packed away" : tripped.map { $0.tookBait ? "Tripped" : "Frozen" } ?? "Blind",
+                      tone: tripped != nil ? .alarm : mode == .armed ? .ink : .calm)
             }
             TripwireView(baits: baits, trips: trips, mode: mode)
                 .id(["\(mode)"] + trips.map { "\($0.label)\($0.hits)" })     // a new catch snaps the wire again
         }
         .padding(18)
-        .glassEffect(.regular.tint(.white.opacity(0.02)), in: .rect(cornerRadius: 24))
+        .panel(seed: 21)
     }
 
     // MARK: Wallet apps
@@ -123,27 +126,27 @@ struct OverviewView: View {
     private var wallets: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text("Wallet apps").font(.display(17, .semibold))
+                Text("Wallet apps").font(.display(19, .bold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 Text(model.audits.checkingWallets ? "Checking again…" : model.audits.walletsChecked.map { "Checked \($0.formatted(.relative(presentation: .named)))" } ?? "")
                     .font(.caption).foregroundStyle(.secondary)
-                Button("Check again") { Task { await model.audits.checkWallets() } }.buttonStyle(.glass).disabled(model.audits.checkingWallets)
+                Button("Check again") { Task { await model.audits.checkWallets() } }.buttonStyle(.outlined).disabled(model.audits.checkingWallets)
             }
             ForEach(model.audits.wallets) { w in
                 HStack(alignment: .top, spacing: 12) {
                     IconTile(symbol: w.level == .good ? "checkmark.seal.fill" : w.level == .warn ? "exclamationmark" : "xmark.octagon.fill",
-                             hue: w.level == .good ? .good : w.level == .warn ? .warn : .bad, size: 30)
+                             tone: w.level == .good ? .calm : w.level == .warn ? .ink : .alarm, size: 30)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(w.headline).font(.headline).foregroundStyle(w.level == .bad ? Palette.flare : .primary).fixedSize(horizontal: false, vertical: true)
+                        Text(w.headline).font(.headline).foregroundStyle(w.level == .bad ? Palette.rust : .primary).fixedSize(horizontal: false, vertical: true)
                         Text(w.detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 8)
-                    Button("Analyze") { model.analyzing = URL(fileURLWithPath: w.path); model.selection = .analyze }.buttonStyle(.glass)
+                    Button("Analyze") { model.analyzing = URL(fileURLWithPath: w.path); model.selection = .analyze }.buttonStyle(.outlined)
                 }
             }
         }
         .padding(18)
-        .glassEffect(.regular.tint((model.audits.wallets.contains { $0.level == .bad } ? Palette.flare : Color.white).opacity(0.04)), in: .rect(cornerRadius: 24))
+        .panel(model.audits.wallets.contains { $0.level == .bad } ? .alarm : .ink, seed: 22)
     }
 
     // MARK: Tiles
@@ -155,32 +158,32 @@ struct OverviewView: View {
         let concerning = a.startup.filter { !$0.concerns.isEmpty }.count
         let sources = db.sources.filter { $0.count > 0 }.count
 
-        StatTile(symbol: "magnifyingglass", hue: .scan,
+        StatTile(symbol: "magnifyingglass", tone: .ink,
                  value: s.running ? "Scanning" : s.last.map { $0.threats == 0 ? "Clean" : counted($0.threats, "threat") } ?? "No scans yet",
                  title: "Last scan",
                  detail: s.running ? s.stats.phase : s.last.map { "\($0.kind.rawValue) \($0.date.relative), \(counted($0.files, "file")) in \(seconds($0.seconds))" } ?? "Run a quick scan to start.") {
             open(.scan)
         }
-        StatTile(symbol: "books.vertical.fill", hue: .books, value: db.totalSignatures.grouped, title: "Signatures",
+        StatTile(symbol: "books.vertical.fill", tone: .ink, value: db.totalSignatures.grouped, title: "Signatures",
                  detail: "From \(counted(sources, "source"))" + (db.lastUpdated.map { ", updated \($0.relative)" } ?? "")) {
             Button { Task { await db.updateAll() } } label: { Image(systemName: "arrow.clockwise") }
-                .buttonStyle(.glass).disabled(db.updating).help("Update now")
+                .buttonStyle(.outlined).disabled(db.updating).help("Update now")
         }
-        StatTile(symbol: "cylinder.split.1x2.fill", hue: .shield, value: counted(s.memory.files, "file"), title: "File memory",
+        StatTile(symbol: "cylinder.split.1x2.fill", tone: .ink, value: counted(s.memory.files, "file"), title: "File memory",
                  detail: "Remembered in \(ByteCountFormatter.string(fromByteCount: Int64(s.memory.bytes), countStyle: .file)). Unchanged files are never read twice.") {
             open(.database)
         }
-        StatTile(symbol: "lock.fill", hue: a.score.passing == a.score.total ? .good : .lock,
+        StatTile(symbol: "lock.fill", tone: a.score.passing == a.score.total ? .calm : .ink,
                  value: checking ? "Checking…" : "\(a.score.passing) of \(a.score.total)", title: "Hardening",
                  detail: checking ? "Reading this Mac's settings." : a.score.passing == a.score.total ? "Every protection is on." : "\(counted(a.score.total - a.score.passing, "protection")) off.") {
             open(.hardening)
         }
-        StatTile(symbol: "antenna.radiowaves.left.and.right", hue: exposed == 0 ? .network : .warn,
+        StatTile(symbol: "antenna.radiowaves.left.and.right", tone: .ink,
                  value: a.loading && a.listeners.isEmpty ? "Checking…" : exposed == 0 ? "Closed" : "\(exposed) open", title: "Network",
                  detail: exposed == 0 ? "Nothing accepts connections from your network." : "\(counted(exposed, "program")) reachable from your Wi-Fi.") {
             open(.network)
         }
-        StatTile(symbol: "power", hue: concerning == 0 ? .power : .warn,
+        StatTile(symbol: "power", tone: .ink,
                  value: a.startup.isEmpty ? "Checking…" : concerning == 0 ? "All clear" : "\(concerning) to check", title: "Startup items",
                  detail: a.startup.isEmpty ? "Reading launch items." : concerning == 0 ? "All \(a.startup.count) check out." : "\(concerning) of \(a.startup.count) need a look.") {
             open(.startup)
@@ -188,13 +191,13 @@ struct OverviewView: View {
         let pv = model.privacy
         let listening = pv.recording.map(\.name) + (pv.cameras.isEmpty ? [] : ["a camera"])
         let flagged = a.grants.filter { $0.flag != nil }.count
-        StatTile(symbol: "eye.fill", hue: pv.concerns + flagged > 0 ? .warn : .privacy,
+        StatTile(symbol: "eye.fill", tone: .ink,
                  value: pv.concerns > 0 ? "\(pv.concerns) unsigned" : flagged > 0 ? "\(flagged) to check" : listening.isEmpty ? "Quiet" : "In use", title: "Mic, camera & keys",
                  detail: listening.isEmpty ? (flagged > 0 ? (flagged == 1 ? "One permission needs a look." : "\(flagged) permissions need a look.") : "Nothing is recording. \(counted(pv.keyboard.count, "program")) can see key presses.")
                                            : "In use by \(listening.joined(separator: ", ")).") {
             open(.privacy)
         }
-        StatTile(symbol: "arrow.down.circle.fill", hue: p.watchDownloads ? .bolt : .idle, value: p.watchDownloads ? "On" : "Off", title: "Download watch",
+        StatTile(symbol: "arrow.down.circle.fill", tone: p.watchDownloads ? .ink : .calm, value: p.watchDownloads ? "On" : "Off", title: "Download watch",
                  detail: p.watchDownloads ? "New downloads are checked as they land." : "New downloads wait for your next scan.") {
             Toggle("Download watch", isOn: Binding(get: { p.watchDownloads }, set: { p.watchDownloads = $0 }).locked())
                 .labelsHidden().toggleStyle(.switch).controlSize(.small)
@@ -203,7 +206,7 @@ struct OverviewView: View {
 
     private func open(_ item: SidebarItem) -> some View {
         Button { model.selection = item } label: { Image(systemName: "chevron.right") }
-            .buttonStyle(.glass).help("Open \(item.title)")
+            .buttonStyle(.outlined).help("Open \(item.title)")
     }
 
     private func seconds(_ s: Double) -> String { s < 10 ? String(format: "%.1f s", s) : "\(Int(s)) s" }

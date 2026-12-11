@@ -212,12 +212,12 @@ struct DrillView: View {
              subtitle: "Each step does what real Mac malware does, aimed only at fake data: Deadfall's decoys, the cage's trash, and test files it makes and then deletes. Nothing leaves this Mac, and no step asks for a password.") {
             HStack(spacing: 12) {
                 Button { d.start(model) } label: { Label(d.finished ? "Run it again" : "Start the drill", systemImage: "flame.fill") }
-                    .buttonStyle(.glassProminent).controlSize(.large).disabled(d.running)
+                    .buttonStyle(.inked).controlSize(.large).disabled(d.running)
                 if d.running { ProgressView().controlSize(.small) }
                 if model.protection.state != .on {
                     Text("\(spelled(Drill.plan.filter(\.needsHelper).count)) steps need real-time protection and will be skipped.")
                         .foregroundStyle(.secondary)
-                    Button("Turn it on") { model.selection = .realtime }.buttonStyle(.glass)
+                    Button("Turn it on") { model.selection = .realtime }.buttonStyle(.outlined)
                 }
             }
             Ledger { ForEach(d.steps) { row($0) } }
@@ -225,25 +225,25 @@ struct DrillView: View {
     }
 
     private func row(_ s: Drill.Step) -> some View {
-        let (symbol, hue, label, detail): (String, Hue, String, String?) = switch s.status {
-        case .waiting: ("circle.dashed", .idle, "Waiting", nil)
-        case .running: ("flame.fill", .drill, "Running", nil)
-        case .caught(let r): ("checkmark.shield.fill", .good, "Caught", r)
-        case .blocked(let r): ("hand.raised.fill", .good, "Blocked", r)
-        case .missed(let r): ("xmark.octagon.fill", .bad, "Missed", r)
-        case .skipped(let r): ("minus.circle", .idle, "Skipped", r)
+        let (symbol, tone, label, detail): (String, Tone, String, String?) = switch s.status {
+        case .waiting: ("circle.dashed", .calm, "Waiting", nil)
+        case .running: ("flame.fill", .ink, "Running", nil)
+        case .caught(let r): ("checkmark.shield.fill", .ink, "Caught", r)
+        case .blocked(let r): ("hand.raised.fill", .ink, "Blocked", r)
+        case .missed(let r): ("xmark.octagon.fill", .alarm, "Missed", r)
+        case .skipped(let r): ("minus.circle", .calm, "Skipped", r)
         }
         return HStack(alignment: .top, spacing: 14) {
-            IconTile(symbol: symbol, hue: hue, size: 32)
+            IconTile(symbol: symbol, tone: tone, size: 32)
             VStack(alignment: .leading, spacing: 4) {
                 Text(s.title).font(.headline)
                 Text(s.does).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Text("Caught by: \(s.layer)").font(.caption).foregroundStyle(.tertiary)
-                if let detail { Text(detail).font(.callout).foregroundStyle(hue.a).fixedSize(horizontal: false, vertical: true) }
+                if let detail { Text(detail).font(.callout).foregroundStyle(tone.text).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer(minLength: 12)
             if s.status == .running { ProgressView().controlSize(.small) }
-            Text(label).font(.callout.weight(.semibold)).foregroundStyle(hue.a)
+            Text(label).font(.callout.weight(.semibold)).foregroundStyle(tone.text)
         }
         .padding(.vertical, 12)
     }
