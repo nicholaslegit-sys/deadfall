@@ -139,7 +139,17 @@ jobs:
           out/app/Deadfall.app/Contents/MacOS/Deadfall --selftest
 
       - name: Install with the one-line installer, then again over itself
+        timeout-minutes: 12
         run: |
+          # Protection really turns on here, and a live tripwire on a CI machine can freeze the runner itself. So a root
+          # watchdog lets the helper start, turns it off a few seconds later, and lets go of anything it froze.
+          sudo /bin/bash -c 'while :; do
+            if /bin/launchctl print system/local.deadfall.daemon >/dev/null 2>&1; then
+              sleep 3; /bin/launchctl bootout system/local.deadfall.daemon 2>/dev/null && echo "$(date +%T) the helper was running; turned it off" >> /tmp/watchdog.log
+              /bin/ps -axo pid=,stat= | /usr/bin/awk "\$2 ~ /T/ {print \$1}" | /usr/bin/xargs -n1 /bin/kill -CONT 2>/dev/null
+            fi
+            sleep 1
+          done' &
           for round in first again; do
             DEADFALL_BASE="file://$PWD/out" NO_COLOR=1 bash install.sh < /dev/null
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/Deadfall.app/Contents/Info.plist)" = "$V"
@@ -151,9 +161,12 @@ jobs:
             if ! grep -q 'helper installed' <<< "$said"; then
               echo "::error::The package installed the app but didn't turn protection on: ${said##*postinstall: }"; exit 1
             fi
+            sleep 6                             # the watchdog turns the helper off first, so nothing reopens Deadfall
             sudo pkill -x Deadfall || true      # the package opens it; root may close it, as the password fallback does
             sleep 2
           done
+          echo "The watchdog:"; cat /tmp/watchdog.log 2>/dev/null || echo "(the helper never ran)"
+          echo "What the helper caught while it ran:"; sudo cat "/Library/Application Support/Deadfall/incidents.jsonl" 2>/dev/null | cut -c1-400 || true
 
   publish:
     name: Publish
