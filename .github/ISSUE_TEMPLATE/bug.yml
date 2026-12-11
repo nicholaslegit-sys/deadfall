@@ -1,0 +1,55 @@
+name: Bug report
+description: Something in Deadfall doesn't work the way it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Found a way past Deadfall's protections, or a way to turn it against the Mac it guards? That's a security report, not a bug. [Report it privately](https://github.com/nicholaslegit-sys/deadfall/security/advisories/new) and get credited for it.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect instead?
+  - type: textarea
+    id: steps
+    attributes:
+      label: How to make it happen again
+      placeholder: |
+        1. Open the Cage page
+        2. Drop …
+        3. …
+  - type: input
+    id: version
+    attributes:
+      label: Deadfall version
+      description: From Deadfall › About Deadfall, or the commit you built.
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      description: From the Apple menu › About This Mac.
+      placeholder: "26.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: protection
+    attributes:
+      label: Was real-time protection on?
+      options:
+        - "Yes"
+        - "No"
+        - Not sure
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: In Console.app, search for Deadfall or deadfalld. Look it over for anything personal before you post.
+      render: text

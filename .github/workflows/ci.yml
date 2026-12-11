@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'Design/**', '.github/ISSUE_TEMPLATE/**']
+  pull_request:
+    paths-ignore: ['**.md', 'Design/**', '.github/ISSUE_TEMPLATE/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build, sign, self-test
+    # Pinned rather than macos-latest: Deadfall targets the macOS 26 SDK, and this image carries only Xcode 26.
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install YARA
+        run: brew install yara
+
+      # build.sh fails on forbidden entitlements and runs both self-tests. No identity on the runner, so it signs ad hoc.
+      - name: Build and self-test
+        run: ./scripts/build.sh
+
+      # Zipped with ditto: artifact uploads drop the executable bit, so a bare .app would arrive broken.
+      - name: Zip the app
+        run: ditto -c -k --keepParent build/Deadfall.app build/Deadfall.zip
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Deadfall-${{ github.sha }}
+          path: build/Deadfall.zip
+          retention-days: 7
+
+  secrets:
+    name: Leaked secrets
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Scans only the commits in this push or pull request, and checks each hit against its service.
+      - uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+        with:
+          version: 3.100.1
+          extra_args: --results=verified,unknown

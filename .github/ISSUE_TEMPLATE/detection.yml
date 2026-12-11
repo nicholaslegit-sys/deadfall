@@ -1,0 +1,51 @@
+name: False positive or missed malware
+description: Deadfall flagged something harmless, froze the wrong program, or let something nasty through.
+labels: [detection]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Don't attach malware, and don't link to a live download.** The SHA-256 is enough: we'll pull the sample from MalwareBazaar or VirusTotal.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Which is it?
+      options:
+        - It flagged a harmless file or app
+        - It froze a program that wasn't doing anything wrong
+        - It missed malware
+    validations:
+      required: true
+  - type: input
+    id: sha256
+    attributes:
+      label: SHA-256
+      description: "In Terminal: shasum -a 256 /path/to/file. For an app, hash the program inside Contents/MacOS."
+    validations:
+      required: true
+  - type: input
+    id: name
+    attributes:
+      label: File, app or program name
+  - type: textarea
+    id: said
+    attributes:
+      label: What Deadfall said
+      description: The rule or engine, the severity and the action from the catch. For a miss, what it said when you scanned the file, if you did.
+  - type: input
+    id: source
+    attributes:
+      label: Where it came from
+      description: The developer's site, the App Store, or a VirusTotal or MalwareBazaar link.
+  - type: input
+    id: version
+    attributes:
+      label: Deadfall version
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+    validations:
+      required: true

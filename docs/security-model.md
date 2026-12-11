@@ -1,0 +1,57 @@
+<sub>[← Deadfall](../README.md) · [Install](install.md) · [Real-time protection](real-time-protection.md) · [Scanning and analysis](scanning.md) · [The Cage](cage.md) · [Your Mac's weak spots](weak-spots.md) · [Fire drill](fire-drill.md) · **How it defends itself**</sub>
+
+---
+
+# How it defends itself
+
+The first thing smart malware does is switch the antivirus off. Deadfall expects that.
+
+## Installing and running safely
+
+- The root helper is installed by one admin script:
+  - It writes the LaunchDaemon plist inline; nothing goes through a user-writable temp file.
+  - It copies the helper to a root-owned path first. It then checks that copy with `codesign -R` against a requirement pinned to its identifier and the signing team, and won't install a helper that fails.
+- The helper and the app are built with the hardened runtime.
+- The helper refuses to write unless its support folder is a real directory owned by root and not group- or world-writable. It appends incidents with `O_NOFOLLOW`.
+- Before freezing a process, the helper checks that its pid still runs the program the event named, so a reused pid is never frozen.
+- API keys stay in the login keychain. SQL is parameterized. Hashes are validated as hex before they go into a URL.
+
+## Keeping malware off Deadfall
+
+Deadfall has no Endpoint Security entitlement of its own, so it can't block anything before it happens. It sees what happened a moment later and freezes the program that did it. Within that limit:
+
+### The app belongs to root
+
+Turning protection on makes `/Applications/Deadfall.app` root's and closed to writes, with no access lists left on it, then checks its signature before the helper is copied out of it. The helper checks this every 30 seconds and warns if it changes, and it reopens Deadfall by path only while the app is root's and signed by the same team as the helper. Otherwise it records "Deadfall's app was replaced. Don't type your password into it."
+
+### Nothing may stop Deadfall quietly
+
+A signal or suspend aimed at the app, the helper or its `eslogger` is a critical catch, and the sender is frozen. Deadfall resumes itself if paused and reopens itself if killed. Allowed: Deadfall itself, launchd, Force Quit, the Dock and Activity Monitor. Any other Apple program gets an alert, and Apple's shells, `kill`, `killall`, `pkill`, `launchctl`, `osascript` and the like are frozen, since a script can drive them. The helper also wakes the app every 30 seconds if something paused it. The app refuses Apple Events asking it to quit, except from its own Quit, the Dock and logging out.
+
+### Its pieces stay put
+
+Renaming, deleting, truncating or re-permissioning the app, the helper, its LaunchDaemon plist, the catch log, the status file or root's copy of the settings is a critical catch. So is anything but Deadfall changing its scan memory, rules or quarantine, including through a hard link, a clone or an access list. "Deadfall" here means the installed app or the helper, by path: a copy signed the same way somewhere else doesn't count. `launchctl`, `defaults`, `tccutil` and friends run against Deadfall are frozen too. Scripts Deadfall itself runs as root (installing, applying, turning off) write `/Library/Application Support/Deadfall/.applying` first; the helper allows that script's process group for two minutes. Apple's Installer updating the app is allowed.
+
+### Frozen stays frozen
+
+Anything but Deadfall or root sending SIGCONT to a frozen program is frozen too, and the program is stopped again. That includes `launchctl kill`, which has launchd send it. The shell that started it (`fg`, or closing its Terminal window) is left alone, and the program stays frozen. The helper remembers what's frozen across restarts.
+
+### A dead helper shows
+
+The helper writes its status every 30 seconds and says "stopped" when it's told to quit. The app counts protection as on only while that's fresh, the pid is the helper and it isn't paused, and it notifies you when protection drops without you turning it off. It also notifies you when the catch log gets shorter, and when Full Disk Access for the helper or Deadfall's login item is removed.
+
+### Settings in force come from root
+
+Turning on or applying writes the settings to `/Library/Application Support/Deadfall/settings.json`, owned by root. At launch Deadfall puts those back over its own preferences, so `defaults write` can't trust an app or switch the lock off behind your back. Changes you made but never applied are dropped too, except the lock: switched on in either copy, it stays on.
+
+### Optional Touch ID lock
+
+Settings › Ask for Touch ID to change settings. While it's on, every control that changes a setting is locked until you unlock it with Touch ID, or your password on a Mac without it. It stays open for two minutes of use and closes when you switch to another app. Trusting an app and letting a frozen program continue always ask, lock or not.
+- `scripts/build.sh` fails if the app or the helper carries `get-task-allow`, `allow-dyld-environment-variables` or `disable-library-validation`.
+
+## What it can't do yet
+
+- Malware running as root can still win in the end. It can write the marker itself, or unload the helper faster than Deadfall reacts. An Endpoint Security entitlement (a system extension that can deny events) is the real fix.
+- Builds signed with an Apple Development certificate aren't notarized. Developer ID signing and notarization would let Gatekeeper vouch for Deadfall too.
+- Reading another program's memory (`get_task`), injecting threads into it and posting fake clicks aren't watched yet. The lock's Touch ID check is what stops fake clicks on the buttons that matter.
+- The catch log could also be made append-only with `chflags sappnd`.

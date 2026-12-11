@@ -1,0 +1,66 @@
+name: Release
+
+# Push a tag that matches Info.plist's version (git tag v0.9.0 && git push origin v0.9.0) and this builds the app
+# and the installer, writes checksums, attests where they were built, and publishes a GitHub release.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: write     # create the release
+      id-token: write     # sign the provenance attestation
+      attestations: write # store the attestation with the repository
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the tag matches the app's version
+        run: |
+          v=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
+          if [ "$GITHUB_REF_NAME" != "v$v" ]; then
+            echo "::error::Tag is $GITHUB_REF_NAME but Resources/Info.plist says $v."
+            exit 1
+          fi
+
+      - name: Install YARA
+        run: brew install yara
+
+      - name: Build and self-test
+        run: ./scripts/build.sh
+
+      - name: Build the installer
+        run: ./scripts/make-installer.sh
+
+      - name: Zip the app and write checksums
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          ditto -c -k --keepParent build/Deadfall.app "build/Deadfall-$v.zip"
+          cd build && shasum -a 256 "Deadfall-$v.pkg" "Deadfall-$v.zip" > SHA256SUMS.txt
+
+      # Lets anyone check a download came from this workflow: gh attestation verify <file> --repo <owner>/deadfall
+      # Free on public repositories; private ones need GitHub Enterprise Cloud.
+      - name: Attest build provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            build/Deadfall-*.pkg
+            build/Deadfall-*.zip
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "Deadfall $v" \
+            "build/Deadfall-$v.pkg" "build/Deadfall-$v.zip" build/SHA256SUMS.txt

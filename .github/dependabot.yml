@@ -1,0 +1,15 @@
+version: 2
+updates:
+  # Keeps the pinned action SHAs in .github/workflows current, in one weekly pull request.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # A week's wait before taking a new release, so a hijacked tag is usually caught and pulled before it lands here.
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ['*']
+    commit-message:
+      prefix: ci

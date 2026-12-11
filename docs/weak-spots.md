@@ -1,0 +1,34 @@
+<sub>[← Deadfall](../README.md) · [Install](install.md) · [Real-time protection](real-time-protection.md) · [Scanning and analysis](scanning.md) · [The Cage](cage.md) · **Your Mac's weak spots** · [Fire drill](fire-drill.md) · [How it defends itself](security-model.md)</sub>
+
+---
+
+# Your Mac's weak spots
+
+The places malware hides and the doors it uses: startup items, permissions, wallet apps, browser extensions, backups.
+
+## Every startup place, not just launchd
+
+The Startup items page groups by place: launch agents and daemons, login and background items (from `sfltool dumpbtm`, read by the helper), apps reopened at login, shell startup files, cron and at jobs, periodic scripts, login and logout hooks, login screen, directory services, Spotlight and Quick Look plugins, and browser and managed policies. Every list shows the items to check first and the rest as plain lines behind "+N more". It flags unsigned, hidden or shared-folder programs, and shell lines that download, decode base64, run AppleScript, open a raw connection, stand in for `sudo`, move zsh's startup files or start a hidden program; a login item whose app was deleted is a quiet leftover. The helper alerts (never freezes) when something other than their usual writer adds to those places, apps reopened at login aside: macOS rewrites that list at every logout. It also re-reads the shell files, and the files in your home folder they `source`, every half minute, which catches one swapped for a link or written through a hard link, and alerts at medium when a program nobody verifiable signed changes one, even with nothing risky in it. Your own edits, Homebrew's own programs, installers and MDM stay quiet.
+
+## Permissions
+
+The Privacy page lists every app holding Full Disk Access, Accessibility, Screen Recording, Input Monitoring, the camera, the microphone, Automation or Developer Tools, read-only from macOS's own records, and flags unsigned apps and apps that aren't the copy macOS recorded the permission for; a removed app's leftover is listed quietly. The helper alerts when an app gains one, naming who gave it; high when the app is unsigned or the grant didn't come from you in System Settings or a prompt, and also when such a grant names an app Deadfall can't find. An app you build in Xcode stays medium.
+
+## Wallet apps
+
+Ledger Live, Exodus, Trezor Suite, Atomic Wallet, Electrum, Sparrow, Wasabi, Bitcoin Core, Guarda and Coinomi are checked file by file (`codesign --verify --deep --strict`) and held to the developer team first seen. A broken seal, a missing signature or a new team shows on the Overview as "This isn't the real <wallet>." The helper raises a critical alert when anything but the installer, the app's own updater (same team as when the helper first saw the app) or Finder writes inside one, and the Overview checks again right away. Finder doesn't count within ten minutes of `osascript`, which can drive it. Removing a wallet app is quiet.
+
+## Time Machine check
+
+Time Machine check on the Hardening page: whether it's set up, how old the last backup is (over a week is a warning), whether the disk is connected, and local snapshots. With the disk connected, **Verify latest backup** checks every file against the checksum Time Machine recorded, in the background.
+
+## Hardening, network and startup audits
+
+Hardening, network and startup audits with one-click fixes. Startup items in your own LaunchAgents can be stopped and moved to Quarantine, and restored from there. Fixes that need admin rights go through the macOS password dialog; Deadfall never sees the password.
+
+## Browser extensions
+
+For Chrome, Brave, Edge, Vivaldi, Opera, Arc and Chromium, Deadfall lists every extension with what it can do. That covers reading every site, talking to programs on the Mac, controlling tabs, rerouting traffic and reading cookies.
+- It flags extensions that didn't come from a browser's store: loaded unpacked, forced on by policy, installed by another program, or updating from a server of their own.
+- It also flags "External Extensions" files, which make a browser install an extension on its next start.
+- macOS may keep Deadfall out of some browsers' folders. The page says which, and Full Disk Access lets it in.
