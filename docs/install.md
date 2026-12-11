@@ -4,7 +4,19 @@
 
 # Install
 
-Two ways in: the installer package from a release, or a build from source.
+Three ways in: one line in Terminal, the installer package from a release, or a build from source.
+
+## One line in Terminal
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh | bash
+```
+
+[The script](../install.sh) downloads the latest release's installer package and checks it against that release's `SHA256SUMS.txt`. Then it installs it: macOS's `sudo` asks for your password, and the script never sees it. Last, it opens Deadfall. If Deadfall is already open, it waits for you to quit it from the menu bar, since Deadfall won't let another program close it. It stops before installing anything if a check fails.
+
+- `DEADFALL_VERSION=0.9.0` before `bash` installs that version instead of the latest.
+- `NO_COLOR=1` turns off the colour and animation.
+- To read it before running it: `curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh | less`
 
 ## From a release
 

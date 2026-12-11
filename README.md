@@ -67,9 +67,15 @@ Macs that share their counts feed the **[threat map](https://nicholaslegit-sys.g
 
 ## Install
 
-Download `Deadfall-<version>.pkg` from [the latest release](https://github.com/nicholaslegit-sys/deadfall/releases/latest) and open it. It installs the app, lays the decoys, starts the root helper and walks you through the rest.
+Paste this into Terminal:
 
-Release builds aren't notarized yet, so the first open needs **Open Anyway** in System Settings › Privacy & Security. To check your download or build it yourself, see **[Install](docs/install.md)**.
+```bash
+curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh | bash
+```
+
+It downloads the latest release, checks it against the release's checksums, installs it (macOS asks for your password) and opens Deadfall, which lays the decoys, starts the root helper and walks you through the rest. **[Read the script](install.sh)** first if you like.
+
+Or download `Deadfall-<version>.pkg` from [the latest release](https://github.com/nicholaslegit-sys/deadfall/releases/latest) and open it. Release builds aren't notarized yet, so a package opened from your browser's downloads needs **Open Anyway** in System Settings › Privacy & Security. To check your download or build it yourself, see **[Install](docs/install.md)**.
 
 ## Bug bounty
 
