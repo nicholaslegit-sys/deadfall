@@ -8,6 +8,9 @@
 
 *No trial. No Pro tier. No catch, except the ones it makes.*
 
+[![Threats caught worldwide](https://img.shields.io/endpoint?url=https%3A%2F%2Fnicholaslegit-sys.github.io%2Fdeadfall%2Fbadge.json&style=for-the-badge&labelColor=1B1B1F)](https://nicholaslegit-sys.github.io/deadfall/)
+[![Tripwires sprung worldwide](https://img.shields.io/endpoint?url=https%3A%2F%2Fnicholaslegit-sys.github.io%2Fdeadfall%2Fbadge-tripwires.json&style=for-the-badge&labelColor=1B1B1F)](https://nicholaslegit-sys.github.io/deadfall/)
+<br>
 [![Build](https://img.shields.io/github/actions/workflow/status/nicholaslegit-sys/deadfall/ci.yml?branch=main&style=for-the-badge&label=build&labelColor=1B1B1F&logo=githubactions&logoColor=EDEAE2)](https://github.com/nicholaslegit-sys/deadfall/actions/workflows/ci.yml)
 [![CodeQL](https://img.shields.io/github/actions/workflow/status/nicholaslegit-sys/deadfall/codeql.yml?branch=main&style=for-the-badge&label=codeql&labelColor=1B1B1F&logo=github&logoColor=EDEAE2)](https://github.com/nicholaslegit-sys/deadfall/actions/workflows/codeql.yml)
 [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/nicholaslegit-sys/deadfall?style=for-the-badge&label=openssf%20scorecard&labelColor=1B1B1F)](https://scorecard.dev/viewer/?uri=github.com/nicholaslegit-sys/deadfall)
@@ -15,11 +18,11 @@
 <br>
 [![macOS 26+](https://img.shields.io/badge/macOS-26%2B-7A95A3?style=for-the-badge&logo=apple&logoColor=EDEAE2&labelColor=1B1B1F)](docs/install.md)
 [![Price: $0, forever](https://img.shields.io/badge/price-%240%2C%20forever-7A95A3?style=for-the-badge&labelColor=1B1B1F)](#no-catch)
-[![Telemetry: none](https://img.shields.io/badge/telemetry-none-7A95A3?style=for-the-badge&labelColor=1B1B1F)](#no-catch)
+[![Telemetry: off unless you turn it on](https://img.shields.io/badge/telemetry-off%20unless%20you%20turn%20it%20on-7A95A3?style=for-the-badge&labelColor=1B1B1F)](docs/privacy.md)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-7A95A3?style=for-the-badge&labelColor=1B1B1F)](LICENSE)
 [![Bug bounty: Hall of Fame](https://img.shields.io/badge/bug%20bounty-hall%20of%20fame-B23A2E?style=for-the-badge&labelColor=1B1B1F)](SECURITY.md)
 
-**[Install](#install)** · **[How a catch goes](#how-a-catch-goes)** · **[Docs](#whats-inside)** · **[Bug bounty](SECURITY.md)**
+**[Install](#install)** · **[How a catch goes](#how-a-catch-goes)** · **[Docs](#whats-inside)** · **[Threat map](https://nicholaslegit-sys.github.io/deadfall/)** · **[Bug bounty](SECURITY.md)**
 
 </div>
 
@@ -29,10 +32,12 @@ Mac malware stopped trying to break your computer a while ago. Now it wants what
 
 **Deadfall leaves it something to find.** It plants decoy passwords, cookies and wallets exactly where stealers go looking. The moment anything touches one, Deadfall freezes it on the spot and asks you what happens next. A frozen program can't send anything anywhere.
 
+**It's a complete virus scanner too, decoys or not.** Scan on demand or every day against Apple's XProtect rules, YARA-Forge's community rules, MalwareBazaar's malware fingerprints and Deadfall's own infostealer checks, with ClamAV if you want it. Real-time protection still checks downloads on first run, stops `curl | sh` and ransomware, and guards your real passwords with every decoy switched off. The bait is the extra layer, for the malware no signature knows yet.
+
 ## No catch
 
 - **No account, no subscription, no Pro tier, no ads.** Every feature is in the free download, because the free download is all there is.
-- **No telemetry.** Deadfall never phones home. It talks to the threat feeds it updates from (MalwareBazaar and YARA-Forge) and to the services you switch on yourself (VirusTotal, Telegram, Tor). Nothing else.
+- **Nothing about you leaves your Mac unless you say so.** Deadfall talks to the threat feeds it updates from (MalwareBazaar and YARA-Forge) and to the services you switch on yourself (VirusTotal, Telegram, Tor). Sharing anonymous threat counts with the [threat map](https://nicholaslegit-sys.github.io/deadfall/) and sending crash reports are two more switches, both off until you flip them. [Exactly what they send.](docs/privacy.md)
 - **Your files stay on your Mac.** A VirusTotal lookup sends a fingerprint, not the file. Uploading is a separate button, and it warns you first.
 - **Open source, GPL-3.0.** Read every line, build it yourself, or check that a release was built from it.
 
@@ -47,11 +52,16 @@ Mac malware stopped trying to break your computer a while ago. Now it wants what
 | Page | What's in it |
 |---|---|
 | **[Real-time protection](docs/real-time-protection.md)** | The tripwire, your real secrets guarded, downloads caught on first run, `curl \| sh` and backup wipes stopped, plus ransomware, miner, clipboard, mic, camera and keylogger watches. |
-| **[Scanning and analysis](docs/scanning.md)** | XProtect's and YARA-Forge's rules, MalwareBazaar hashes and Deadfall's own heuristics on every core. Unchanged files are never read twice, so a quick rescan takes about two seconds. |
+| **[Scanning and analysis](docs/scanning.md)** | A full scanner that needs no decoys: XProtect's and YARA-Forge's rules, MalwareBazaar hashes and Deadfall's own heuristics on every core. Unchanged files are never read twice, so a quick rescan takes about two seconds. |
 | **[The Cage](docs/cage.md)** | Run a sketchy app in Apple's sandbox, in a fake home full of trash passwords, with no internet, a fake one, or Tor. See exactly what it reached for. |
 | **[Your Mac's weak spots](docs/weak-spots.md)** | Every startup place macOS has, privacy permissions, wallet app integrity, browser extensions, Time Machine health. |
 | **[Fire drill](docs/fire-drill.md)** | Thirteen real malware behaviors, re-enacted against fake data, so you can watch each one get caught on your own Mac. |
 | **[How it defends itself](docs/security-model.md)** | Root-owned app, tamper alarms, frozen stays frozen, an optional Touch ID lock, and an honest list of what it can't do yet. |
+| **[Privacy](docs/privacy.md)** | The two opt-in switches, word for word what each one sends, and what the collector keeps. |
+
+## Catches worldwide
+
+Macs that share their counts feed the **[threat map](https://nicholaslegit-sys.github.io/deadfall/)**: threats caught each day and the tripwires they sprang, by country and kind, and nothing finer. Sharing is off until you turn it on, and the map is rebuilt every hour.
 
 ## Install
 

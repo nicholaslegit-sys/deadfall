@@ -1,10 +1,12 @@
-<sub>[← Deadfall](../README.md) · [Install](install.md) · [Real-time protection](real-time-protection.md) · **Scanning and analysis** · [The Cage](cage.md) · [Your Mac's weak spots](weak-spots.md) · [Fire drill](fire-drill.md) · [How it defends itself](security-model.md)</sub>
+<sub>[← Deadfall](../README.md) · [Install](install.md) · [Real-time protection](real-time-protection.md) · **Scanning and analysis** · [The Cage](cage.md) · [Your Mac's weak spots](weak-spots.md) · [Fire drill](fire-drill.md) · [How it defends itself](security-model.md) · [Privacy](privacy.md)</sub>
 
 ---
 
 # Scanning and analysis
 
 The scanner, the memory that makes rescans take seconds, and the tools for taking an app apart.
+
+The scanner works on its own. It needs no decoys and doesn't need protection turned on: a traditional on-demand and daily scan, with the same rules and fingerprints real-time protection uses. Rule scanning uses Homebrew's `yara` (`brew install yara`), and MalwareBazaar's fingerprints need its free Auth-Key; the Threat intel page says if either is missing.
 
 ## Scanner
 
