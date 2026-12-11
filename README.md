@@ -37,7 +37,7 @@ Mac malware stopped trying to break your computer a while ago. Now it wants what
 ## No catch
 
 - **No account, no subscription, no Pro tier, no ads.** Every feature is in the free download, because the free download is all there is.
-- **Nothing about you leaves your Mac unless you say so.** Deadfall talks to the threat feeds it updates from (MalwareBazaar and YARA-Forge) and to the services you switch on yourself (VirusTotal, Telegram, Tor). Sharing anonymous threat counts with the [threat map](https://nicholaslegit-sys.github.io/deadfall/) and sending crash reports are two more switches, both off until you flip them. [Exactly what they send.](docs/privacy.md)
+- **Nothing about you leaves your Mac unless you say so.** Updates only download: threat lists from MalwareBazaar and YARA-Forge, and ClamAV's if you use it. Past that, Deadfall talks only to services you switch on yourself (VirusTotal, Telegram, Tor). Sharing anonymous threat counts with the [threat map](https://nicholaslegit-sys.github.io/deadfall/) and sending crash reports are two more switches, both off until you flip them. [Exactly what they send.](docs/privacy.md)
 - **Your files stay on your Mac.** A VirusTotal lookup sends a fingerprint, not the file. Uploading is a separate button, and it warns you first.
 - **Open source, GPL-3.0.** Read every line, build it yourself, or check that a release was built from it.
 

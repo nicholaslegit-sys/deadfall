@@ -75,4 +75,6 @@ Switching off stops sending at once. What's already been sent is anonymous total
 
 ## Everything else Deadfall talks to
 
-Unchanged, and only for what you'd expect: threat intel updates from MalwareBazaar and YARA-Forge, and the services you set up yourself (VirusTotal lookups, which send a file's hash only, Telegram and Tor).
+Updates only download: threat lists from MalwareBazaar and YARA-Forge (through GitHub), and ClamAV's database if you use ClamAV. They send nothing about your Mac or your files.
+
+Everything else is a service you set up yourself. A VirusTotal lookup sends a file's hash, not the file; uploading the file is a separate button that warns you first. Telegram gets the catch alerts you asked for, and Tor carries what you send through it.
