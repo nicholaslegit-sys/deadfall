@@ -1,0 +1,18 @@
+// The collector behind Deadfall's opt-in threat counts and crash reports. See docs/privacy.md.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "deadfall-collector",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  // Off on purpose: request logs would hold IP addresses, and docs/privacy.md promises none are kept.
+  "observability": { "enabled": false },
+  // Hourly: rebuild what the public GETs serve, and delete connection hashes from days that have ended.
+  "triggers": { "crons": ["1 * * * *"] },
+  "d1_databases": [{ "binding": "DB", "database_name": "deadfall-collector", "migrations_dir": "migrations" }],
+  // The day's salt, and nothing else. KV deletes it at the end of the day; unlike D1, it keeps no restorable history.
+  "kv_namespaces": [{ "binding": "SALT" }],
+  // Per connection, per Cloudflare location. A Mac sends at most one count and a few crash reports a day.
+  "ratelimits": [{ "name": "LIMIT", "namespace_id": "4207", "simple": { "limit": 10, "period": 60 } }]
+}

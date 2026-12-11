@@ -13,3 +13,16 @@ updates:
         patterns: ['*']
     commit-message:
       prefix: ci
+
+  # Wrangler, the collector's only dependency (used to test and deploy it, never shipped in the Worker).
+  - package-ecosystem: npm
+    directory: /collector
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      collector:
+        patterns: ['*']
+    commit-message:
+      prefix: collector
