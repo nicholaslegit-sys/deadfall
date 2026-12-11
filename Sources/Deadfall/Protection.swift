@@ -643,7 +643,7 @@ final class Protection {
         // Letting it go always asks, lock or not: it's what a program clicking buttons for malware would press.
         if !end { guard await lock.unlock("let a frozen program continue", always: true) else { return } }
         // A downloaded program you let run is remembered by its code hash, so it runs freely once you apply settings.
-        if !end, i.rule == "first-run", let c = i.cdhash, !c.isEmpty, !(tripwire.approved ?? []).contains(c) {
+        if !end, i.rule == "first-run", let c = i.cdhash, c.contains(where: { $0 != "0" }), !(tripwire.approved ?? []).contains(c) {   // unsigned: all zeros
             tripwire.approved = (tripwire.approved ?? []) + [c]
         }
         let sig = end ? SIGKILL : SIGCONT

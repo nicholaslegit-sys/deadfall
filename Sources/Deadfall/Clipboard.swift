@@ -128,7 +128,8 @@ final class ClipboardGuard {
 
     /// Official installers, as deadfalld's Loader.official allows them: their one-liners fetch only this address.
     nonisolated static func installer(_ url: String) -> Bool {
-        ["https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh", "https://sh.rustup.rs", "https://install.ohmyz.sh",
+        ["https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh", "https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh",
+         "https://sh.rustup.rs", "https://install.ohmyz.sh",
          "https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh", "https://bun.sh/install", "https://deno.land/install.sh"].contains(url)
             || url.range(of: #"^https://raw\.githubusercontent\.com/nvm-sh/nvm/v[0-9]+\.[0-9]+\.[0-9]+/install\.sh$"#, options: .regularExpression) != nil
     }
@@ -155,17 +156,24 @@ final class ClipboardGuard {
             return ["raw.githubusercontent.com", "github.com", "gist.githubusercontent.com"].contains(host.lowercased()) && parts.count > 1 ? "\(host)/\(parts[1])" : String(host)
         }
         let from = places.isEmpty ? "" : " from " + ListFormatter.localizedString(byJoining: places.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } })
-        let homebrew = has(#"homebrew|brew\.sh|/install/HEAD/install\.sh"#) ? " It looks like Homebrew's installer, but Homebrew's comes only from raw.githubusercontent.com/Homebrew." : ""
-        let shell = #"(sudo\s+)?(\S*/)?(ba|z|da|k)?sh\b|osascript|python3?\b|perl\b|ruby\b"#
-        if !official && (has(#"\b(curl|wget)\b[^|;&]*\|\s*("# + shell + ")") || has(#"\b(ba|z)?sh\s+(-c\s+)?["']?(\$\(|<\(|`)\s*(curl|wget)\b"#)) {
+        let homebrew = has(#"homebrew|brew\.sh|/install/HEAD/install\.sh"#) && !places.contains("raw.githubusercontent.com/Homebrew")
+            ? " It looks like Homebrew's installer, but Homebrew's comes only from raw.githubusercontent.com/Homebrew." : ""
+        // python, perl and ruby only when they read the program from the pipe: not python3 -m json.tool or perl -pe.
+        let shell = #"(sudo\s+(-\S+\s+)*)?(\S*/)?((ba|z|da|k)?sh\b|osascript\b|(python3?|perl|ruby)(\s+-[A-Za-z]+)*(\s+-)?\s*($|[;&|)]))"#
+        // Piped in, even through a subshell that waits first; or handed over as text: bash -c "$(curl …)", eval, source, <<<.
+        if !official && (has(#"\b(curl|wget)\b[^|;&]*\|\s*(\(\s*[^()|]*;\s*)?("# + shell + ")")
+                         || has(#"(\b((ba|z)?sh|eval|source)|(^|[;&|(]\s*)\.)\s+(-c\s+)?(<<<\s*)?["']?(\$\(|<\(|`)\s*(curl|wget)\b"#)) {
             return "downloads a script\(from) and runs it.\(homebrew)"
+        }
+        if !official && has(#"\b(curl|wget)\b"#) && has(#"\bchmod\s+(-\w+\s+)*([ugoa]*\+[rwXst]*x[rwxXst]*|[0-7]*[1357][0-7]*)\b"#) {
+            return "downloads a program\(from) and makes it runnable."
         }
         if has(#"base64\s+(-d|--decode)\b[^|]*\|\s*("# + shell + ")") || has(#"\becho\s+["']?[A-Za-z0-9+/=]{80,}"#) { return "runs hidden code decoded from base64." }
         if has(#"\bxattr\s+(-[a-z]+\s+)*(-[a-z]*c[a-z]*\b|-[a-z]*d[a-z]*\s+com\.apple\.quarantine)"#) {
             return "removes the mark macOS uses to check downloaded apps before they open."
         }
         if has(#"\bosascript\b.*do shell script"#) { return "runs shell commands through AppleScript." }
-        if !official && has(#"\bsudo\b.*\b(curl|wget)\b|\b(curl|wget)\b.*\bsudo\b"#) { return "downloads something\(from) with administrator rights.\(homebrew)" }
+        if !official && has(#"\bsudo\s+(-\S+\s+)*(\S*/)?(curl|wget)\b|(^|[;&|]\s*)(\S*/)?(curl|wget)\b.*\bsudo\b"#) { return "downloads something\(from) with administrator rights.\(homebrew)" }
         return nil
     }
 
