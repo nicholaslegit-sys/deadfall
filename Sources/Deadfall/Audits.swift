@@ -82,6 +82,8 @@ final class Audits {
     var grants: [Footholds.Grant] = []
     var grantsBlocked = false               // a permission database needs Full Disk Access
     var wallets: [Footholds.WalletCheck] = []
+    var walletsChecked: Date?               // when the wallet apps were last checked, file by file
+    var checkingWallets = false
     private var warnedWallets = Set<String>()
 
     var score: (passing: Int, total: Int) { (checks.filter(\.passing).count, checks.count) }
@@ -92,7 +94,7 @@ final class Audits {
         async let s = Task.detached { Self.listStartupItems() }.value
         async let f = Task.detached { Footholds.startup() }.value
         async let g = Task.detached { Footholds.grants() }.value
-        async let w = Task.detached { Footholds.checkWallets() }.value
+        async let w: Void = checkWallets()
         async let e = Task.detached { Self.listExtensions() }.value
         async let l = Task.detached { Self.listListeners() }.value
         async let b = Task.detached { Self.listBrowserExtensions() }.value
@@ -100,10 +102,17 @@ final class Audits {
         let more = await f
         (startup, startupNote) = (startup + more.items, more.note)
         (grants, grantsBlocked) = await g
-        wallets = await w
-        for x in wallets where x.level == .bad && warnedWallets.insert(x.path).inserted { notify(x.headline, x.detail, critical: true) }
+        await w
         blockedBrowsers = await Task.detached { Self.blockedBrowsers() }.value
         loading = false
+    }
+
+    /// Checks every wallet app again, file by file. Also run when the helper says one was changed, so the Overview isn't stale.
+    func checkWallets() async {
+        checkingWallets = true
+        wallets = await Task.detached { Footholds.checkWallets() }.value
+        (walletsChecked, checkingWallets) = (.now, false)
+        for x in wallets where x.level == .bad && warnedWallets.insert(x.path).inserted { notify(x.headline, x.detail, critical: true) }
     }
 
     /// Checks open ports and live connections every 15 seconds and adds anything new to the history.

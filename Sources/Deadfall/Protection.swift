@@ -323,6 +323,8 @@ final class Protection {
 
     var state = State.off
     var incidents: [Incident] = []
+    /// Called when the helper says a wallet app was changed, so its check runs again right away.
+    @ObservationIgnored var onWalletChange: (() -> Void)?
     var resolutions: [String: String] = UserDefaults.standard.dictionary(forKey: "resolutions") as? [String: String] ?? [:]
     var busy = false
     var message: String?
@@ -469,6 +471,7 @@ final class Protection {
         incidents = all.filter { $0.rule != "auto-end" }.reversed()
         let fresh = incidents.filter { !seen.contains($0.id) && $0.level >= .medium }
         seen.formUnion(incidents.map(\.id))
+        if fresh.contains(where: { $0.rule == "wallet-changed" }) { onWalletChange?() }
         let (alerts, extra) = Self.burst(fresh.count)
         var alarmed = false
         for i in fresh.prefix(alerts) {

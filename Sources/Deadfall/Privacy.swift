@@ -136,7 +136,6 @@ nonisolated func appName(_ path: String) -> String {
 
 struct PrivacyView: View {
     @Environment(AppModel.self) private var model
-    @State private var allGrants = false
 
     var body: some View {
         @Bindable var p = model.privacy
@@ -181,16 +180,26 @@ struct PrivacyView: View {
                 .foregroundStyle(Palette.brass).fixedSize(horizontal: false, vertical: true)
         }
         Ledger {
-            let shown = allGrants ? a.grants : Array(a.grants.prefix(max(8, a.grants.filter { $0.flag != nil }.count)))
             if a.grants.isEmpty && !a.grantsBlocked { quiet("hand.raised.slash.fill", "No app holds these permissions.") }
-            ForEach(shown) { g in
+            // The odd ones come first; past eight, plain lines behind "+N more"
+            ForEach(a.grants.prefix(8)) { g in
                 LedgerRow(symbol: g.flag == nil ? "hand.raised.fill" : "exclamationmark", tint: g.flag == nil ? Palette.lichen : Palette.brass,
-                          title: g.name, value: g.powers.joined(separator: ", ") + "\n" + (g.flag ?? g.signature?.label ?? "")) {
+                          title: g.name, value: g.powers.joined(separator: ", ") + "\n" + note(g)) {
                     Button("Review in System Settings") { NSWorkspace.shared.open(URL(string: settings + g.anchor)!) }.buttonStyle(.glass)
                 }
             }
-            if a.grants.count > shown.count {
-                Button("Show all \(a.grants.count)") { allGrants = true }.buttonStyle(.link).padding(.vertical, 10)
+            if a.grants.count > 8 {
+                MoreRows(items: Array(a.grants.dropFirst(8))) { g in
+                    HStack(spacing: 8) {
+                        Image(systemName: g.flag == nil ? "hand.raised.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(g.flag == nil ? Palette.lichen : Palette.brass).frame(width: 16)
+                        Text(g.name).truncationMode(.middle)
+                        Spacer(minLength: 8)
+                        Text(g.powers.joined(separator: ", ")).foregroundStyle(.secondary)
+                    }
+                    .help(note(g))
+                    .contextMenu { Button("Review in System Settings") { NSWorkspace.shared.open(URL(string: settings + g.anchor)!) } }
+                }
             }
         }
         HStack {
@@ -199,6 +208,10 @@ struct PrivacyView: View {
             }
             Button("Check again") { Task { await a.refreshAll() } }.buttonStyle(.glass).disabled(a.loading)
         }
+    }
+
+    private func note(_ g: Footholds.Grant) -> String {
+        g.flag ?? g.signature?.label ?? "Not on this Mac any more. If you removed it, you can remove its permission too."
     }
 
     private func quiet(_ symbol: String, _ text: String) -> some View {

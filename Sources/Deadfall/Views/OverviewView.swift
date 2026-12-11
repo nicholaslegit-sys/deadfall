@@ -121,7 +121,13 @@ struct OverviewView: View {
     /// Each wallet app, checked file by file against its signature. A swapped copy is the one thing here worth shouting about.
     private var wallets: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Wallet apps").font(.display(17, .semibold))
+            HStack(alignment: .firstTextBaseline) {
+                Text("Wallet apps").font(.display(17, .semibold))
+                Spacer()
+                Text(model.audits.checkingWallets ? "Checking again…" : model.audits.walletsChecked.map { "Checked \($0.formatted(.relative(presentation: .named)))" } ?? "")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("Check again") { Task { await model.audits.checkWallets() } }.buttonStyle(.glass).disabled(model.audits.checkingWallets)
+            }
             ForEach(model.audits.wallets) { w in
                 HStack(alignment: .top, spacing: 12) {
                     IconTile(symbol: w.level == .good ? "checkmark.seal.fill" : w.level == .warn ? "exclamationmark" : "xmark.octagon.fill",

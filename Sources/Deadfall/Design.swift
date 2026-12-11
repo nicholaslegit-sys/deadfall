@@ -240,6 +240,29 @@ struct Ledger<Content: View>: View {
     }
 }
 
+/// What doesn't fit in a list's first rows: a "+N more" link that opens them as plain one-line rows, built only as they
+/// scroll into view. No tiles, glass or shadows, however many there are.
+struct MoreRows<Item: Identifiable, Row: View>: View {
+    let items: [Item]
+    @ViewBuilder var row: (Item) -> Row
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(open ? "Show fewer" : "+\(items.count) more") { open.toggle() }.buttonStyle(.link)
+            if open {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 6) {
+                        ForEach(items) { row($0).font(.callout).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading) }
+                    }
+                }
+                .frame(height: min(CGFloat(items.count) * 26, 320))
+            }
+        }
+        .padding(.vertical, 10)
+    }
+}
+
 struct SectionTitle: View {
     let text: String
     var detail: String? = nil

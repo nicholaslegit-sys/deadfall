@@ -138,8 +138,7 @@ struct NetworkView: View {
 
 struct StartupView: View {
     @Environment(AppModel.self) private var model
-    @State private var expanded: Set<Footholds.Kind> = []
-    /// Rows shown per place before "Show all": a long list of fine items is noise, and costs frames.
+    /// Full rows per place, the ones to check first; the rest are plain lines behind "+N more". A long list is noise, and costs frames.
     private let cap = 6
 
     var body: some View {
@@ -156,10 +155,8 @@ struct StartupView: View {
                     let flagged = items.filter { !$0.concerns.isEmpty }.count
                     SectionTitle(text: kind.rawValue + (flagged > 0 ? ", \(flagged) to check" : ""), detail: kind.detail)
                     Ledger {
-                        ForEach(expanded.contains(kind) ? items : Array(items.prefix(max(cap, flagged)))) { row($0) }
-                        if items.count > max(cap, flagged) && !expanded.contains(kind) {
-                            Button("Show all \(items.count)") { expanded.insert(kind) }.buttonStyle(.link).padding(.vertical, 10)
-                        }
+                        ForEach(items.prefix(cap)) { row($0) }
+                        if items.count > cap { MoreRows(items: Array(items.dropFirst(cap))) { line($0) } }
                     }
                 }
             }
@@ -175,6 +172,26 @@ struct StartupView: View {
                 }
             }
             Button("Check again") { Task { await a.refreshAll() } }.buttonStyle(.glass).disabled(a.loading)
+        }
+    }
+
+    /// One plain line for the rows past the cap, with the full row's actions in its menu.
+    private func line(_ item: StartupItem) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: item.concerns.isEmpty ? "checkmark" : "exclamationmark.triangle.fill")
+                .foregroundStyle(item.concerns.isEmpty ? Palette.lichen : Palette.brass).frame(width: 16)
+            Text(item.label).truncationMode(.middle)
+            Spacer(minLength: 8)
+            Text(item.concerns.first ?? item.scope).foregroundStyle(item.concerns.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(Palette.brass))
+        }
+        .help(([item.program] + item.concerns).joined(separator: "\n"))
+        .contextMenu {
+            if item.program.hasPrefix("/") {
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.kind == .launchd ? item.plist : item.program)]) }
+            }
+            if item.kind == .launchd && item.scope == "You" {
+                Button("Remove", role: .destructive) { Task { await model.audits.remove(item, into: model.quarantine) } }
+            }
         }
     }
 

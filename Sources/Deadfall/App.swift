@@ -169,6 +169,7 @@ final class AppModel {
     private var schedule: Timer?
 
     init() {
+        protection.onWalletChange = { [audits] in Task { await audits.checkWallets() } }
         Task { await audits.refreshAll() }
         audits.watchNetwork()
         schedule = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in Task { @MainActor in await self?.runSchedule() } }
