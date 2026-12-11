@@ -397,7 +397,7 @@ extension Engine {
         let identity = t["identity"] as? String ?? ""
         let app = appPath(identity, byPath: t["identity_type"] as? Int == 1, hints: [Proc(t["responsible"] as? [String: Any]), by, actor],
                       service: t["service"] as? String ?? "")
-        let sig = app.flatMap(signer)
+        let sig = app.flatMap { signer($0) }
         guard let v = Self.permission(t, by: by, app: app, signer: sig) else { return nil }
         let who = Proc(pid: 0, exe: app ?? "", teamID: sig.map { ["apple", "adhoc", "self-signed"].contains($0) ? "" : $0 } ?? "", platform: sig == "apple")
         return (who, v)

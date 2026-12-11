@@ -149,6 +149,28 @@ enum Analysis {
         return (f.count > 2 && !f[2].isEmpty ? f[2] : nil, date, f.count > 3 ? UUID(uuidString: f[3]) : nil)
     }
 
+    /// "Downloaded with Safari on 10 December 2026. From https://…", from a quarantine stamp, the Mac's own download
+    /// records, and failing those the address the browser saved on the file.
+    nonisolated static func origin(_ stamp: String, whereFrom: @autoclosure () -> String?) -> String {
+        let q = quarantine(stamp)
+        var agent = q.agent, date = q.date, source: String?
+        if let event = q.event {
+            let db = Paths.home.path + "/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2"
+            let row = sh("/usr/bin/sqlite3", ["-readonly", "-separator", "\t", db,
+                "SELECT LSQuarantineAgentName, LSQuarantineTimeStamp, LSQuarantineDataURLString, LSQuarantineOriginURLString FROM LSQuarantineEvent WHERE LSQuarantineEventIdentifier = '\(event.uuidString)' COLLATE NOCASE LIMIT 1"])
+                .out.trimmingCharacters(in: .newlines).components(separatedBy: "\t")
+            if row.count == 4 {
+                if agent == nil, !row[0].isEmpty { agent = row[0] }
+                if date == nil, let t = Double(row[1]) { date = Date(timeIntervalSince1970: t + 978_307_200) }
+                source = [row[2], row[3]].first { !$0.isEmpty }
+            }
+        }
+        if source == nil { source = whereFrom() }
+        return (agent.map { "Downloaded with \($0)" } ?? "Downloaded")
+            + (date.map { " on \($0.formatted(date: .long, time: .shortened))" } ?? "") + ". "
+            + (source.map { "From \($0)." } ?? "Source no longer recorded.")
+    }
+
     /// Team IDs named in code requirements inside these bytes.
     nonisolated static func teams(in data: Data) -> Set<String> {
         let needle = Data("certificate leaf[subject.OU] = ".utf8)
@@ -304,26 +326,9 @@ enum Analysis {
         }
 
         // Where it came from.
-        if let q = xattr(app.path, "com.apple.quarantine").map({ quarantine(String(decoding: $0, as: UTF8.self)) }) {
-            var agent = q.agent, date = q.date, source: String?
-            if let event = q.event {
-                let db = Paths.home.path + "/Library/Preferences/com.apple.LaunchServices.QuarantineEventsV2"
-                let row = sh("/usr/bin/sqlite3", ["-readonly", "-separator", "\t", db,
-                    "SELECT LSQuarantineAgentName, LSQuarantineTimeStamp, LSQuarantineDataURLString, LSQuarantineOriginURLString FROM LSQuarantineEvent WHERE LSQuarantineEventIdentifier = '\(event.uuidString)' COLLATE NOCASE LIMIT 1"])
-                    .out.trimmingCharacters(in: .newlines).components(separatedBy: "\t")
-                if row.count == 4 {
-                    if agent == nil, !row[0].isEmpty { agent = row[0] }
-                    if date == nil, let t = Double(row[1]) { date = Date(timeIntervalSince1970: t + 978_307_200) }
-                    source = [row[2], row[3]].first { !$0.isEmpty }
-                }
-            }
-            if source == nil, let data = xattr(app.path, "com.apple.metadata:kMDItemWhereFroms"),
-               let froms = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String] {
-                source = froms.first
-            }
-            r.origin = (agent.map { "Downloaded with \($0)" } ?? "Downloaded")
-                + (date.map { " on \($0.formatted(date: .long, time: .shortened))" } ?? "") + ". "
-                + (source.map { "From \($0)." } ?? "Source no longer recorded.")
+        if let q = xattr(app.path, "com.apple.quarantine") {
+            r.origin = origin(String(decoding: q, as: UTF8.self), whereFrom: xattr(app.path, "com.apple.metadata:kMDItemWhereFroms")
+                .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String] }?.first)
         }
 
         // Fingerprints worth looking up.

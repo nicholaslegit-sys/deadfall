@@ -700,6 +700,49 @@ enum SelfTest {
         check(flood.first { $0.label == "Radix" }?.hits == 160 && flood.count == 9 && shown.count == TripwireView.cap && more.count == 3,
               "one app reading many guarded files is one bait, and the wire shows at most \(TripwireView.cap) before a +N chip (\(flood.count) baits)")
 
+        // The catch storyline: old catches still load, new ones carry the chain the helper recorded, long chains fold
+        let decoder = JSONDecoder()
+        let oldLine = #"{"id":"a","time":"2026-01-01T00:00:00Z","severity":"critical","rule":"decoy","title":"T","detail":"D","pid":5,"pgid":5,"scope":"group","exe":"/tmp/x","team":"","platform":false,"target":"/t","action":"frozen"}"#
+        let before = try? decoder.decode(Incident.self, from: Data(oldLine.utf8))
+        check(before != nil && before?.chain == nil && before.map(Storyline.chain)?.map(\.name) == ["x"] && before.map(Storyline.text) == "",
+              "a catch recorded before the storyline still loads, as the program caught on its own")
+        func node(_ pid: Int, _ exe: String, _ args: String, _ signer: String, from: String? = nil) -> String {
+            #"{"pid":\#(pid),"name":"\#((exe as NSString).lastPathComponent)","exe":"\#(exe)","args":[\#(args.split(separator: " ").map { "\"\($0)\"" }.joined(separator: ","))],"signer":"\#(signer)","started":"2026-12-10T18:00:00Z""#
+                + (from.map { #","quarantine":"0083;675a1b2c;Safari;","from":"\#($0)""# } ?? "") + "}"
+        }
+        let nodes = [node(1, "/sbin/launchd", "/sbin/launchd", "apple"), node(532, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal", "Terminal", "apple"),
+                     node(600, "/usr/bin/login", "login -pfl u /bin/zsh", "apple"), node(601, "/bin/zsh", "-zsh", "apple"), node(700, "/bin/bash", "bash install.sh", "apple"),
+                     node(710, "/Users/u/Downloads/Setup.app/Contents/MacOS/Setup", "Setup", "adhoc", from: "https://evil.example/Setup.dmg"),
+                     node(720, "/usr/bin/osascript", "osascript -e display•dialog", "apple")]
+        let newLine = #"{"id":"b","time":"2026-12-10T18:01:00Z","severity":"critical","rule":"fake-password-prompt","title":"A script is asking for your password","detail":"D","pid":720,"pgid":700,"scope":"group","exe":"/usr/bin/osascript","team":"","platform":true,"target":"/usr/bin/osascript","action":"frozen","did":"showed a fake password prompt to capture your login password","chain":[\#(nodes.joined(separator: ","))],"responsible":\#(node(532, "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal", "Terminal", "apple"))}"#
+        let caught = try? decoder.decode(Incident.self, from: Data(newLine.utf8))
+        let (head, hidden, tail) = Storyline.collapse(caught?.chain ?? [])
+        check(caught?.chain?.count == 7 && caught?.responsible?.pid == 532 && head.map(\.name) == ["launchd", "Terminal"]
+              && hidden.map(\.pid) == [600, 601, 700] && tail.map(\.name) == ["Setup", "osascript"] && Storyline.collapse([1, 2, 3, 4, 5]).hidden.isEmpty,
+              "a long chain shows its start and the catch, the middle behind +N (\(head.map(\.name)) +\(hidden.count) \(tail.map(\.name)))")
+        let story = caught.map(Storyline.text) ?? ""
+        check(story.hasPrefix("1. launchd, process 1. Signed by Apple.") && story.contains("6. Setup, process 710. Ad-hoc signed")
+              && story.contains("Downloaded from https://evil.example/Setup.dmg") && story.contains("7. osascript, process 720. Signed by Apple. (caught here)\n")
+              && !story.contains("install.sh") && !story.contains("display")
+              && story.hasSuffix("What it did: showed a fake password prompt to capture your login password."), "the storyline reads as plain text, without arguments (\(story))")
+        // Only whole lines of the log are read, so a catch the helper is still writing waits for the next check
+        let (found, used) = Protection.catches(in: Data((oldLine + "\n" + newLine + "\n" + #"{"id":"c","ti"#).utf8))
+        check(found.map(\.id) == ["a", "b"] && used == oldLine.utf8.count + newLine.utf8.count + 2 && Protection.catches(in: Data("{".utf8)).used == 0,
+              "new catches are read from where the last check stopped (\(found.map(\.id)), \(used) bytes)")
+        // Deadfall's own alerts show no chain, and the preview alarm shows one
+        let paused = Incident(id: "p", time: "", severity: "critical", rule: "tamper", title: "Something paused Deadfall's event stream", detail: "", pid: 0, pgid: 0,
+                              scope: "process", exe: "/usr/bin/eslogger", team: "", platform: true, target: "/usr/bin/eslogger", action: "alert")
+        let preview = MainActor.assumeIsolated { Storyline.chain(Alarm.sample).map(\.name) }      // --selftest runs on the main thread
+        check(Storyline.chain(paused).isEmpty && preview == ["launchd", "Installer"], "Deadfall's own alerts don't mark a victim as caught")
+        check(caught.map { Storyline.explanation($0, resolution: nil) } == "osascript showed a fake password prompt to capture your login password. Deadfall froze it on the spot, before it could go further. macOS counts it as started by Terminal.",
+              "one plain sentence says what it did and what Deadfall did")
+        let notesRead = Incident(id: "n", time: "", severity: "critical", rule: "guarded-file", title: "", detail: "", pid: 1, pgid: 1, scope: "", exe: "/tmp/x", team: "",
+                             platform: false, target: Paths.home.path + "/Library/Group Containers/group.com.apple.notes/NoteStore.sqlite", action: "frozen")
+        check(Storyline.outcome(notesRead).contains("Notes database") && Storyline.layer(notesRead) == "Guarded file", "a guarded file's outcome names what it went for")
+        check(Storyline.rules.values.allSatisfy { !$0.steps.isEmpty && !$0.outcome.isEmpty && !$0.layer.isEmpty }
+              && Storyline.rules.values.flatMap(\.steps).compactMap(\.link).allSatisfy { SidebarItem.allCases.contains($0) },
+              "every rule has a layer, an outcome and a checklist")
+
         // Integrations: what a shortcut gets, Obsidian notes, Telegram tokens
         let sc = (try? JSONSerialization.jsonObject(with: Integrations.shortcutInput(.init(title: "T", detail: "D", program: "/a b/c", rule: "decoy",
                                                                                          severity: "critical", action: "frozen")))) as? [String: String]
@@ -716,6 +759,14 @@ enum SelfTest {
         check(note.hasPrefix("---\ndate: ") && note.contains(#"program: "/tmp/a \"b\"""#) && note.contains("tags: [deadfall]") && note.contains("# Stealer"),
               "Obsidian notes carry quoted properties")
         check(Integrations.vault(of: notes)?.path == vault.path && Integrations.vault(of: dir) == nil, "Obsidian vault found from a folder inside it")
+        var told = c
+        told.story = story
+        let toldNote = (try? Integrations.writeNote(told, in: notes)).flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        check(toldNote.contains("## How it started\n\n1. launchd") && Integrations.message(told).contains("How it started:\n1. launchd")
+              && !Integrations.message(c).contains("How it started") && !note.contains("How it started"),
+              "Telegram and Obsidian get the storyline as plain text, and only when there is one")
+        told.story = "a" + String(repeating: "\u{301}", count: 10_000)
+        check(Integrations.message(told).utf16.count <= 4096 && Integrations.message(told).hasPrefix("🪤 Stealer"), "a Telegram message stays under its limit, however it's written")
         check(Integrations.validToken("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw") && !Integrations.validToken("123:abc")
               && !Integrations.validToken("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/../x"), "Telegram tokens are checked before use")
 
@@ -966,6 +1017,10 @@ enum SelfTest {
             // The helper reads --app as the app sends it, so it reopens Deadfall by path, never by bundle ID.
             let c = (try? JSONSerialization.jsonObject(with: Data(sh(helper.path, Array(Protection.baseArgs.dropFirst()) + ["--check-config"]).out.utf8))) as? [String: Any]
             check(c?["app"] as? String == Bundle.main.bundlePath, "the helper gets the app's path (\(String(describing: c?["app"])))")
+            // Every rule the helper can raise has an outcome and a recovery checklist here, and nothing here is left over
+            let rules = (try? JSONSerialization.jsonObject(with: Data(sh(helper.path, ["--rules"]).out.utf8))) as? [String: String] ?? [:]
+            check(rules.count >= 20 && Set(rules.keys) == Set(Storyline.rules.keys) && rules.values.allSatisfy { !$0.isEmpty },
+                  "every helper rule has plain words, an outcome and a checklist (no story: \(Set(rules.keys).subtracting(Storyline.rules.keys).sorted()), stale: \(Set(Storyline.rules.keys).subtracting(rules.keys).sorted()))")
         }
 
         // Analyze an app: who signed it, which helpers are its own, signs of tampering, where it came from, VirusTotal plumbing.

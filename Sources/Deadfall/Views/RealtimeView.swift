@@ -31,6 +31,7 @@ enum Behaviors {
 struct RealtimeView: View {
     @Environment(AppModel.self) private var model
     @State private var confirmingOff = false
+    @State private var story: Incident?
 
     var body: some View {
         let p = model.protection
@@ -68,6 +69,7 @@ struct RealtimeView: View {
             decoys
             behaviors
         }
+        .sheet(item: $story) { CatchView(incident: $0).environment(model) }
         .confirmationDialog("Turn off real-time protection?", isPresented: $confirmingOff) {
             Button("Turn off and remove decoys", role: .destructive) { Task { await p.turnOff(removeDecoys: true) } }
             Button("Turn off, keep decoys") { Task { await p.turnOff(removeDecoys: false) } }
@@ -120,11 +122,12 @@ struct RealtimeView: View {
                 Spacer()
                 ClearCatchesButton()
             }
-            VStack(alignment: .leading, spacing: 0) {
+            LazyVStack(alignment: .leading, spacing: 0) {
                 Divider()
                 ForEach(p.incidents.prefix(60)) { i in
                     IncidentRow(incident: i, resolution: p.resolutions[i.id], trusted: p.trusts(i),
-                                trust: { Task { await p.trust(i) } }, analyze: { model.analyzing = URL(fileURLWithPath: TrustedApp.owner(of: i.exe)); model.selection = .analyze }) { end in Task { await p.resolve(i, end: end) } }
+                                trust: { Task { await p.trust(i) } }, analyze: { model.analyzing = URL(fileURLWithPath: TrustedApp.owner(of: i.exe)); model.selection = .analyze },
+                                story: { story = i }) { end in Task { await p.resolve(i, end: end) } }
                     Divider()
                 }
             }
@@ -233,6 +236,7 @@ struct IncidentRow: View {
     var trusted = false
     var trust: (() -> Void)? = nil
     var analyze: (() -> Void)? = nil
+    var story: (() -> Void)? = nil
     let respond: (Bool) -> Void
 
     /// Rules about reading files, where a false alarm is an app with a good reason; never Apple's tools, which stealers drive.
@@ -248,7 +252,7 @@ struct IncidentRow: View {
                 Text(i.title).font(.headline)
                 Text(i.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if !i.exe.isEmpty {
-                    Text("\(i.exe), process \(i.pid)").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(i.pid > 0 ? "\(i.exe), process \(i.pid)" : i.exe).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 if !i.target.isEmpty && i.target != i.exe {
                     Text("Touched \(i.target)").font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -263,6 +267,9 @@ struct IncidentRow: View {
                 } else {
                     Text(label).foregroundStyle(.secondary)
                 }
+                if let story {
+                    Button("How it happened") { story() }.buttonStyle(.glass).help("The programs that led to it, what it was about to do, and how to recover")
+                }
                 if trustable, let trust {
                     if trusted { Text("Trusted").font(.caption).foregroundStyle(.secondary) }
                     else { Button("Trust this app") { trust() }.buttonStyle(.glass).help("Lets \(appName(i.exe)) read decoys and guarded files once you apply settings") }
@@ -276,16 +283,7 @@ struct IncidentRow: View {
         .padding(.vertical, 12)
     }
 
-    private var label: String {
-        switch resolution {
-        case "ended": "Ended"
-        case "resumed": "Let continue"
-        case "gone": "Already gone"
-        case "drill": "Fire drill"
-        case "auto-ended": "Ended, no answer"
-        default: incident.action == "freeze-failed" ? "Couldn't freeze" : incident.action == "ended" ? "Ended at once" : "Alert"
-        }
-    }
+    private var label: String { incident.status(resolution) }
 }
 
 /// Clears the list of catches after asking. Used on Real-time protection and on the tripwire.

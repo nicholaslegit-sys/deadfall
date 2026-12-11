@@ -233,10 +233,43 @@ struct Incident: Identifiable, Codable, Hashable {
     let platform: Bool
     let target: String
     let action: String
+    /// What it did in plain words, and the programs that led to it, launchd first. Catches from before the helper kept them have neither.
+    var did: String? = nil
+    var chain: [ChainNode]? = nil
+    /// The app macOS holds responsible for it, when that isn't one of the programs above.
+    var responsible: ChainNode? = nil
 
     var date: Date { ISO8601DateFormatter().date(from: time) ?? .distantPast }
     var level: Severity { Severity(daemon: severity) }
     var frozen: Bool { action == "frozen" }
+
+    /// What came of it, in a word or two.
+    func status(_ resolution: String?) -> String {
+        switch resolution {
+        case "ended": "Ended"
+        case "resumed": "Let continue"
+        case "gone": "Already gone"
+        case "drill": "Fire drill"
+        case "auto-ended": "Ended, no answer"
+        default: frozen ? "Frozen" : action == "freeze-failed" ? "Couldn't freeze" : action == "ended" ? "Ended at once" : "Alert"
+        }
+    }
+}
+
+/// One program in the line that led to a catch, as the helper saw it then. Arguments come with secrets masked.
+struct ChainNode: Codable, Hashable {
+    var pid: Int32
+    var name: String
+    var exe: String
+    var args: [String]? = nil
+    /// A developer team, or apple, adhoc, self-signed, unsigned, gone, unknown.
+    var signer: String? = nil
+    var started: String? = nil
+    /// Its com.apple.quarantine stamp, and the address it was downloaded from, if the browser saved one.
+    var quarantine: String? = nil
+    var from: String? = nil
+    /// Already exited when it was caught: described from the event.
+    var gone: Bool? = nil
 }
 
 // MARK: - Settings lock
@@ -326,6 +359,10 @@ final class Protection {
     /// Called when the helper says a wallet app was changed, so its check runs again right away.
     @ObservationIgnored var onWalletChange: (() -> Void)?
     var resolutions: [String: String] = UserDefaults.standard.dictionary(forKey: "resolutions") as? [String: String] ?? [:]
+    /// Recovery steps you ticked off, by catch.
+    var recovery: [String: [Int]] = UserDefaults.standard.dictionary(forKey: "recovery") as? [String: [Int]] ?? [:] {
+        didSet { UserDefaults.standard.set(recovery, forKey: "recovery") }
+    }
     var busy = false
     var message: String?
     var downloadFindings: [Finding] = []
@@ -462,15 +499,20 @@ final class Protection {
         if size < incidentsSize {
             notify("Deadfall's catch log was cut short by something other than Deadfall.", "Catches it recorded may be gone. Check Real-time protection for what's left.")
         }
-        incidentsSize = size
-        guard let text = try? String(contentsOf: Paths.incidents, encoding: .utf8) else { return }
-        let decoder = JSONDecoder()
-        let all = text.split(separator: "\n").compactMap { try? decoder.decode(Incident.self, from: Data($0.utf8)) }
+        // Only what was added since the last check: the log is never trimmed, and each catch carries its chain, so
+        // decoding all of it every time would stall the window. Cut short, it's read again from the start.
+        let from = size < incidentsSize ? 0 : max(incidentsSize, 0)
+        guard let h = try? FileHandle(forReadingFrom: Paths.incidents) else { return }
+        defer { try? h.close() }
+        guard (try? h.seek(toOffset: UInt64(from))) != nil else { return }
+        let (added, used) = Self.catches(in: (try? h.readToEnd()) ?? Data())
+        incidentsSize = from + used
         // The helper ended a frozen process nobody answered for: that's the earlier incident's outcome, not news.
-        for m in all where m.rule == "auto-end" && resolutions[m.target] == nil { settle(m.target, as: "auto-ended") }
-        incidents = all.filter { $0.rule != "auto-end" }.reversed()
-        let fresh = incidents.filter { !seen.contains($0.id) && $0.level >= .medium }
-        seen.formUnion(incidents.map(\.id))
+        for m in added where m.rule == "auto-end" && resolutions[m.target] == nil { settle(m.target, as: "auto-ended") }
+        let new = Array(added.filter { $0.rule != "auto-end" }.reversed())
+        incidents = from == 0 ? new : new + incidents
+        let fresh = new.filter { !seen.contains($0.id) && $0.level >= .medium }
+        seen.formUnion(new.map(\.id))
         if fresh.contains(where: { $0.rule == "wallet-changed" }) { onWalletChange?() }
         let (alerts, extra) = Self.burst(fresh.count)
         var alarmed = false
@@ -486,7 +528,7 @@ final class Protection {
                                 : caught ? "Deadfall ended it. " + i.detail : i.detail, caught: caught, critical: critical)
             }
             Integrations.shared.report(.init(title: i.title, detail: i.detail, program: i.exe, rule: i.rule, severity: i.severity,
-                                             action: i.action, date: i.date))
+                                             action: i.action, date: i.date, story: Storyline.text(i)))
         }
         if extra > 0 {
             let title = extra == 1 ? "One more catch" : "\(extra) more catches"
@@ -494,6 +536,15 @@ final class Protection {
             Integrations.shared.report(.init(title: title, detail: "Grouped because they came all at once. Open Deadfall to see each one.",
                                              program: "", rule: "burst", severity: "high", action: "", date: .now))
         }
+    }
+
+    /// The catches in the whole lines of a stretch of the log, and how many bytes those lines take. A line the helper
+    /// is still writing is left for the next check.
+    nonisolated static func catches(in data: Data) -> (found: [Incident], used: Int) {
+        guard let end = data.lastIndex(of: 0x0A) else { return ([], 0) }
+        let decoder = JSONDecoder()
+        return (data[data.startIndex...end].split(separator: 0x0A).compactMap { try? decoder.decode(Incident.self, from: Data($0)) },
+                end - data.startIndex + 1)
     }
 
     /// How many catches from one check get their own alert, and how many are grouped into one.
