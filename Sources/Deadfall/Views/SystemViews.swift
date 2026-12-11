@@ -170,7 +170,7 @@ struct StartupView: View {
                 }
             }
             if !a.extensions.isEmpty {
-                SectionTitle(text: "System extensions", detail: "Network filters, drivers and security tools running with deep system access.")
+                SectionTitle(text: "System and kernel extensions", detail: "Network filters, drivers and security tools running with deep system access.")
                 Ledger {
                     ForEach(a.extensions) { e in
                         LedgerRow(symbol: "puzzlepiece.extension.fill", tint: e.enabled ? Palette.brass : Palette.dusk,

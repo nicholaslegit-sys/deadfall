@@ -24,6 +24,7 @@ Press How it happened on a catch, or on the full-screen alarm:
 - The helper records this the moment it catches something, after the freeze. It never reads environment variables, and arguments that look like passwords, tokens or keys are saved as •••.
 - What it was about to do, said for that kind of catch, and a recovery checklist for it with links to Startup items, Quarantine and Scan. Deadfall remembers which steps you ticked for each catch.
 - Telegram and Obsidian reports carry the chain as text: names, signers and download addresses, never arguments.
+- With Telegram connected, Settings can also message you when the screen wakes while the Mac is locked, as Objective-See's DoNotDisturb does for lid openings. You get one each time you wake it yourself too, at most every five minutes.
 
 ## Catching it earlier
 

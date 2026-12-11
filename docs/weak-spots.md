@@ -24,7 +24,7 @@ Time Machine check on the Hardening page: whether it's set up, how old the last 
 
 ## Hardening, network and startup audits
 
-Hardening, network and startup audits with one-click fixes. Startup items in your own LaunchAgents can be stopped and moved to Quarantine, and restored from there. Fixes that need admin rights go through the macOS password dialog; Deadfall never sees the password.
+Hardening, network and startup audits with one-click fixes. The Startup page also lists system extensions and third-party kernel extensions, with each one's team and whether macOS loaded it, as Objective-See's KextViewr does. Startup items in your own LaunchAgents can be stopped and moved to Quarantine, and restored from there. Fixes that need admin rights go through the macOS password dialog; Deadfall never sees the password.
 
 ## Browser extensions
 

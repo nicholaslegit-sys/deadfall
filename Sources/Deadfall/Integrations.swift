@@ -70,6 +70,31 @@ final class Integrations {
     }
     var telegramReady: Bool { !telegramChat.isEmpty && Secrets.get("telegram") != nil }
 
+    /// Objective-See's DoNotDisturb idea: the screen waking while the Mac is locked means someone may be at it.
+    /// Telegram only, since whoever is at the Mac would see a notification. Owners get one too each time they wake it.
+    var wakeAlerts = UserDefaults.standard.bool(forKey: "wakeAlerts") {
+        didSet { defaults.set(wakeAlerts, forKey: "wakeAlerts"); watchWakes() }
+    }
+    @ObservationIgnored private var wakeWatch: NSObjectProtocol?
+    @ObservationIgnored private var lastWake = Date.distantPast
+
+    func watchWakes() {
+        if let w = wakeWatch { NSWorkspace.shared.notificationCenter.removeObserver(w); wakeWatch = nil }
+        guard wakeAlerts else { return }
+        wakeWatch = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.screenWoke() }
+        }
+    }
+
+    private func screenWoke() {
+        let locked = (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
+        guard locked, telegramReady, Date().timeIntervalSince(lastWake) > 300 else { return }
+        lastWake = Date()
+        let text = "Your Mac's screen woke at \(Date().formatted(date: .omitted, time: .shortened)) while it was locked. If that wasn't you, someone may be at it."
+        // Right after a wake the network may not be back yet.
+        Task { for _ in 0..<3 { if await sendTelegram(text) { return }; try? await Task.sleep(for: .seconds(10)) } }
+    }
+
     /// A catch as a Telegram message, which holds 4,096 characters at most, counted in UTF-16 units: one letter with
     /// many accents is one Character but thousands of those, and a message over the limit isn't sent at all.
     nonisolated static func message(_ c: Catch) -> String {

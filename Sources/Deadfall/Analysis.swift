@@ -32,6 +32,10 @@ enum Analysis {
         var signed: Date?
         var runtime = false             // hardened runtime: macOS's tamper protection for the running app
         var entitlements: [String: Any] = [:]
+        var identifier: String?
+        var cdhash: String?
+        var chain: [String] = []        // certificate names, signer first
+        var flags: UInt32 = 0
     }
 
     struct Helper: Identifiable {
@@ -59,6 +63,7 @@ enum Analysis {
         var helpers: [Helper] = []
         var origin = "No download record. Apps from the App Store, Setapp or an installer often have none."
         var hashes: [(label: String, path: String, sha: String)] = []
+        var hijacks: [String] = []      // libraries another program could plant (Objective-See's DHS check)
         var headline = "", detail = ""
         var level = Level.warn
     }
@@ -77,9 +82,11 @@ enum Analysis {
         let flags = (d[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
         out.runtime = flags & 0x10000 != 0
         out.entitlements = d[kSecCodeInfoEntitlementsDict as String] as? [String: Any] ?? [:]
-        if let leaf = (d[kSecCodeInfoCertificates as String] as? [SecCertificate])?.first {
-            out.leaf = SecCertificateCopySubjectSummary(leaf) as String?
-        }
+        out.identifier = d[kSecCodeInfoIdentifier as String] as? String
+        out.cdhash = (d[kSecCodeInfoUnique as String] as? Data)?.map { String(format: "%02x", $0) }.joined()
+        out.flags = flags
+        out.chain = (d[kSecCodeInfoCertificates as String] as? [SecCertificate] ?? []).map { SecCertificateCopySubjectSummary($0) as String? ?? "?" }
+        out.leaf = out.chain.first
         var err: Unmanaged<CFError>?
         let checks = deep ? kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate : kSecCSDoNotValidateResources
         let status = SecStaticCodeCheckValidityWithErrors(code, SecCSFlags(rawValue: checks), nil, &err)
@@ -218,13 +225,7 @@ enum Analysis {
         r.main = inspect(app, deep: true)
         let m = r.main
 
-        // Gatekeeper prints its verdict on stderr. A bare program isn't an app, so it's judged as a signed file.
-        let gk = sh("/usr/sbin/spctl", app.pathExtension == "app" ? ["-a", "-vv", "-t", "exec", app.path]
-                                                                   : ["-a", "-vv", "-t", "open", "--context", "context:primary-signature", app.path])
-        func field(_ k: String) -> String? {
-            gk.err.split(separator: "\n").first { $0.hasPrefix(k) }.map { String($0.dropFirst(k.count)) }
-        }
-        r.gatekeeper = (gk.ok, field("source="), field("origin="))
+        r.gatekeeper = gatekeeper(app)
 
         // Parts inside: each must come from the app's own team, or from Apple. An unsigned app vouches for nothing inside it.
         var unsignedParts: [String] = [], foreignParts: [String: [String]] = [:]
@@ -333,6 +334,8 @@ enum Analysis {
                 .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String] }?.first)
         }
 
+        r.hijacks = Inspector.hijacks(in: app)
+
         // Fingerprints worth looking up.
         if let sha = sha256(of: mainExe) { r.hashes.append(("Main program", mainExe.path, sha)) }
         for h in r.helpers { if let sha = h.sha, !r.hashes.contains(where: { $0.sha == sha }) { r.hashes.append((h.label, h.program, sha)) } }
@@ -359,6 +362,16 @@ enum Analysis {
         }
         if r.level == .good, !r.nested.isEmpty || !r.gatekeeper.accepted { r.level = .warn }
         return r
+    }
+
+    /// Gatekeeper prints its verdict on stderr. A bare program isn't an app, so it's judged as a signed file.
+    nonisolated static func gatekeeper(_ url: URL) -> (accepted: Bool, source: String?, origin: String?) {
+        let gk = sh("/usr/sbin/spctl", url.pathExtension == "app" ? ["-a", "-vv", "-t", "exec", url.path]
+                                                                  : ["-a", "-vv", "-t", "open", "--context", "context:primary-signature", url.path])
+        func field(_ k: String) -> String? {
+            gk.err.split(separator: "\n").first { $0.hasPrefix(k) }.map { String($0.dropFirst(k.count)) }
+        }
+        return (gk.ok, field("source="), field("origin="))
     }
 
     nonisolated static func machO(_ path: String) -> Bool {

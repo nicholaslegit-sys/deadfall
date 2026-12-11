@@ -594,6 +594,8 @@ private struct AppsSettings: View {
                           detail: "Get a message on your phone when Deadfall catches something, from a bot only you talk to.")
                 if i.telegramReady {
                     LabeledContent("Connected", value: i.telegramBot.isEmpty ? "Your bot" : "@" + i.telegramBot)
+                    Toggle("Message me when the screen wakes while my Mac is locked", isOn: Binding(get: { i.wakeAlerts }, set: { i.wakeAlerts = $0 }))
+                        .help("For when you leave your Mac somewhere. You'll get one each time you wake it yourself too, at most every five minutes.")
                     HStack {
                         Button("Send a test message") {
                             Task { telegramNote = await i.sendTelegram("Deadfall test: this is how a catch will look.") ? "Sent." : "It didn't go through." }

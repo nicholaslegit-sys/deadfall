@@ -9,6 +9,9 @@ struct AnalyzeView: View {
     @State private var hasKey = Secrets.get("virustotal") != nil
     @State private var removing = false
     @State private var removed: String?
+    @State private var inspecting: URL?
+    @State private var apps: [URL] = []
+    @State private var filter = ""
 
     var body: some View {
         let a = model.analyzer
@@ -28,21 +31,55 @@ struct AnalyzeView: View {
                     if let removed { Text(removed).font(.headline).foregroundStyle(Palette.lichen) }
                     diskImage
                     dropZone
+                    appList
                 }
             }
         }
         .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first, url.pathExtension == "app" else { return false }
-            model.analyzing = url
+            guard let url = urls.first else { return false }
+            open(url)
             return true
         }
-        .fileImporter(isPresented: $choosing, allowedContentTypes: [.applicationBundle]) { result in
-            if case .success(let url) = result { model.analyzing = url }
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.item]) { result in
+            if case .success(let url) = result { open(url) }
+        }
+        .sheet(isPresented: Binding(get: { inspecting != nil }, set: { if !$0 { inspecting = nil } })) {
+            if let inspecting { InspectorView(url: inspecting) }
         }
         .sheet(isPresented: $removing) {
             if let r = a.report { RemoveSheet(report: r) { removed = $0; model.analyzing = nil } }
         }
         .onChange(of: model.analyzing) { if $1 != nil { removed = nil } }
+    }
+
+    /// An app gets the full analysis; any other file goes straight to the inspector, for its signature.
+    private func open(_ url: URL) {
+        if url.pathExtension == "app" { model.analyzing = url } else { inspecting = url }
+    }
+
+    /// Every app in the Applications folders, so you can pick one without Finder. Open ones are marked.
+    @ViewBuilder private var appList: some View {
+        let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleURL?.standardizedFileURL.path })
+        let shown = filter.isEmpty ? apps : apps.filter { $0.lastPathComponent.localizedCaseInsensitiveContains(filter) }
+        SectionTitle(text: "Your apps", detail: "Analyze one for a verdict, or look inside it part by part: signatures, libraries and entitlements.")
+        TextField("Search your apps", text: $filter).textFieldStyle(.roundedBorder).frame(maxWidth: 320)
+        Ledger {
+            LazyVStack(spacing: 0) {
+                ForEach(shown, id: \.self) { app in
+                    HStack(spacing: 10) {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: app.path)).resizable().frame(width: 26, height: 26)
+                        Text(app.deletingPathExtension().lastPathComponent)
+                        if running.contains(app.standardizedFileURL.path) { Text("Open now").font(.caption).foregroundStyle(Palette.lichen) }
+                        Spacer(minLength: 8)
+                        Button("Look inside") { inspecting = app }.buttonStyle(.glass)
+                        Button("Analyze") { model.analyzing = app }.buttonStyle(.glass)
+                    }
+                    .padding(.vertical, 6)
+                    .help(app.path)
+                }
+            }
+        }
+        .task { if apps.isEmpty { apps = await Task.detached { Inspector.installedApps() }.value } }
     }
 
     /// The last disk image opened, as Deadfall checked it when it mounted.
@@ -66,7 +103,7 @@ struct AnalyzeView: View {
         HStack(spacing: 22) {
             Orb(hue: model.selection?.hue ?? .scan, size: 120) { Image(systemName: "stethoscope").font(.system(size: 44, weight: .bold)) }
             VStack(alignment: .leading, spacing: 10) {
-                Text("Drop an app here to look inside it.").font(.headline)
+                Text("Drop an app here to look inside it, or any file to see who signed it.").font(.headline)
                 Button { choosing = true } label: { Label("Choose…", systemImage: "folder.fill") }
                     .buttonStyle(.glassProminent).controlSize(.large)
                 Text("Or press Analyze on anything Deadfall caught.").font(.callout).foregroundStyle(.secondary)
@@ -85,7 +122,7 @@ struct AnalyzeView: View {
         SectionTitle(text: "Who signed it", detail: "A signature says who made it and proves nothing changed since. Gatekeeper is the check macOS runs when you open it.")
         Ledger {
             let m = r.main
-            LedgerRow(symbol: "signature", tint: tint(m.signer), title: m.signer.label,
+            LedgerRow(symbol: "signature", tint: m.signer.tint, title: m.signer.label,
                       value: [m.leaf, m.team.map { "Team \($0)" }, m.signed.map { "Signed \($0.formatted(date: .long, time: .omitted))" }]
                         .compactMap { $0 }.joined(separator: "\n"))
             if m.signer != .apple && m.signer != .unsigned {
@@ -98,6 +135,9 @@ struct AnalyzeView: View {
                       title: r.gatekeeper.accepted ? "Gatekeeper lets it open" : "Gatekeeper won't open it without your say-so",
                       value: [r.gatekeeper.source, r.gatekeeper.origin.map { "Signed by: \($0)" }].compactMap { $0 }.joined(separator: "\n"))
             ForEach(r.nested, id: \.self) { LedgerRow(symbol: "shippingbox.fill", tint: Palette.brass, title: "A part inside it", value: $0) }
+            ForEach(r.hijacks, id: \.self) {
+                LedgerRow(symbol: "exclamationmark.triangle.fill", tint: Palette.brass, title: "Another program could slip code into it", value: $0)
+            }
         }
 
         if !r.changed.isEmpty {
@@ -184,6 +224,7 @@ struct AnalyzeView: View {
                         .font(.callout.weight(.semibold)).foregroundStyle(Palette.flare)
                 }
                 HStack {
+                    Button("Look inside") { inspecting = r.app }.buttonStyle(.glass)
                     Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([r.app]) }.buttonStyle(.glass)
                     Button("Choose another…") { choosing = true }.buttonStyle(.glass)
                     if Uninstall.refusal(app: r.app, bundleID: r.bundleID, signer: r.main.signer) == nil {
@@ -325,13 +366,6 @@ struct AnalyzeView: View {
         }
     }
 
-    private func tint(_ s: Analysis.Signer) -> Color {
-        switch s {
-        case .apple, .appStore, .developerID(true): Palette.lichen
-        case .developerID(false), .development: Palette.brass
-        default: Palette.flare
-        }
-    }
 }
 
 /// AppCleaner's job: the app and everything it left. Ticked when Deadfall is sure it's the app's; all of it to the Trash.

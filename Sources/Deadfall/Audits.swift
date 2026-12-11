@@ -338,7 +338,24 @@ final class Audits {
             guard cols.count >= 6, cols[2].count == 10 else { return nil }
             let bundle = cols[3].components(separatedBy: " (").first ?? cols[3]
             return SystemExtension(name: cols[4], bundleID: bundle, team: cols[2], enabled: cols[0] == "*")
+        } + listKexts()
+    }
+
+    /// Kernel extensions, as Objective-See's KextViewr lists them: third-party ones installed, and whether macOS loaded them.
+    nonisolated static func listKexts() -> [SystemExtension] {
+        let loaded = Set(sh("/usr/bin/kmutil", ["showloaded", "--list-only"]).out.split(separator: "\n").compactMap { line in
+            line.split(separator: " ").first { $0.contains(".") && !$0.hasPrefix("0x") }.map(String.init)
+        })
+        var out = ((try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: "/Library/Extensions"), includingPropertiesForKeys: nil)) ?? [])
+            .filter { $0.pathExtension == "kext" }.map { url in
+                let id = Bundle(url: url)?.bundleIdentifier ?? url.lastPathComponent
+                return SystemExtension(name: url.deletingPathExtension().lastPathComponent + ", kernel extension", bundleID: id,
+                                       team: Analysis.inspect(url).team ?? "none", enabled: loaded.contains(id))
+            }
+        for id in loaded.sorted() where !id.hasPrefix("com.apple.") && !out.contains(where: { $0.bundleID == id }) {
+            out.append(SystemExtension(name: id + ", kernel extension", bundleID: id, team: "unknown", enabled: true))
         }
+        return out
     }
 
     nonisolated static func listListeners() -> [Listener] {

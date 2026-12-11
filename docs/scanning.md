@@ -30,12 +30,15 @@ VirusTotal lookups show what Bitdefender, Norton, Kaspersky, ESET and about 60 o
 
 ## Analyze an app
 
-Drop any app on the Analyze page, or press Analyze on something Deadfall caught.
+Drop any app on the Analyze page, pick one from the list of your apps, or press Analyze on something Deadfall caught.
 - Who signed it: Apple, the Mac App Store, a Developer ID (and whether Apple checked that build), a test certificate, a self-signed name anyone can make up, or nobody. Also its team, signing date, tamper protection, Gatekeeper's verdict, and parts inside signed by someone else.
 - Signs it was changed after its developer signed it: re-signed while carrying a commercial release's parts, a developer team named inside it that isn't the signer, a stale Apple ticket, tamper protection off despite that ticket, and an administrator helper that obeys any app using its name. A ticket Gatekeeper now rejects for a Developer ID app is reported as Apple withdrawing its approval.
 - What it can do, what it installed (background services matched by exact name, never by a look-alike's prefix, with root or not and whether the installed copy matches the bundled one), where it came from, what Deadfall caught it doing, and a full scan of every file inside it.
 - VirusTotal: look up the main program's and helpers' fingerprints. Sending the app to VirusTotal's sandbox zips and uploads it (32 MB at most) only after a warning that uploads are shared and can't be taken back, then shows detections and what the sandbox saw it touch. Every VirusTotal request shares one limit of 4 a minute.
 - Run it in the cage from the same page.
+- **Look inside** opens the inspector: every part with code in the app (frameworks, helpers, XPC services, extensions, login items, loose programs and libraries) in a tree. For each part it shows the signature and certificate chain, identifier, team, code hash, hardened runtime, library validation and sandbox, the architectures, the macOS it needs and the SDK it was built with, every library it loads and where that library was found, every entitlement (the risky ones in plain words), and the Info.plist basics. If Apparency is installed, one button opens the same app there.
+- **Dylib hijacking**, as Objective-See's Dylib Hijack Scanner checks it: a library the app looks for first in a folder you can write to, or a missing optional one, in a part that doesn't insist on libraries from its own developer. It shows in the verdict and on the part in the inspector.
+- **Any other file** dropped on the page goes straight to the inspector for its signature and Gatekeeper's verdict, as What's Your Sign does. Installer packages also get `pkgutil`'s signature check.
 - **Disk images are checked as they open:** apps and installers Apple never checked, Terminal scripts and bare programs at the top two levels, instructions to right-click Open or drag something into Terminal (in a text file or the window's background picture), and a full scan. Problems arrive as an alert; the Analyze page shows the details.
 
 ## Signatures you can't fake by name

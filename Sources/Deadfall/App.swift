@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         center.setNotificationCategories([UNNotificationCategory(identifier: "lure", actions: [
             UNNotificationAction(identifier: "harmless", title: "Make it harmless"), UNNotificationAction(identifier: "keep", title: "Keep it")],
             intentIdentifiers: [])])
+        Integrations.shared.watchWakes()
     }
 
     /// With a delegate set, macOS drops every notification that arrives while Deadfall is the active app unless this
@@ -1077,6 +1078,25 @@ enum SelfTest {
         check(signature(of: calculator) == .apple, "Calculator is Apple's (got: \(signature(of: calculator)))")
         let calc = Analysis.inspect(calculator, deep: true).signer
         check(calc == .apple, "analysis calls Calculator Apple's (got: \(calc))")
+
+        // The inspector: Mach-O load commands, the part tree, and the dylib hijack check.
+        let ls = Inspector.machO(URL(fileURLWithPath: "/bin/ls"))
+        check(ls?.arches.isEmpty == false && ls?.libraries.contains { $0.name == "/usr/lib/libSystem.B.dylib" } == true,
+              "the inspector reads /bin/ls's architectures and libraries (got: \(String(describing: ls?.arches)), \(ls?.libraries.count ?? 0) libraries)")
+        let calcTree = Inspector.tree(calculator), calcDetails = Inspector.details(calcTree)
+        check(calcTree.kind == "App" && calcDetails.code.signer == .apple && !calcDetails.libraries.isEmpty && calcDetails.hijacks.isEmpty,
+              "the inspector reads Calculator as an Apple app with libraries and nothing to hijack")
+        let spots = ["/a/Foo", "/b/Foo"]
+        func hijack(_ weak: Bool, found: Set<String>, writable: Bool = true) -> String? {
+            Inspector.hijack("@rpath/Foo", weak: weak, candidates: spots, exists: found.contains, writable: { _ in writable })
+        }
+        check(hijack(false, found: ["/b/Foo"])?.contains("before the real copy") == true, "a writable run-path before the real library is a hijack")
+        check(hijack(false, found: ["/a/Foo", "/b/Foo"]) == nil, "the first run-path holding the library is no hijack")
+        check(hijack(true, found: []) != nil && hijack(false, found: []) == nil, "only a missing optional library is a hijack")
+        check(hijack(false, found: ["/b/Foo"], writable: false) == nil, "a folder you can't write to is no hijack")
+        check(Inspector.candidates("@rpath/Foo", loader: URL(fileURLWithPath: "/x/bin/tool"), executable: URL(fileURLWithPath: "/x/bin/tool"),
+                                   rpaths: [Inspector.expand("@loader_path/../lib", loader: URL(fileURLWithPath: "/x/bin/tool"), executable: URL(fileURLWithPath: "/x/bin/tool"))])
+              == ["/x/lib/Foo"], "run-paths resolve against the loading program")
         if Bundle.main.url(forResource: "deadfalld", withExtension: nil) != nil {
             check(signature(of: Bundle.main.bundleURL) != .selfSigned, "a team-less signature is Apple's only when Apple's chain says so (got: \(signature(of: Bundle.main.bundleURL)))")
             check(Engine.appSignature(Bundle.main.bundlePath)?.ours == true, "Deadfall knows itself by its signature")
