@@ -13,7 +13,21 @@ final class ClipboardGuard {
         let replaced: String
     }
 
+    /// A command copied from a browser or a chat or mail app that would install something if pasted into Terminal.
+    struct Lure: Identifiable {
+        let id = UUID()
+        let date = Date()
+        let app: String
+        let text: String
+        let why: String                 // finishes "a command that …"
+    }
+
     var swaps: [Swap] = []
+    var lures: [Lure] = []
+    /// The paste-into-Terminal guard. On unless you turn it off.
+    var lureGuard = UserDefaults.standard.object(forKey: "lureGuard") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(lureGuard, forKey: "lureGuard") }
+    }
     let board: NSPasteboard
     /// macOS asks before an app reads the clipboard in the background; until you choose Allow, Deadfall doesn't read it.
     var allowed: Bool { board.accessBehavior == .alwaysAllow }
@@ -40,8 +54,12 @@ final class ClipboardGuard {
         // A copy is a clear, then a write, and only the clear bumps the counter: if we looked in between, look again.
         recheck = board.types?.isEmpty ?? true
         if recheck { return }                                           // keep the last address: a swap starts with a clear too
-        guard let text = board.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              let kind = Self.kind(of: text) else { last = nil; return }
+        let text = board.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // Judged where it was copied: whatever is in front a tenth of a second after the copy.
+        if lureGuard, timer != nil, let app = NSWorkspace.shared.frontmostApplication, Self.copiedFrom(app.bundleIdentifier), let why = Self.lure(text) {
+            catchLure(Lure(app: app.localizedName ?? "a browser", text: text, why: why))
+        }
+        guard let kind = Self.kind(of: text) else { last = nil; return }
         if changes >= 2 && onTime {
             record(Swap(kind: kind, copied: nil, replaced: text))       // a copy and a rewrite inside 0.1 s: too fast for a person
         } else if let l = last, l.kind == kind, l.address != text, -l.at.timeIntervalSinceNow < 2 {
@@ -65,6 +83,28 @@ final class ClipboardGuard {
 
     func dismiss(_ s: Swap) { swaps.removeAll { $0.id == s.id } }
 
+    private func catchLure(_ l: Lure) {
+        lures.insert(l, at: 0)
+        notify("Don't paste that into Terminal", "You copied a command from \(l.app) that \(l.why)", category: "lure", info: ["lure": l.id.uuidString])
+    }
+
+    /// What a paste does after Make it harmless: zsh, the Mac's shell, runs a command called "#" that doesn't exist.
+    /// Not "# " before each line: zsh reads # as a comment only with interactivecomments set, so a ; or $( ) later on
+    /// the line would still run.
+    nonisolated static let harmless = "# Deadfall made this harmless. The command you copied could install malware. Copy it again only if you trust where it came from"
+
+    func makeHarmless(_ id: UUID) {
+        guard let l = lures.first(where: { $0.id == id }) else { return }
+        lures.removeAll { $0.id == id }
+        guard board.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) == l.text else { return }   // you copied something else since
+        board.clearContents()
+        board.setString(Self.harmless, forType: .string)
+        forget()
+        if timer != nil { notify("Made harmless", "Pasting now does nothing. Deadfall replaced the command you copied from \(l.app) with a note.") }
+    }
+
+    func keep(_ id: UUID) { lures.removeAll { $0.id == id } }
+
     /// Skips whatever is on the clipboard now, so Deadfall's own writes aren't judged.
     func forget() { count = board.changeCount; last = nil; recheck = false }
 
@@ -72,6 +112,69 @@ final class ClipboardGuard {
     func setUp() {
         if board.accessBehavior == .default { _ = board.string(forType: .string) }
         NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Pasteboard")!)
+    }
+
+    /// Browsers, and chat and mail apps, by bundle ID prefix: where Terminal lures are copied from.
+    nonisolated static let lureSources = ["com.apple.safari", "com.google.chrome", "org.mozilla.firefox", "com.microsoft.edgemac", "com.brave.browser",
+                                          "company.thebrowser.", "com.operasoftware.", "com.vivaldi.", "org.chromium.", "com.kagi.", "app.zen-browser.",
+                                          "com.apple.mail", "com.apple.mobilesms", "com.tinyspeck.slackmacgap", "com.hnc.discord", "ru.keepcoder.telegram",
+                                          "org.telegram.", "net.whatsapp.", "desktop.whatsapp", "com.microsoft.teams", "com.microsoft.outlook",
+                                          "com.readdle.smartemail", "us.zoom.", "org.whispersystems.signal", "com.facebook.archon", "com.mimestream.",
+                                          "com.superhuman."]
+    nonisolated static func copiedFrom(_ bundleID: String?) -> Bool {
+        guard let id = bundleID?.lowercased() else { return false }
+        return lureSources.contains { id.hasPrefix($0) }
+    }
+
+    /// Official installers, as deadfalld's Loader.official allows them: their one-liners fetch only this address.
+    nonisolated static func installer(_ url: String) -> Bool {
+        ["https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh", "https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh",
+         "https://sh.rustup.rs", "https://install.ohmyz.sh",
+         "https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh", "https://bun.sh/install", "https://deno.land/install.sh"].contains(url)
+            || url.range(of: #"^https://raw\.githubusercontent\.com/nvm-sh/nvm/v[0-9]+\.[0-9]+\.[0-9]+/install\.sh$"#, options: .regularExpression) != nil
+    }
+
+    /// Why copied text looks like a Terminal lure, finishing "a command that …", or nil.
+    nonisolated static func lure(_ text: String) -> String? {
+        guard text.count < 20_000 else { return nil }
+        let t = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        func has(_ p: String) -> Bool { t.range(of: p, options: [.regularExpression, .caseInsensitive]) != nil }
+        func all(_ p: String) -> [String] {
+            guard let re = try? NSRegularExpression(pattern: p, options: .caseInsensitive) else { return [] }
+            return re.matches(in: t, range: NSRange(t.startIndex..., in: t)).compactMap { Range($0.range(at: 1), in: t).map { String(t[$0]) } }
+        }
+        // What each curl or wget fetches: official only when its words are flags and one official address.
+        let fetches = all(#"\b(?:curl|wget)\b([^|;&)]*)"#).map { $0.split(separator: " ").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "'\"")) } }
+        let official = !fetches.isEmpty && fetches.allSatisfy { w in
+            let rest = w.filter { !$0.isEmpty && !$0.hasPrefix("-") && $0 != "=https" }
+            return rest.count == 1 && installer(rest[0])
+        }
+        // Where it downloads from, by name: GitHub addresses with their account, since anyone can have one there.
+        let places = all(#"https?://([^\s"'`)|;]+)"#).compactMap { u -> String? in
+            let parts = u.split(separator: "/")
+            guard let host = parts.first else { return nil }
+            return ["raw.githubusercontent.com", "github.com", "gist.githubusercontent.com"].contains(host.lowercased()) && parts.count > 1 ? "\(host)/\(parts[1])" : String(host)
+        }
+        let from = places.isEmpty ? "" : " from " + ListFormatter.localizedString(byJoining: places.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } })
+        let homebrew = has(#"homebrew|brew\.sh|/install/HEAD/install\.sh"#) && !places.contains("raw.githubusercontent.com/Homebrew")
+            ? " It looks like Homebrew's installer, but Homebrew's comes only from raw.githubusercontent.com/Homebrew." : ""
+        // python, perl and ruby only when they read the program from the pipe: not python3 -m json.tool or perl -pe.
+        let shell = #"(sudo\s+(-\S+\s+)*)?(\S*/)?((ba|z|da|k)?sh\b|osascript\b|(python3?|perl|ruby)(\s+-[A-Za-z]+)*(\s+-)?\s*($|[;&|)]))"#
+        // Piped in, even through a subshell that waits first; or handed over as text: bash -c "$(curl …)", eval, source, <<<.
+        if !official && (has(#"\b(curl|wget)\b[^|;&]*\|\s*(\(\s*[^()|]*;\s*)?("# + shell + ")")
+                         || has(#"(\b((ba|z)?sh|eval|source)|(^|[;&|(]\s*)\.)\s+(-c\s+)?(<<<\s*)?["']?(\$\(|<\(|`)\s*(curl|wget)\b"#)) {
+            return "downloads a script\(from) and runs it.\(homebrew)"
+        }
+        if !official && has(#"\b(curl|wget)\b"#) && has(#"\bchmod\s+(-\w+\s+)*([ugoa]*\+[rwXst]*x[rwxXst]*|[0-7]*[1357][0-7]*)\b"#) {
+            return "downloads a program\(from) and makes it runnable."
+        }
+        if has(#"base64\s+(-d|--decode)\b[^|]*\|\s*("# + shell + ")") || has(#"\becho\s+["']?[A-Za-z0-9+/=]{80,}"#) { return "runs hidden code decoded from base64." }
+        if has(#"\bxattr\s+(-[a-z]+\s+)*(-[a-z]*c[a-z]*\b|-[a-z]*d[a-z]*\s+com\.apple\.quarantine)"#) {
+            return "removes the mark macOS uses to check downloaded apps before they open."
+        }
+        if has(#"\bosascript\b.*do shell script"#) { return "runs shell commands through AppleScript." }
+        if !official && has(#"\bsudo\s+(-\S+\s+)*(\S*/)?(curl|wget)\b|(^|[;&|]\s*)(\S*/)?(curl|wget)\b.*\bsudo\b"#) { return "downloads something\(from) with administrator rights.\(homebrew)" }
+        return nil
     }
 
     nonisolated static func kind(of text: String) -> String? {

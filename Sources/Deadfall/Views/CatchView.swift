@@ -29,6 +29,7 @@ enum Storyline {
     private static let backdoor = [startup, scan, quarantined, loginPassword]
     private static let pasted = [Step(text: "If you didn't just paste a command from a website or a message, end it"), startup, scan, passwords]
     private static let behavior = "Behavior rule"
+    private static let backups = Step(text: "Check Time Machine still backs up, and verify the latest backup", link: .hardening)
 
     static let rules: [String: Rule] = [
         "decoy": Rule(layer: "Tripwire decoy", outcome: "It was sweeping for passwords, keys and wallets. Next it would have gone for your real ones and sent them to someone else.", steps: theft),
@@ -66,6 +67,20 @@ enum Storyline {
             Step(text: "If you didn't expect it, turn off Screen Sharing and Remote Management in System Settings, General, Sharing"), loginPassword, startup, scan]),
         "tamper": Rule(layer: "Tamper protection", outcome: "It could have switched Deadfall off, so nothing would catch what it did next.",
                        steps: [Step(text: "Check real-time protection is still on", link: .realtime), startup, scan]),
+        "first-run": Rule(layer: "First-run check", outcome: "A program nobody vouches for could have run with all your permissions, before anything had checked it.",
+                          steps: [Step(text: "If you're not sure where it came from, analyze it before letting it run", link: .analyze), scan, startup]),
+        "disk-image-script": Rule(layer: "First-run check", outcome: "The script on the disk image could have installed malware while looking like an installer step.",
+                                  steps: [Step(text: "Eject the disk image and move it to the Trash if you don't trust where it came from"), scan, startup, passwords]),
+        "loader": Rule(layer: "Loader-chain freeze", outcome: "It could have run whatever it downloaded, with all your permissions, before anything could check it.", steps: pasted),
+        "backup-wipe": Rule(layer: "Backup guard", outcome: "It could have deleted your backups first, so you couldn't undo what came next, such as encrypting your files.", steps: [
+            Step(text: "Don't plug in or unlock your backup disk until a scan comes back clean"), backups, scan, startup]),
+        "permission": Rule(layer: "Permission watch", outcome: "An app with this permission could read your files, watch your screen or type for you without asking again.", steps: [
+            Step(text: "Check which apps hold powerful permissions, and take back any you didn't give", link: .privacy), scan, startup]),
+        "startup-changed": Rule(layer: "Startup watch", outcome: "It could have run again at every login or in every new Terminal window, even after you quit it.", steps: [
+            Step(text: "Remove the change if you don't know it", link: .startup), scan, passwords]),
+        "wallet-changed": Rule(layer: "Wallet app check", outcome: "A changed wallet app could show the wrong address or send your recovery phrase to someone else.", steps: [
+            Step(text: "Don't open the wallet app or type your recovery phrase into it"),
+            Step(text: "Delete the app and download it again from its maker's own website"), crypto, scan]),
     ]
 
     static func layer(_ i: Incident) -> String { rules[i.rule]?.layer ?? "Real-time protection" }

@@ -21,6 +21,10 @@ struct HardeningView: View {
                 .glassEffect(.regular.tint(Hue.lock.a.opacity(0.08)), in: .rect(cornerRadius: 24))
             }
             if let m = a.fixMessage { Text(m).foregroundStyle(.secondary) }
+            if let since = a.verifying {
+                Text("Checking the latest backup since \(since.formatted(date: .omitted, time: .shortened)). It reads every file, so it takes a while. You can keep using your Mac.")
+                    .foregroundStyle(.secondary)
+            } else if let v = a.verified { Text(v).foregroundStyle(.secondary) }
             Ledger {
                 ForEach(a.checks) { c in
                     LedgerRow(symbol: c.passing ? "checkmark.circle.fill" : "xmark.circle.fill",
@@ -32,6 +36,11 @@ struct HardeningView: View {
                             case .settings: Button("Open Settings") { Task { await a.apply(c) } }.buttonStyle(.glass)
                             case .none(let how): Text(how).font(.caption).foregroundStyle(.secondary).frame(maxWidth: 180, alignment: .trailing)
                             }
+                        }
+                        if let backup = c.verify {
+                            if a.verifying != nil { ProgressView().controlSize(.small) }
+                            Button("Verify latest backup") { a.verify(backup) }.buttonStyle(.glass).disabled(a.verifying != nil)
+                                .help("Reads every file in the latest backup and compares it with the checksum Time Machine recorded")
                         }
                     }
                 }

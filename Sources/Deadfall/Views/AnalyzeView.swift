@@ -26,6 +26,7 @@ struct AnalyzeView: View {
                 Page(title: "Look inside an app before you trust it.",
                      subtitle: "Deadfall reads who signed it, whether anyone changed it since, what it installed and where it came from. Nothing leaves your Mac unless you ask.") {
                     if let removed { Text(removed).font(.headline).foregroundStyle(Palette.lichen) }
+                    diskImage
                     dropZone
                 }
             }
@@ -42,6 +43,23 @@ struct AnalyzeView: View {
             if let r = a.report { RemoveSheet(report: r) { removed = $0; model.analyzing = nil } }
         }
         .onChange(of: model.analyzing) { if $1 != nil { removed = nil } }
+    }
+
+    /// The last disk image opened, as Deadfall checked it when it mounted.
+    @ViewBuilder private var diskImage: some View {
+        if let v = model.analyzer.volume {
+            SectionTitle(text: "The disk image “\(v.name)”", detail: v.problems.isEmpty ? "Checked when it opened. Nothing on it looks wrong."
+                                                                                     : "Checked when it opened. Read this before you open anything on it.")
+            Ledger {
+                if v.problems.isEmpty { LedgerRow(symbol: "checkmark", tint: Palette.lichen, title: "Nothing wrong found.", value: "") }
+                ForEach(v.problems, id: \.self) { LedgerRow(symbol: "exclamationmark.triangle.fill", tint: Palette.flare, title: $0, value: "") }
+                ForEach(v.apps, id: \.self) { app in
+                    LedgerRow(symbol: "app.fill", tint: Palette.cyan, title: app.lastPathComponent, value: app.path) {
+                        Button("Analyze") { model.analyzing = app }.buttonStyle(.glass).disabled(model.analyzing == app)
+                    }
+                }
+            }
+        }
     }
 
     private var dropZone: some View {
@@ -62,6 +80,7 @@ struct AnalyzeView: View {
     @ViewBuilder private func report(_ r: Analysis.Report) -> some View {
         let caught = model.protection.incidents.filter { $0.exe == r.app.path || $0.exe.hasPrefix(r.app.path + "/") }
         header(r, caught: caught.count)
+        if let v = model.analyzer.volume, r.app.path.hasPrefix(v.path + "/") { diskImage }
 
         SectionTitle(text: "Who signed it", detail: "A signature says who made it and proves nothing changed since. Gatekeeper is the check macOS runs when you open it.")
         Ledger {
