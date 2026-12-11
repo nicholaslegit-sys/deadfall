@@ -165,7 +165,53 @@ struct PrivacyView: View {
                 if p.keyboard.isEmpty { quiet("keyboard", "Nothing is watching key presses.") }
                 ForEach(p.keyboard) { row($0, symbol: "keyboard.fill") }
             }
+
+            SectionTitle(text: "Permissions",
+                         detail: "Apps you've allowed to read all your files, see your screen or keys, use the camera or microphone, or control other apps. Read from macOS's own records; change them in System Settings.")
+            permissions
         }
+    }
+
+    @ViewBuilder private var permissions: some View {
+        let a = model.audits
+        let settings = "x-apple.systempreferences:com.apple.preference.security?"
+        if a.grantsBlocked {
+            Text("macOS lets Deadfall read its permission records only with Full Disk Access. Give Deadfall Full Disk Access in System Settings, then check again.")
+                .foregroundStyle(Palette.brass).fixedSize(horizontal: false, vertical: true)
+        }
+        Ledger {
+            if a.grants.isEmpty && !a.grantsBlocked { quiet("hand.raised.slash.fill", "No app holds these permissions.") }
+            // The odd ones come first; past eight, plain lines behind "+N more"
+            ForEach(a.grants.prefix(8)) { g in
+                LedgerRow(symbol: g.flag == nil ? "hand.raised.fill" : "exclamationmark", tint: g.flag == nil ? Palette.lichen : Palette.brass,
+                          title: g.name, value: g.powers.joined(separator: ", ") + "\n" + note(g)) {
+                    Button("Review in System Settings") { NSWorkspace.shared.open(URL(string: settings + g.anchor)!) }.buttonStyle(.glass)
+                }
+            }
+            if a.grants.count > 8 {
+                MoreRows(items: Array(a.grants.dropFirst(8))) { g in
+                    HStack(spacing: 8) {
+                        Image(systemName: g.flag == nil ? "hand.raised.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(g.flag == nil ? Palette.lichen : Palette.brass).frame(width: 16)
+                        Text(g.name).truncationMode(.middle)
+                        Spacer(minLength: 8)
+                        Text(g.powers.joined(separator: ", ")).foregroundStyle(.secondary)
+                    }
+                    .help(note(g))
+                    .contextMenu { Button("Review in System Settings") { NSWorkspace.shared.open(URL(string: settings + g.anchor)!) } }
+                }
+            }
+        }
+        HStack {
+            if a.grantsBlocked {
+                Button("Open Full Disk Access") { NSWorkspace.shared.open(URL(string: settings + "Privacy_AllFiles")!) }.buttonStyle(.glassProminent)
+            }
+            Button("Check again") { Task { await a.refreshAll() } }.buttonStyle(.glass).disabled(a.loading)
+        }
+    }
+
+    private func note(_ g: Footholds.Grant) -> String {
+        g.flag ?? g.signature?.label ?? "Not on this Mac any more. If you removed it, you can remove its permission too."
     }
 
     private func quiet(_ symbol: String, _ text: String) -> some View {

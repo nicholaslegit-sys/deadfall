@@ -22,6 +22,9 @@ enum Behaviors {
         ("XProtect detection", "Apple's built-in scanner finding malware.", false),
         ("New user account", "A user created behind your back.", false),
         ("Screen sharing started", "Someone attaching to view or control this screen.", false),
+        ("Permission given", "An app getting Full Disk Access, Accessibility, Screen Recording, Input Monitoring, the camera, the microphone, Automation or Developer Tools, and who gave it. Something writing macOS's permission records directly.", false),
+        ("Startup place changed", "A new login hook, cron or at job, periodic script, login screen, Spotlight or Quick Look plugin, or browser policy, or a line that downloads or hides something added to a shell startup file.", false),
+        ("Wallet app changed", "Anything but its installer, its own updater or you in Finder writing inside Ledger Live, Exodus, Trezor Suite or another wallet app.", false),
     ]
 }
 

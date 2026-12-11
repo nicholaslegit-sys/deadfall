@@ -111,7 +111,7 @@ final class Drill {
             let plist = Paths.home.appending(path: "Library/LaunchAgents/local.deadfall.drill.plist").path
             if p.state == .on, let r = await within(12, { helper("persistence") }) { return .caught(r) }
             try? await Task.sleep(for: .seconds(1))
-            m.audits.startup = await Task.detached { Audits.listStartupItems() }.value
+            m.audits.startup = await Task.detached { Audits.allStartupItems() }.value
             if let item = m.audits.startup.first(where: { $0.plist == plist && !$0.concerns.isEmpty }) {
                 return .caught("Startup items flagged it: \(item.concerns.joined(separator: ", ").lowercased()).")
             }
@@ -195,7 +195,7 @@ final class Drill {
         }
         m.audits.browserExtensions = await Task.detached { Audits.listBrowserExtensions() }.value
         m.protection.downloadFindings.removeAll { $0.path.contains("deadfall-drill") }
-        m.audits.startup = await Task.detached { Audits.listStartupItems() }.value
+        m.audits.startup = await Task.detached { Audits.allStartupItems() }.value
     }
 }
 

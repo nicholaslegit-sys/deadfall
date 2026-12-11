@@ -169,6 +169,7 @@ final class AppModel {
     private var schedule: Timer?
 
     init() {
+        protection.onWalletChange = { [audits] in Task { await audits.checkWallets() } }
         Task { await audits.refreshAll() }
         audits.watchNetwork()
         schedule = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in Task { @MainActor in await self?.runSchedule() } }
@@ -1038,6 +1039,9 @@ enum SelfTest {
         check(VirusTotal.Gate.delay(after: Array(four.prefix(3)), now: t0 + 10) == 0 && VirusTotal.Gate.delay(after: four, now: t0 + 10) == 50
               && VirusTotal.Gate.delay(after: four, now: t0 + 61) == 0 && VirusTotal.Gate.delay(after: four + [t0 + 30], now: t0 + 40) == 21,
               "VirusTotal: four requests a minute go through, the fifth waits its turn")
+
+        // Startup places, permissions and wallet apps
+        Footholds.selftest(dir: dir, check)
 
         if failures.isEmpty { print("Deadfall selftest: all checks passed (\(first.count) findings in fixtures)") }
         for f in failures { print("FAIL: \(f)") }
