@@ -146,7 +146,7 @@ jobs:
             test "$(stat -f %Su /Applications/Deadfall.app/Contents/MacOS/Deadfall)" = root
             codesign --verify --deep --strict /Applications/Deadfall.app
             test "$(codesign -dvvv /Applications/Deadfall.app 2>&1 | sed -n 's/^CDHash=//p')" = "$(cat "out/Deadfall-$V.cdhash")"
-            echo "Installed ($round). What its setup said:"; grep -h 'Deadfall:' /var/log/install.log | tail -3
+            echo "Installed ($round). What its setup said:"; grep -h 'postinstall:' /var/log/install.log | tail -25
             if grep -q "isn't the one this package carried" /var/log/install.log; then
               echo "::error::The package's setup refused the app it installed."; exit 1
             fi
