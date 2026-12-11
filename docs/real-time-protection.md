@@ -8,7 +8,7 @@ The tripwire and everything else the root helper and the app watch for while you
 
 ## Tripwire (real-time)
 
-A root helper reads Apple's Endpoint Security stream through `eslogger`. It freezes a process (SIGSTOP on its whole group) when it:
+A root helper reads Apple's Endpoint Security stream through `eslogger`. It freezes a process (SIGSTOP on its whole group, and on everything it started) when it:
 - opens a decoy;
 - reads a guarded file without being its own app (see below);
 - reads a browser's password or cookie store without being that browser;
@@ -16,6 +16,17 @@ A root helper reads Apple's Endpoint Security stream through `eslogger`. It free
 - or does one of nine other things AMOS-, Poseidon- and Banshee-style stealers do.
 
 You then choose: end it, or let it continue.
+
+### What it set loose
+
+A stealer often hands the upload to a program of its own that breaks away from it: started in a session of its own, or handed to launchd by a double fork. Freezing the stealer's group alone would leave that uploader running. So the helper freezes the whole family:
+- Everything the program caught started, still running: its children, programs a double fork handed to launchd, and helpers macOS counts as started by it, however many generations down. The helper keeps two hours of who started whom from `eslogger`'s fork and exec events. Each record names the parent by process number and start time, so a number handed out again later never counts.
+- Anything it started in the instant before the freeze is frozen as soon as that event is read.
+- Never what Deadfall never freezes: macOS's desktop, Terminal and other terminals, and Deadfall itself.
+
+On a theft (a decoy, a guarded file, a browser's passwords or key, or an archive upload), the helper also locks what the family was about to send. A file qualifies only if it's in a temporary folder on the Mac's own disk (where stealers pack what they take), the family made it in the ten minutes before the catch, still has it open, and nothing else has it open. Your documents and apps' own data never qualify. The file is made root's and readable by no one else. It's never moved or deleted.
+
+Letting the catch continue gives the locked files back as they were, even if they were renamed, then lets the family continue. Ending it ends the family, everything the catch lists, which can include a terminal session or a `tmux` it started. The files stay locked, since they were packed to leave the Mac. The catch lists both. The fire drill's "Set an uploader loose" step measures, on your Mac, how long an uploader like that kept running after the decoy was read.
 
 ## How it happened
 

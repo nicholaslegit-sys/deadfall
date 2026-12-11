@@ -141,7 +141,23 @@ enum Storyline {
                 : i.action == "ended" ? "Deadfall ended it on the spot."
                 : "Deadfall only alerted you and didn't stop it, so go through the steps below."
         }
-        return did + " " + after + (i.responsible.map { " macOS counts it as started by \($0.name)." } ?? "")
+        return did + " " + after + (i.responsible.map { " macOS counts it as started by \($0.name)." } ?? "") + loose(i, resolution: resolution)
+    }
+
+    /// What it had set loose, frozen with it, and the files it was packing, locked: where they stand after your decision.
+    static func loose(_ i: Incident, resolution: String?) -> String {
+        let letGo = resolution == "resumed"
+        var s = ""
+        if let f = i.family, !f.isEmpty {
+            let names = Set(f.map { ($0.exe as NSString).lastPathComponent }).sorted().formatted()
+            s += " It had already set \(names) loose" + (letGo ? ", which continued with it." : ", frozen along with it.")
+        }
+        if let h = i.held, !h.isEmpty {
+            let one = h.count == 1, paths = h.map(\.path).formatted()
+            s += letGo ? " \(one ? "The file" : "The files") it was packing \(one ? "was" : "were") given back: \(paths)."
+                        : " Deadfall locked \(one ? "a file" : "files") it had just made and was about to send, so only an administrator can open \(one ? "it" : "them"): \(paths)."
+        }
+        return s
     }
 
     /// The chain as a numbered list, for Telegram and Obsidian. Empty for catches from before Deadfall kept one.

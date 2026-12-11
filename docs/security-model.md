@@ -51,6 +51,10 @@ Settings › Ask for Touch ID to change settings. While it's on, every control t
 
 ## What it can't do yet
 
+- It still acts a moment after the fact. Whatever a program sends between touching the bait and being frozen is gone. The fire drill measures that gap on your Mac. Freezing the whole family and locking what it packed narrow the gap. Closing it takes Endpoint Security AUTH events or a network filter extension, and both need Apple's paid developer program and Apple's approval.
+- A catch doesn't cut the network. A pf rule would cut off the whole Mac, would leave connections that are already open running, and would fight Apple's own pf rules.
+- The program that started the one caught is frozen only when it shares its process group. Otherwise it could be your shell or Terminal. How it happened shows it.
+- Files the family wrote and closed before the catch aren't locked, and neither are files it keeps outside the temporary folders or gives a second name. Programs it had launchd start for it (`launchctl`) aren't part of its family. Startup items flags those.
 - Malware running as root can still win in the end. It can write the marker itself, or unload the helper faster than Deadfall reacts. An Endpoint Security entitlement (a system extension that can deny events) is the real fix.
 - Builds signed with an Apple Development certificate aren't notarized. Developer ID signing and notarization would let Gatekeeper vouch for Deadfall too.
 - Reading another program's memory (`get_task`), injecting threads into it and posting fake clicks aren't watched yet. The lock's Touch ID check is what stops fake clicks on the buttons that matter.

@@ -6,7 +6,7 @@
 
 Every antivirus says it works. Deadfall ships a fire drill so you can check.
 
-`deadfall-drill` is a separate program, signed ad hoc on purpose so it looks like the unsigned code it imitates. It re-enacts thirteen real malware behaviors, aimed only at fake data:
+`deadfall-drill` is a separate program, signed ad hoc on purpose so it looks like the unsigned code it imitates. It re-enacts fourteen real malware behaviors, aimed only at fake data:
 
 - dropping a stealer and the EICAR test file into Downloads;
 - stealing inside the cage;
@@ -15,6 +15,7 @@ Every antivirus says it works. Deadfall ships a fire drill so you can check.
 - testing a password against an account that doesn't exist;
 - asking for a browser key that doesn't exist;
 - uploading a zip to 127.0.0.1's discard port;
+- setting an uploader loose that breaks away from the program that reads a decoy, then timing how long it kept running after the read (in your own temporary folder);
 - writing a startup item that's never loaded;
 - leaving a file that tells a Chrome-family browser to install an extension from a package that doesn't exist;
 - encrypting its own test files;

@@ -783,6 +783,13 @@ enum SelfTest {
         check(Storyline.chain(paused).isEmpty && preview == ["launchd", "Installer"], "Deadfall's own alerts don't mark a victim as caught")
         check(caught.map { Storyline.explanation($0, resolution: nil) } == "osascript showed a fake password prompt to capture your login password. Deadfall froze it on the spot, before it could go further. macOS counts it as started by Terminal.",
               "one plain sentence says what it did and what Deadfall did")
+        // What it set loose and the files it was packing, as the helper records them, said plainly either way
+        let looseLine = #"{"id":"f","time":"2026-12-10T18:02:00Z","severity":"critical","rule":"decoy","title":"T","detail":"D","pid":40,"pgid":40,"scope":"group","exe":"/tmp/stealer","team":"","platform":false,"target":"/t","action":"frozen","did":"opened a decoy","family":[{"pid":41,"group":44,"start":1765400000.5,"exe":"/usr/bin/curl"}],"held":[{"path":"/tmp/out/loot.zip","uid":501,"gid":0,"mode":420,"flags":0,"dev":16777232,"ino":99}]}"#
+        let withLoose = try? decoder.decode(Incident.self, from: Data(looseLine.utf8))
+        let frozenText = withLoose.map { Storyline.explanation($0, resolution: nil) } ?? "", goneText = withLoose.map { Storyline.explanation($0, resolution: "resumed") } ?? ""
+        check(frozenText.hasSuffix("It had already set curl loose, frozen along with it. Deadfall locked a file it had just made and was about to send, so only an administrator can open it: /tmp/out/loot.zip.")
+              && goneText.contains("curl loose, which continued with it. The file it was packing was given back") && caught.map { Storyline.loose($0, resolution: nil) } == "",
+              "what it set loose and what was locked are said plainly (\(frozenText))")
         let notesRead = Incident(id: "n", time: "", severity: "critical", rule: "guarded-file", title: "", detail: "", pid: 1, pgid: 1, scope: "", exe: "/tmp/x", team: "",
                              platform: false, target: Paths.home.path + "/Library/Group Containers/group.com.apple.notes/NoteStore.sqlite", action: "frozen")
         check(Storyline.outcome(notesRead).contains("Notes database") && Storyline.layer(notesRead) == "Guarded file", "a guarded file's outcome names what it went for")
