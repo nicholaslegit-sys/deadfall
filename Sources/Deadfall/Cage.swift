@@ -453,9 +453,9 @@ struct CageView: View {
 
     private func request(_ r: FakeInternet.Request) -> some View {
         HStack(spacing: 8) {
-            Text(r.method).font(.caption.monospaced().weight(.semibold))
+            Text(r.method).font(.caption.monospaced().weight(.semibold)).fontDesign(.monospaced)
                 .foregroundStyle(r.sent.isEmpty ? Color.secondary : Palette.rust).frame(width: 64, alignment: .leading)
-            Text(r.url).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+            Text(r.url).font(.caption.monospaced()).fontDesign(.monospaced).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             Spacer(minLength: 8)
             if !r.sent.isEmpty {
                 Text("sent " + r.sent.count.formatted(.byteCount(style: .file))).font(.caption).foregroundStyle(Palette.rust)

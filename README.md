@@ -59,6 +59,8 @@ Mac malware stopped trying to break your computer a while ago. Now it wants what
 | **[How it defends itself](docs/security-model.md)** | Root-owned app, tamper alarms, frozen stays frozen, an optional Touch ID lock, and an honest list of what it can't do yet. |
 | **[Privacy](docs/privacy.md)** | The two opt-in switches, word for word what each one sends, and what the collector keeps. |
 
+Five themes print the app in different inks and type, each with a light and a dark print: Linocut (the icon's own), Cyanotype, Trail camera, Ranger station and Graphite. Open them from the palette button at the top of the sidebar, Deadfall › Themes…, or Settings › General.
+
 ## Catches worldwide
 
 Macs that share their counts feed the **[threat map](https://nicholaslegit-sys.github.io/deadfall/)**: threats caught each day and the tripwires they sprang, by country and kind, and nothing finer. Sharing is off until you turn it on, and the map is rebuilt every hour.

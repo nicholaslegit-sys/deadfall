@@ -42,6 +42,11 @@ struct DeadfallApp: App {
             SettingsView().environment(model)
         }
 
+        Window("Themes", id: "themes") {
+            ThemesView().printed()
+        }
+        .windowResizability(.contentSize)
+
         MenuBarExtra {
             MenuBarPanel().environment(model)
         } label: {
@@ -228,6 +233,7 @@ struct WelcomeCommand: Commands {
     @Environment(\.openWindow) private var openWindow
     var body: some Commands {
         CommandGroup(before: .help) { Button("Welcome to Deadfall") { openWindow(id: "welcome") } }
+        CommandGroup(after: .appSettings) { Button("Themes…") { openWindow(id: "themes") } }
     }
 }
 
@@ -275,6 +281,7 @@ struct RootView: View {
 /// off from it by an ink rule. The selected item is a block of ink that slides from item to item.
 struct MainMenu: View {
     @Environment(AppModel.self) private var model
+    @Environment(\.openWindow) private var openWindow
     @Namespace private var highlight
 
     static let sections: [(title: String?, items: [SidebarItem])] = [
@@ -290,6 +297,10 @@ struct MainMenu: View {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 36, height: 36)
                     .accessibilityHidden(true)
                 Text("Deadfall").font(.display(21)).tracking(-0.4)
+                Spacer(minLength: 0)
+                Button { openWindow(id: "themes") } label: { Image(systemName: "paintpalette").font(.system(size: 15, weight: .semibold)) }
+                    .buttonStyle(.plain).foregroundStyle(Palette.slateInk)
+                    .help("Themes").accessibilityLabel("Themes")
             }
             .padding(.horizontal, 8)
             .padding(.top, 46)
@@ -1076,6 +1087,17 @@ enum SelfTest {
         check(signature(of: calculator) == .apple, "Calculator is Apple's (got: \(signature(of: calculator)))")
         let calc = Analysis.inspect(calculator, deep: true).signer
         check(calc == .apple, "analysis calls Calculator Apple's (got: \(calc))")
+
+        // Every theme's type is readable on its own paper, in both prints and with Increase Contrast.
+        for t in Theme.allCases {
+            for (print, i) in [("light", t.inks.light), ("dark", t.inks.dark)] {
+                for (role, ink) in [("ink", i.ink), ("quiet type", i.slateInk), ("alarm", i.rust), ("quiet type, more contrast", i.slateInkContrast)] {
+                    let c = Theme.contrast(ink, i.paper), deep = Theme.contrast(ink, i.paperDeep)
+                    check(min(c, deep) >= 4.5, "\(t.name)'s \(role) is readable on its \(print) paper (\(String(format: "%.1f", min(c, deep))):1)")
+                }
+                check(Theme.contrast(i.paper, i.ink) >= 7, "\(t.name)'s \(print) buttons print paper on ink at 7:1 or better")
+            }
+        }
 
         // The inspector: Mach-O load commands, the part tree, and the dylib hijack check.
         let ls = Inspector.machO(URL(fileURLWithPath: "/bin/ls"))

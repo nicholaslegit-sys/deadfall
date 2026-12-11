@@ -282,7 +282,7 @@ struct AnalyzeView: View {
                         IconTile(symbol: "number", tone: .ink, size: 32)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(h.label).font(.headline)
-                            Text(h.sha).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                            Text(h.sha).font(.caption.monospaced()).fontDesign(.monospaced).foregroundStyle(.secondary).textSelection(.enabled)
                             VTLookup(path: h.path, sha: h.sha)
                         }
                         Spacer(minLength: 0)
@@ -360,7 +360,7 @@ struct AnalyzeView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.callout.weight(.semibold)).foregroundStyle(color ?? .primary)
                 ForEach(Array(items.prefix(8).enumerated()), id: \.offset) { _, s in
-                    Text(s).font(.caption.monospaced()).foregroundStyle(color ?? .secondary).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
+                    Text(s).font(.caption.monospaced()).fontDesign(.monospaced).foregroundStyle(color ?? .secondary).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
                 }
                 if items.count > 8 { Text("and \(items.count - 8) more").font(.caption).foregroundStyle(.tertiary) }
             }

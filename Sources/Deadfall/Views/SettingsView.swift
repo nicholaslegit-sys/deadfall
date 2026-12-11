@@ -351,7 +351,7 @@ private struct CanarySheet: View {
             Link("Make a free one at canarytokens.org", destination: URL(string: "https://canarytokens.org/generate")!)
             Text("Choose \(decoy.content == .aws ? "AWS API key" : "Kubeconfig"), then paste what it gives you here.").font(.callout).foregroundStyle(.secondary)
             TextEditor(text: $text)
-                .font(.callout.monospaced())
+                .font(.callout.monospaced()).fontDesign(.monospaced)
                 .frame(height: 180)
                 .scrollContentBackground(.hidden)
                 .padding(6)
@@ -479,6 +479,7 @@ private struct GeneralSettings: View {
     let locked: Bool
     @Environment(AppModel.self) private var model
     @AppStorage(Look.key) private var look = Look.system
+    @Environment(\.openWindow) private var openWindow
     var body: some View {
         @Bindable var s = model.scanner
         @Bindable var pv = model.privacy
@@ -490,8 +491,14 @@ private struct GeneralSettings: View {
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: look) { _, new in Look.apply(new) }
+                LabeledContent("Theme") {
+                    HStack {
+                        Text(ThemeState.shared.theme.name)
+                        Button("Choose a theme…") { openWindow(id: "themes") }.buttonStyle(.outlined)
+                    }
+                }
             } footer: {
-                Text("Light and dark are the same two-block print; System follows your Mac.").foregroundStyle(.secondary)
+                Text("Every theme has a light and a dark print; System follows your Mac.").foregroundStyle(.secondary)
             }
             Section("Scanning") {
                 Toggle("Quick scan and update threat intel every day", isOn: Binding(

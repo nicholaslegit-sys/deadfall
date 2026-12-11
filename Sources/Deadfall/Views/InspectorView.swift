@@ -28,15 +28,10 @@ struct InspectorView: View {
             Divider()
             if let root {
                 HSplitView {
-                    List([root], children: \.children, selection: $selected) { p in
-                        HStack(spacing: 8) {
-                            Image(nsImage: NSWorkspace.shared.icon(forFile: p.url.path)).resizable().frame(width: 18, height: 18)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(p.name).lineLimit(1).truncationMode(.middle)
-                                Text(p.kind).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .help(p.url.path)
+                    // The app itself, then its parts one level open, so they show without a click.
+                    List(selection: $selected) {
+                        row(root)
+                        OutlineGroup(root.children ?? [], children: \.children) { row($0) }
                     }
                     .scrollContentBackground(.hidden)
                     .frame(minWidth: 240, idealWidth: 290, maxWidth: 380)
@@ -73,6 +68,18 @@ struct InspectorView: View {
                 return d
             }.value
         }
+    }
+
+    private func row(_ p: Inspector.Part) -> some View {
+        HStack(spacing: 8) {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: p.url.path)).resizable().frame(width: 18, height: 18)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(p.name).lineLimit(1).truncationMode(.middle)
+                Text(p.kind).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .help(p.url.path)
+        .tag(p.id)
     }
 
     @ViewBuilder private func pane(_ p: Inspector.Part, _ d: Inspector.Details) -> some View {
@@ -121,7 +128,7 @@ struct InspectorView: View {
                         Text((l.name as NSString).lastPathComponent).foregroundStyle(l.path == nil ? Palette.rust : Palette.ink)
                         if l.weak { Text("optional").font(.caption).foregroundStyle(.secondary) }
                         Spacer(minLength: 8)
-                        Text(l.path ?? l.name).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
+                        Text(l.path ?? l.name).font(.caption.monospaced()).fontDesign(.monospaced).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
                     }
                     .padding(.vertical, 5)
                     .help(l.path ?? "Not found: \(l.name)")
@@ -135,8 +142,8 @@ struct InspectorView: View {
                 ForEach(c.entitlements.keys.sorted(), id: \.self) { key in
                     let risk = Analysis.risky.first { $0.key == key }?.phrase
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(key).font(.callout.monospaced()).textSelection(.enabled)
-                        Text(describe(c.entitlements[key] ?? "")).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                        Text(key).font(.callout.monospaced()).fontDesign(.monospaced).textSelection(.enabled)
+                        Text(describe(c.entitlements[key] ?? "")).font(.caption.monospaced()).fontDesign(.monospaced).foregroundStyle(.secondary).textSelection(.enabled)
                         if let risk { Text(risk).font(.caption.weight(.semibold)).foregroundStyle(Palette.rust) }
                     }
                     .padding(.vertical, 5)

@@ -313,7 +313,7 @@ struct SentText: View {
     init(_ text: String, height: CGFloat = 220) { self.text = text; self.height = height }
     var body: some View {
         ScrollView {
-            Text(text).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            Text(text).font(.callout.monospaced()).fontDesign(.monospaced).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(height: min(height, CGFloat(text.split(separator: "\n").count) * 17 + 8))
         .padding(8)

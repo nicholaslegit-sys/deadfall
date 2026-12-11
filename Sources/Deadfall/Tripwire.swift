@@ -276,7 +276,7 @@ private struct AlarmView: View {
                     .printIn(1)
                 Text(incident.detail).font(.title3).multilineTextAlignment(.center).frame(maxWidth: 720).printIn(2)
                 if !incident.exe.isEmpty {
-                    Text(incident.exe).font(.callout.monospaced()).textSelection(.enabled)
+                    Text(incident.exe).font(.callout.monospaced()).fontDesign(.monospaced).textSelection(.enabled)
                 }
                 if story {
                     StoryChain(incident: incident).padding(20).frame(maxWidth: 900)

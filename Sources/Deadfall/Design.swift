@@ -9,20 +9,20 @@ import AppKit
 /// In dark mode the same blocks are printed on black paper: ink and paper swap, slate goes a shade deeper so paper-coloured
 /// type stays readable on it, and rust is lifted to keep its contrast. With Increase Contrast on, the quiet colours darken.
 enum Palette {
-    static let paper = tone(light: 0xEDEAE2, dark: 0x1B1B1F)
+    static var paper: Color { now.paper }
     /// Hover, pressed and filled-in areas: paper pressed a little harder.
-    static let paperDeep = tone(light: 0xE1DCCF, dark: 0x28282E)
-    static let ink = tone(light: 0x1B1B1F, dark: 0xEDEAE2)
+    static var paperDeep: Color { now.paperDeep }
+    static var ink: Color { now.ink }
     /// The colour block: marks, fills and the off-register shadow, never small text.
-    static let slate = tone(light: 0x7A95A3, dark: 0x4A5D68)
-    /// Slate cut deep enough for text: 5.7:1 on paper, 5.4:1 on black paper.
-    static let slateInk = tone(light: 0x4A5D68, dark: 0x7A95A3, lightContrast: 0x2E3B43, darkContrast: 0xA9BCC6)
+    static var slate: Color { now.slate }
+    /// Slate cut deep enough for text: at least 4.5:1 on paper in every theme (the self-test checks).
+    static var slateInk: Color { now.slateInk }
     /// Hairlines between rows.
-    static let rule = tone(light: 0xD3CDC0, dark: 0x3A3A41, lightContrast: 0x8F8879, darkContrast: 0x6A6A72)
-    /// Alarms and tripwires: 4.9:1 on paper; 4.7:1 on black paper.
-    static let rust = tone(light: 0xB23A2E, dark: 0xD9604F)
+    static var rule: Color { now.rule }
+    /// Alarms and tripwires: at least 4.5:1 on paper in every theme.
+    static var rust: Color { now.rust }
     /// What system controls (switches, checkboxes, progress) are drawn in.
-    static let control = tone(light: 0x1B1B1F, dark: 0x7A95A3)
+    static var control: Color { now.control }
     /// How far the second block sits off register.
     static let off: CGFloat = 3
 
@@ -35,19 +35,166 @@ enum Palette {
         Color(red: Double(v >> 16 & 255) / 255, green: Double(v >> 8 & 255) / 255, blue: Double(v & 255) / 255)
     }
 
-    private static func tone(light: UInt32, dark: UInt32, lightContrast: UInt32? = nil, darkContrast: UInt32? = nil) -> Color {
-        func ns(_ v: UInt32) -> NSColor {
-            NSColor(srgbRed: CGFloat(v >> 16 & 255) / 255, green: CGFloat(v >> 8 & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
-        }
-        return Color(nsColor: NSColor(name: nil) { a in
-            switch a.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
-            case .darkAqua: ns(dark)
-            case .accessibilityHighContrastDarkAqua: ns(darkContrast ?? dark)
-            case .accessibilityHighContrastAqua: ns(lightContrast ?? light)
-            default: ns(light)
-            }
-        })
+    private static var now: Theme.Colors { Theme.current.colors }
+}
+
+// MARK: - Themes
+
+/// What the print is printed with: its inks and its type. Linocut is the icon's own; the others keep the same two-block
+/// print, so every page, mark and button works the same, and change only the colours and the letters. Each theme has a
+/// light and a dark print, and Increase Contrast swaps in deeper quiet colours.
+enum Theme: String, CaseIterable, Identifiable {
+    case linocut, cyanotype, trailCamera, ranger, graphite
+    var id: Self { self }
+    static let key = "theme"
+    /// Read by every colour and font as it's drawn. Change it through `ThemeState`, which reprints the windows.
+    nonisolated(unsafe) static var current = Theme(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .linocut
+
+    struct Inks {
+        var paper, paperDeep, ink, slate, slateInk, rule, rust, control: UInt32
+        var slateInkContrast, ruleContrast: UInt32       // with Increase Contrast on
     }
+
+    var name: String {
+        switch self {
+        case .linocut: "Linocut"
+        case .cyanotype: "Cyanotype"
+        case .trailCamera: "Trail camera"
+        case .ranger: "Ranger station"
+        case .graphite: "Graphite"
+        }
+    }
+
+    var blurb: String {
+        switch self {
+        case .linocut: "The icon's own print: ink and slate on paper, with rust kept for the snap of the trap."
+        case .cyanotype: "A sun print, like the plans for a trap: Prussian blue, white line, safety orange for alarms."
+        case .trailCamera: "What a camera strapped to a tree sees at night: infrared greys, a timestamp's type and the red recording light."
+        case .ranger: "Routed wood and trail-map greens, lettered like a park sign."
+        case .graphite: "Quiet greys and soft, rounded type, for when you'd rather not notice the app."
+        }
+    }
+
+    /// The typefaces, by the names macOS gives them.
+    var fonts: (headings: String, text: String) {
+        switch self {
+        case .linocut: ("SF Pro Heavy", "SF Pro")
+        case .cyanotype: ("Avenir Next Condensed", "SF Pro")
+        case .trailCamera: ("SF Mono", "SF Pro")
+        case .ranger: ("Rockwell", "New York")
+        case .graphite: ("SF Pro Rounded", "SF Pro Rounded")
+        }
+    }
+
+    /// Body text, labels and controls.
+    var design: Font.Design {
+        switch self {
+        case .ranger: .serif
+        case .graphite: .rounded
+        default: .default
+        }
+    }
+
+    /// The design of the headline type. It's set as well as the font itself, since a design set on a window wins over a font's own.
+    var headingDesign: Font.Design {
+        switch self {
+        case .trailCamera: .monospaced
+        case .graphite: .rounded
+        default: .default
+        }
+    }
+
+    /// Headlines and big numbers.
+    func display(_ size: CGFloat, _ weight: Font.Weight = .heavy) -> Font {
+        switch self {
+        case .linocut: .system(size: size, weight: weight)
+        case .cyanotype: .custom("Avenir Next Condensed", size: size * 1.08).weight(weight)
+        case .trailCamera: .system(size: size * 0.92, weight: weight, design: .monospaced)
+        case .ranger: .custom("Rockwell", size: size).weight(.bold)
+        case .graphite: .system(size: size, weight: weight, design: .rounded)
+        }
+    }
+
+    var inks: (light: Inks, dark: Inks) {
+        switch self {
+        case .linocut: (
+            Inks(paper: 0xEDEAE2, paperDeep: 0xE1DCCF, ink: 0x1B1B1F, slate: 0x7A95A3, slateInk: 0x4A5D68, rule: 0xD3CDC0,
+                 rust: 0xAA372C, control: 0x1B1B1F, slateInkContrast: 0x2E3B43, ruleContrast: 0x8F8879),
+            Inks(paper: 0x1B1B1F, paperDeep: 0x28282E, ink: 0xEDEAE2, slate: 0x4A5D68, slateInk: 0x7A95A3, rule: 0x3A3A41,
+                 rust: 0xDD7162, control: 0x7A95A3, slateInkContrast: 0xA9BCC6, ruleContrast: 0x6A6A72))
+        case .cyanotype: (
+            Inks(paper: 0xE8EEF1, paperDeep: 0xDAE3E8, ink: 0x12355B, slate: 0x8DB2C8, slateInk: 0x2F5F80, rule: 0xC4D2DA,
+                 rust: 0xB33909, control: 0x12355B, slateInkContrast: 0x1D4767, ruleContrast: 0x7F97A7),
+            Inks(paper: 0x0E2C4E, paperDeep: 0x16395F, ink: 0xEAF2F7, slate: 0x2C5A86, slateInk: 0x9EC3DB, rule: 0x274B72,
+                 rust: 0xFF8A4C, control: 0x9EC3DB, slateInkContrast: 0xC4DBEA, ruleContrast: 0x4D7299))
+        case .trailCamera: (
+            Inks(paper: 0xDCDED9, paperDeep: 0xCDD0CA, ink: 0x141614, slate: 0x9BA49B, slateInk: 0x48514A, rule: 0xBDC1BA,
+                 rust: 0xAC1B14, control: 0x141614, slateInkContrast: 0x2F3631, ruleContrast: 0x838A82),
+            Inks(paper: 0x111412, paperDeep: 0x1B201C, ink: 0xD8DFD5, slate: 0x3D4A41, slateInk: 0x95A698, rule: 0x2A322C,
+                 rust: 0xFF4D40, control: 0x95A698, slateInkContrast: 0xBCCBBE, ruleContrast: 0x56625A))
+        case .ranger: (
+            Inks(paper: 0xE3E7D6, paperDeep: 0xD5DBC4, ink: 0x2B2118, slate: 0xA2B089, slateInk: 0x4D5C38, rule: 0xC4CBB1,
+                 rust: 0xA3301B, control: 0x2B2118, slateInkContrast: 0x364127, ruleContrast: 0x868D74),
+            Inks(paper: 0x37281D, paperDeep: 0x443326, ink: 0xF2E8CC, slate: 0x5D6A43, slateInk: 0xC3C99B, rule: 0x4D3A2B,
+                 rust: 0xF2815A, control: 0xC3C99B, slateInkContrast: 0xDCE0BE, ruleContrast: 0x75604C))
+        case .graphite: (
+            Inks(paper: 0xF3F3F1, paperDeep: 0xE7E7E4, ink: 0x1C1C1E, slate: 0xA9AEB5, slateInk: 0x52585F, rule: 0xD9D9D5,
+                 rust: 0xC42B27, control: 0x1C1C1E, slateInkContrast: 0x363B41, ruleContrast: 0x8E8E89),
+            Inks(paper: 0x161618, paperDeep: 0x222225, ink: 0xECECEE, slate: 0x484D54, slateInk: 0xA2A8AF, rule: 0x333338,
+                 rust: 0xF2625C, control: 0xA2A8AF, slateInkContrast: 0xC6CBD1, ruleContrast: 0x66666C))
+        }
+    }
+
+    /// One of the theme's inks as it prints in light or dark, for the previews.
+    func swatch(_ k: KeyPath<Inks, UInt32>, dark: Bool) -> Color { Palette.rgb((dark ? inks.dark : inks.light)[keyPath: k]) }
+
+    /// WCAG contrast between two inks, for the self-test.
+    static func contrast(_ a: UInt32, _ b: UInt32) -> Double {
+        func lum(_ v: UInt32) -> Double {
+            [v >> 16 & 255, v >> 8 & 255, v & 255].map { c -> Double in
+                let s = Double(c) / 255
+                return s <= 0.03928 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
+            }.enumerated().reduce(0) { $0 + [0.2126, 0.7152, 0.0722][$1.offset] * $1.element }
+        }
+        let (x, y) = (lum(a), lum(b))
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+
+    struct Colors {
+        let paper, paperDeep, ink, slate, slateInk, rule, rust, control: Color
+        init(_ t: Theme) {
+            func tone(_ k: KeyPath<Inks, UInt32>, _ hc: KeyPath<Inks, UInt32>? = nil) -> Color {
+                let (light, dark) = t.inks
+                func ns(_ v: UInt32) -> NSColor {
+                    NSColor(srgbRed: CGFloat(v >> 16 & 255) / 255, green: CGFloat(v >> 8 & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
+                }
+                return Color(nsColor: NSColor(name: nil) { a in
+                    switch a.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
+                    case .darkAqua: ns(dark[keyPath: k])
+                    case .accessibilityHighContrastDarkAqua: ns(dark[keyPath: hc ?? k])
+                    case .accessibilityHighContrastAqua: ns(light[keyPath: hc ?? k])
+                    default: ns(light[keyPath: k])
+                    }
+                })
+            }
+            (paper, paperDeep, ink, slate, slateInk, rule, rust, control) =
+                (tone(\.paper), tone(\.paperDeep), tone(\.ink), tone(\.slate), tone(\.slateInk, \.slateInkContrast),
+                 tone(\.rule, \.ruleContrast), tone(\.rust), tone(\.control))
+        }
+    }
+    /// Made once per theme, so a colour stays the same value from one redraw to the next.
+    private static let made = Dictionary(uniqueKeysWithValues: allCases.map { ($0, Colors($0)) })
+    var colors: Colors { Self.made[self]! }
+}
+
+/// The theme in use. Changing it reprints every window (`printed()` rebuilds what's under it).
+@Observable @MainActor
+final class ThemeState {
+    static let shared = ThemeState()
+    var theme = Theme.current {
+        didSet { Theme.current = theme; if save { UserDefaults.standard.set(theme.rawValue, forKey: Theme.key) } }
+    }
+    @ObservationIgnored var save = true
 }
 
 /// Light print, dark print, or whichever the Mac is using. Set on the whole app, so every window, sheet and the menu bar
@@ -89,8 +236,8 @@ enum Tone: Equatable {
 }
 
 extension Font {
-    /// The heavy sans of the masthead: headlines and big numbers.
-    static func display(_ size: CGFloat, _ weight: Font.Weight = .heavy) -> Font { .system(size: size, weight: weight) }
+    /// The theme's heading type: headlines and big numbers.
+    static func display(_ size: CGFloat, _ weight: Font.Weight = .heavy) -> Font { Theme.current.display(size, weight) }
 }
 
 extension View {
@@ -108,11 +255,20 @@ extension View {
     /// Comes up onto the page a moment after what's `order` places before it. Just there, with Reduce Motion.
     func printIn(_ order: Int = 0) -> some View { modifier(PrintIn(order: order)) }
 
-    /// A window or sheet printed on paper: grain behind, ink type, slate for what's secondary, controls in ink.
-    func printed() -> some View {
-        foregroundStyle(Palette.ink, Palette.slateInk, Palette.slateInk)
+    /// A window or sheet printed on paper in the theme's inks and type: grain behind, ink type, slate for what's
+    /// secondary, controls in ink. A new theme reprints all of it.
+    func printed() -> some View { modifier(Printed()) }
+}
+
+struct Printed: ViewModifier {
+    func body(content: Content) -> some View {
+        let theme = ThemeState.shared.theme
+        content
+            .id(theme)
+            .fontDesign(theme.design == .default ? nil : theme.design)     // a design set here overrides every font's own
+            .foregroundStyle(Palette.ink, Palette.slateInk, Palette.slateInk)
             .tint(Palette.control)
-            .background { PaperBackground() }
+            .background { PaperBackground().id(theme) }     // it takes no inputs, so it'd keep the old paper
     }
 }
 
