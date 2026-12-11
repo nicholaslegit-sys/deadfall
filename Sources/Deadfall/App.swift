@@ -1101,7 +1101,8 @@ enum SelfTest {
         let lines = Protection.installLines(app: "/Applications/Deadfall.app", helper: "/Applications/Deadfall.app/Contents/Resources/deadfalld",
                                             plist: Data("p".utf8), settings: Data("s".utf8), requirement: "R1", appRequirement: "R2")
         func at(_ prefix: String) -> Int { lines.firstIndex { $0.hasPrefix(prefix) } ?? -1 }
-        let order = [at(": > "), at("chown -R root:wheel '/Applications/Deadfall.app'"), at("/usr/bin/codesign --verify --strict -R='R2'"), at("install -m 755"),
+        let order = [at(": > "), at("chown -R root:wheel '/Applications/Deadfall.app'"), at("/usr/bin/codesign --verify --strict -R='R2'"),
+                     at("[ -d '/Library/PrivilegedHelperTools' ] || install -d -m 1755 -o root -g wheel '/Library/PrivilegedHelperTools'"), at("install -m 755"),
                      at("/usr/bin/codesign --verify --strict -R='R1'"), at("printf '%s' '\(Data("s".utf8).base64EncodedString())'"), at("launchctl bootstrap")]
         check(order.allSatisfy { $0 > 0 } && order == order.sorted() && lines.last == "rm -f " + shellQuote(Paths.applying.path)
               && lines[0] == "set -e" && lines[1].hasPrefix("mkdir -p ") && order[0] == 2 && at("chmod -R -N") == order[1] + 1

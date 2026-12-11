@@ -647,6 +647,7 @@ final class Protection {
     nonisolated static func installLines(app: String, helper: String, plist: Data, settings: Data, requirement: String, appRequirement: String) -> [String] {
         let dir = shellQuote(Paths.systemSupport.path), incidents = shellQuote(Paths.incidents.path)
         let marker = shellQuote(Paths.applying.path), copy = shellQuote(Paths.rootSettings.path), bundle = shellQuote(app)
+        let tools = shellQuote((Paths.daemonBinary as NSString).deletingLastPathComponent)
         var lines = [
             "set -e",
             // From the marker on, the helper knows this script is you, not malware changing Deadfall's pieces.
@@ -665,6 +666,8 @@ final class Protection {
         return lines + [
             "if [ -L \(incidents) ]; then rm -f \(incidents); fi",
             "touch \(incidents)", "chown root:wheel \(incidents)", "chmod 644 \(incidents)",
+            // A Mac that has never had a privileged helper has no folder for one yet. One that has keeps it as it is.
+            "[ -d \(tools) ] || install -d -m 1755 -o root -g wheel \(tools)",
             // Copy first, then verify the root-owned copy: nothing can change it after the check.
             "install -m 755 -o root -g wheel \(shellQuote(helper)) \(Paths.daemonBinary)",
             "/usr/bin/codesign --verify --strict -R=\(shellQuote(requirement)) \(Paths.daemonBinary) || { rm -f \(Paths.daemonBinary) \(marker); echo 'The helper failed its signature check and was not installed.' >&2; exit 1; }",
