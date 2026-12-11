@@ -44,7 +44,7 @@ struct RealtimeView: View {
             HStack(spacing: 10) {
                 switch p.state {
                 case .off:
-                    Button("Turn on real-time protection") { Task { await p.turnOn() } }.buttonStyle(.inked)
+                    Button("Turn on real-time protection") { Task { await p.turnOn() } }.buttonStyle(.inked).disabled(Protection.misplaced() != nil)
                 case .failed:
                     Button("Restart the helper") { Task { await p.restartHelper() } }.buttonStyle(.inked)
                     Button("Turn off") { confirmingOff = true }.buttonStyle(.outlined)
@@ -56,6 +56,7 @@ struct RealtimeView: View {
             }
             .disabled(p.busy)
             if let m = p.message { Text(m).foregroundStyle(Palette.rust) }
+            else if p.state == .off, let why = Protection.misplaced() { Text(why).foregroundStyle(Palette.rust) }
             if let w = p.warning { Label(w, systemImage: "exclamationmark.shield.fill").foregroundStyle(Palette.ink) }
             if p.needsApply {
                 Ledger {
@@ -227,7 +228,7 @@ struct RealtimeView: View {
                               value: d.conflicts ? "That app is installed now, so this decoy could catch it. Remove it."
                                      : d.shown) {
                         if d.conflicts && exists {
-                            Button("Remove") { d.remove() }.buttonStyle(.outlined)
+                            Button("Remove") { Task { await p.removeDecoy(d) } }.buttonStyle(.outlined).disabled(p.busy)
                         } else {
                             Text(exists ? "Set" : "Not set").foregroundStyle(.secondary)
                         }

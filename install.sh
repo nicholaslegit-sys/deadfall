@@ -159,7 +159,7 @@ ART
 
 armed() {
   printf '\n  %s╟' "$RED"; wire 27; printf '%s armed %s' "$PAPER" "$RED"; wire 28; printf '╢%s\n' "$OFF"
-  printf '  Deadfall %s is installed and watching. Its welcome window walks you through the rest.\n\n' "$VERSION"
+  printf '  Deadfall %s is installed. Protection starts once its helper has Full Disk Access: the welcome window walks you through it.\n\n' "$VERSION"
 }
 
 main "$@"

@@ -469,6 +469,19 @@ func familySelftest(_ e: Engine) {
     precondition(running(bystander), "but never a process that was given a recorded number later")
     kill(bystander, SIGKILL); _ = reap(bystander)
 
+    // A group whose first program exited before the freeze (curl, in curl … | bash) is still frozen while anything is left in
+    // it, so the timer that ends an unanswered catch still ends it
+    let sh = Process()
+    sh.executableURL = URL(fileURLWithPath: "/bin/sh")
+    sh.arguments = ["-c", "/bin/sleep 30 </dev/null >/dev/null 2>&1 & exit 0"]
+    precondition((try? sh.run()) != nil, "a test group starts")
+    sh.waitUntilExit()
+    let leaderless = sh.processIdentifier
+    precondition(killpg(leaderless, SIGSTOP) == 0 && soon { stillHeld("group", leaderless) } && !stillFrozen(leaderless),
+                 "a frozen group whose first program already exited still counts as frozen")
+    killpg(leaderless, SIGKILL)
+    precondition(soon { !stillHeld("group", leaderless) }, "and not once it's ended")
+
     // A program that deleted its own file is frozen all the same
     let dir = String(cString: realpath(NSTemporaryDirectory(), nil)) + "/deadfalld-family-\(getpid())"   // realpath keeps /private
     try? FileManager.default.removeItem(atPath: dir)

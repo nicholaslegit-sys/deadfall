@@ -45,7 +45,7 @@ final class Cage {
         var detail: String {
             switch self {
             case .fake: "Every web request gets a harmless made-up answer and is listed here, with what the app tried to send. Nothing leaves this Mac."
-            case .cut: "The app can't reach anything, so even trash never leaves this Mac."
+            case .cut: "The sandbox blocks every connection the app makes itself, and it can't look up a web address."
             case .tor: "The app's traffic really leaves this Mac, through Tor, and every request is listed here. Sites see a Tor address, not yours. Secure (https) traffic stays encrypted; plain http can be read by the Tor relay it leaves from. .onion sites work. Most Mac apps ignore proxy settings, so in this mode and the fake one they get no internet at all; it works for scripts and command-line tools."
             case .real: "For apps that must go online. Whatever it sends really leaves this Mac, though your real home, keychain and keys stay walled off."
             }
@@ -90,12 +90,21 @@ final class Cage {
     init() {
         try? FileManager.default.removeItem(at: Paths.support.appending(path: "Cage"))     // before .noindex
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
-        // Limit: a crash skips this; tor still exits by itself, but an idle `log stream` waits for logout.
+        // Limit: a crash skips this; tor still exits by itself, but an idle `log stream` and the caged apps live on.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.sessions.forEach { $0.watch?.terminate() }
+                self?.endAll()
                 Tor.shared.stop()
             }
+        }
+    }
+
+    /// Ends every caged app still running, everything it started, and what follows it. As Deadfall quits: a caged app
+    /// left behind would carry on with no one listing what it does, and its proxy gone.
+    func endAll() {
+        for s in sessions {
+            if s.running { killpg(s.pid, SIGKILL) }         // only while running: a finished group's number can be reused
+            s.watch?.terminate()
         }
     }
 
@@ -243,12 +252,19 @@ final class Cage {
         var rules = [
             "(version 1)",
             "(allow default)",
+            // Writes only into its own throwaway home: nothing planted where you'd run it later, such as a tool in
+            // /opt/homebrew/bin, an app in /Applications or a script in /tmp or /Users/Shared.
+            // /dev for terminals and /dev/null; /private/var/folders for the per-user caches every framework writes.
+            "(deny file-write* (subpath \"/\") \(tag))",
+            "(allow file-write* (subpath \"/dev\") (subpath \"/private/var/folders\"))",
             "(deny file-read* file-write* (subpath \(q(real(Paths.home.path)))) (subpath \"/Volumes\") (subpath \"/Library/Application Support/Deadfall\") \(tag))",
             "(allow file-read* file-write* (subpath \(q(real(home.path)))))",
             "(allow file-read* (subpath \(q(real(target.path)))))",
             "(deny process-exec \(blockedTools.map { "(literal \(q($0)))" }.joined(separator: " ")) \(tag))",
             "(deny mach-lookup (global-name \"com.apple.SecurityServer\") \(tag))",    // the keychain
             "(deny appleevent-send \(tag))",                                            // no driving Finder or Terminal
+            "(deny lsopen \(tag))",                                                     // no app or document opened outside the cage
+            "(deny job-creation \(tag))",                                               // no launchd job, which would run outside it
             ##"(deny network-outbound (remote unix-socket (path-regex #"^/private/(var/run|tmp)/com\.apple\.launchd\.[^/]+/")) \##(tag))"##,  // ssh-agent
         ]
         if internet != .real {
@@ -302,9 +318,11 @@ final class Cage {
         case _ where op.hasPrefix("file-read"): what = "read " + path
         case _ where op.hasPrefix("file-write"): what = "change " + path
         case "appleevent-send": what = "control another app"
+        case "lsopen": what = "open another app or document"
+        case "job-creation": what = "start a background job"
         default: what = target.isEmpty ? op : op + " " + target
         }
-        let serious = ["open your keychain", "use your SSH keys"].contains(what) || path.hasPrefix("~/Library/Keychains") || path.hasPrefix("~/.ssh")
+        let serious = ["open your keychain", "use your SSH keys", "start a background job"].contains(what) || path.hasPrefix("~/Library/Keychains") || path.hasPrefix("~/.ssh")
         return Blocked(what: what, count: m.1.flatMap { Int($0) } ?? 1, serious: serious)
     }
 
@@ -391,8 +409,8 @@ struct CageView: View {
             }
 
             SectionTitle(text: "What the cage stops", detail: "Reading your real browser passwords, cookies, keychain, wallets, keys and files. Using your SSH keys. Asking for your password with AppleScript, testing it with dscl, or using sudo. Controlling Finder or Terminal. Installing a startup item. Reaching the internet or looking up web addresses, unless you allow it. Each app's row lists what it tried and was stopped.")
-            SectionTitle(text: "What the fake internet and Tor see", detail: "Programs that use the web proxy setting, which covers curl, Python, Go and most scripts that steal and upload. Plain web requests are seen in full; for secure ones only the site's name. An app that ignores the proxy can't get online at all.")
-            SectionTitle(text: "What it can't stop", detail: "Apps you open outside the cage, and an app showing its own fake password window: Deadfall's tripwire and behavior rules cover both. It can still read files outside your home folder, such as in /Users/Shared and /tmp, and through Tor it could send them out. It can read your clipboard and ask macOS to open another app, which runs outside the cage.")
+            SectionTitle(text: "What the fake internet and Tor see", detail: "Programs that use the web proxy setting, which covers curl, Python, Go and most scripts that steal and upload. Plain web requests are seen in full; for secure ones only the site's name. An app that ignores the proxy can't make connections of its own.")
+            SectionTitle(text: "What it can't stop", detail: "Apps you open outside the cage. A fake password window the app draws itself: Deadfall catches the usual kind, a dialog shown by osascript or a script, not one drawn by the app. It can still read files outside your home folder, such as in /Users/Shared and /tmp, and through Tor it could send them out. It can read your clipboard.")
         }
         .onAppear { if cage.internet == .tor { Tor.shared.start() } }
     }

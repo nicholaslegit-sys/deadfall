@@ -62,7 +62,7 @@ enum Integrity {
         let mine = Analysis.inspect(app, deep: true)
         if case .broken = mine.signer { return Result(ok: false, what: "Its signature is broken, so there's nothing to compare.") }
         do {
-            let (data, r) = try await URLSession.shared.data(from: base.appending(path: "v\(version)/Deadfall-\(version).cdhash"))
+            let (data, r) = try await Telemetry.session.data(for: Telemetry.request(base.appending(path: "v\(version)/Deadfall-\(version).cdhash")))
             let published = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             guard (r as? HTTPURLResponse).map({ $0.statusCode == 200 }) ?? true, published.range(of: "^[0-9a-f]{40}$", options: .regularExpression) != nil else {
                 return Result(ok: false, what: "GitHub has no \(version) release to compare with. A build made on this Mac has none.")

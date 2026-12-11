@@ -1,0 +1,28 @@
+name: Question or idea
+description: Ask how something works, or suggest something Deadfall could do.
+labels: [question]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Found a way past Deadfall's protections? That's a security report, not a question. [Report it privately](https://github.com/nicholaslegit-sys/deadfall/security/advisories/new) and get credited for it.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Which is it?
+      options:
+        - A question
+        - An idea
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What would you like to know, or to see?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Deadfall version
+      description: From Deadfall › About Deadfall, if it's about the version you have.

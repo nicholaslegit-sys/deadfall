@@ -84,8 +84,14 @@ enum Engine {
     final class Cancel: @unchecked Sendable {
         private let lock = NSLock()
         private var flag = false
+        private var running: Process?
         var isSet: Bool { lock.withLock { flag } }
-        func set() { lock.withLock { flag = true } }
+        func set() { Self.end(lock.withLock { flag = true; return running }) }
+        /// The rule scanner running now (nil once it's done), ended by `set`: YARA or ClamAV over a big scan takes minutes.
+        func track(_ p: Process?) {
+            if lock.withLock({ running = p; return flag }) { Self.end(p) }       // stopped just before it started
+        }
+        private static func end(_ p: Process?) { if let p, p.isRunning { p.terminate() } }
     }
 
     /// Shared counters for the parallel walkers.
@@ -313,12 +319,14 @@ enum Engine {
         return list
     }
 
-    static func yaraScan(_ paths: [String], rules: ThreatDB.Compiled) -> [Finding] {
+    static func yaraScan(_ paths: [String], rules: ThreatDB.Compiled, cancel: Cancel) -> [Finding] {
         guard !paths.isEmpty else { return [] }
         let list = listFile(paths)
         defer { try? FileManager.default.removeItem(at: list) }
         let threads = String(ProcessInfo.processInfo.activeProcessorCount)
-        let r = sh(Paths.yara, ["-f", "-w", "-N", "-e", "-a", "20", "-p", threads, "--scan-list"] + rules.args + [list.path])
+        let r = sh(Paths.yara, ["-f", "-w", "-N", "-e", "-a", "20", "-p", threads, "--scan-list"] + rules.args + [list.path], started: cancel.track)
+        cancel.track(nil)
+        if cancel.isSet { return [] }          // stopped: its output may end mid-line, and the next scan checks these files again
         var out: [Finding] = []
         for line in r.out.split(separator: "\n") {
             guard let space = line.firstIndex(of: " ") else { continue }
@@ -331,11 +339,13 @@ enum Engine {
         return out
     }
 
-    static func clamScan(_ paths: [String]) -> [Finding] {
+    static func clamScan(_ paths: [String], cancel: Cancel) -> [Finding] {
         guard !paths.isEmpty, FileManager.default.isExecutableFile(atPath: Paths.clamscan) else { return [] }
         let list = listFile(paths)
         defer { try? FileManager.default.removeItem(at: list) }
-        let r = sh(Paths.clamscan, ["--no-summary", "-i", "--file-list=\(list.path)", "--max-filesize=200M", "--max-scansize=400M"])
+        let r = sh(Paths.clamscan, ["--no-summary", "-i", "--file-list=\(list.path)", "--max-filesize=200M", "--max-scansize=400M"], started: cancel.track)
+        cancel.track(nil)
+        if cancel.isSet { return [] }          // stopped: its output may end mid-line, and the next scan checks these files again
         return r.out.split(separator: "\n").compactMap { line in
             guard line.hasSuffix(" FOUND"), let colon = line.range(of: ": ", options: .backwards) else { return nil }
             let sig = String(line[colon.upperBound...].dropLast(6))
@@ -383,11 +393,11 @@ enum Engine {
         stats.phase = bySha.isEmpty ? "Checking fingerprints" : "Matching \(bySha.count.grouped) files against every rule set"
         progress(stats)
         var hits: [Finding] = []
-        if let compiled { hits += yaraScan(bySha.values.map { $0[0].path }, rules: compiled) }
+        if let compiled { hits += yaraScan(bySha.values.map { $0[0].path }, rules: compiled, cancel: cancel) }
         if !byShaClam.isEmpty && !cancel.isSet {
             stats.phase = "Running ClamAV"
             progress(stats)
-            hits += clamScan(byShaClam.values.map { $0[0].path })
+            hits += clamScan(byShaClam.values.map { $0[0].path }, cancel: cancel)
         }
         // Copy each verdict to every file with the same bytes.
         let shaOf = Dictionary(candidates.map { ($0.path, $0.sha) }, uniquingKeysWith: { a, _ in a })

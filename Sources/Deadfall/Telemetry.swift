@@ -198,21 +198,29 @@ final class Telemetry {
 
     // MARK: Sending
 
-    /// No cookies, cache or saved credentials, and no second try.
-    private static let session: URLSession = {
+    /// No cookies, cache or saved credentials, and no second try. Update checks and the tamper check use it too.
+    /// 15 seconds without a byte gives up; an update's package can take longer than that in all.
+    nonisolated static let session: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.httpCookieStorage = nil; c.httpShouldSetCookies = false; c.urlCache = nil; c.urlCredentialStorage = nil
-        c.timeoutIntervalForRequest = 15; c.timeoutIntervalForResource = 15
+        c.timeoutIntervalForRequest = 15; c.timeoutIntervalForResource = 600
         return URLSession(configuration: c)
     }()
 
-    /// The HTTP status, or nil with no answer. Accept-Language is fixed: URLSession would otherwise add your languages.
+    /// A request with fixed headers: URLSession would otherwise send the Darwin version and your languages.
+    nonisolated static func request(_ url: URL) -> URLRequest {
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        for (k, v) in ["User-Agent": "Deadfall/\(version)", "Accept-Language": "*"] { req.setValue(v, forHTTPHeaderField: k) }
+        return req
+    }
+
+    /// The HTTP status, or nil with no answer.
     private func post(_ path: String, _ body: Data) async -> Int? {
         guard let collector else { return nil }
-        var req = URLRequest(url: collector.appending(path: path), timeoutInterval: 15)
+        var req = Self.request(collector.appending(path: path))
         req.httpMethod = "POST"
         req.httpBody = body
-        for (k, v) in ["Content-Type": "application/json", "User-Agent": "Deadfall/\(Self.version)", "Accept-Language": "*"] { req.setValue(v, forHTTPHeaderField: k) }
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         return ((try? await Self.session.data(for: req))?.1 as? HTTPURLResponse)?.statusCode
     }
 

@@ -118,7 +118,8 @@ final class FakeInternet: @unchecked Sendable {
                 headers[line[..<i].lowercased()] = line[line.index(after: i)...].trimmingCharacters(in: .whitespaces)
             }
         }
-        let length = min(Int(headers["content-length"] ?? "") ?? 0, maxRequest)
+        // The caged app writes this header: a negative length would cut the body at -1 and crash Deadfall.
+        let length = min(max(Int(headers["content-length"] ?? "") ?? 0, 0), maxRequest)
         let body = buf[end.upperBound...]
         guard body.count >= length else { return nil }
         return Parsed(method: first.first?.uppercased() ?? "?", target: first.count > 1 ? first[1] : "/", headers: headers,

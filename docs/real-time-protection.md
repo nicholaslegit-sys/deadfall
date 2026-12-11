@@ -12,10 +12,16 @@ A root helper reads Apple's Endpoint Security stream through `eslogger`. It free
 - opens a decoy;
 - reads a guarded file without being its own app (see below);
 - reads a browser's password or cookie store without being that browser;
-- fakes a password prompt, tests a login password with `dscl`, or asks the keychain for a browser's Safe Storage key;
+- runs a command that fakes a password prompt (`osascript` showing a password dialog), tests a login password (`dscl … -authonly`), or asks the keychain for a browser's Safe Storage key (`security find-generic-password`);
 - or does one of nine other things AMOS-, Poseidon- and Banshee-style stealers do.
 
 You then choose: end it, or let it continue.
+
+Renaming, hard-linking or cloning a decoy, a guarded file or a browser's store, or a folder that holds one, counts as touching it, the same as opening it.
+
+The password prompt and Safe Storage catches go by the command that was run. An app that draws its own password window, or asks for the key through macOS's keychain functions instead of the `security` tool, isn't caught by them.
+
+One exception to freezing: when one of macOS's own background services, started by launchd from a system folder, opens a decoy, you get the alert but it isn't frozen. Something may have asked it to open the file, and freezing a system service can hang the Mac.
 
 ### What it set loose
 
@@ -35,28 +41,27 @@ Press How it happened on a catch, or on the red alert window:
 - The helper records this the moment it catches something, after the freeze. It never reads environment variables, and arguments that look like passwords, tokens or keys are saved as •••.
 - What it was about to do, said for that kind of catch, and a recovery checklist for it with links to Startup items, Quarantine and Scan. Deadfall remembers which steps you ticked for each catch.
 - Telegram and Obsidian reports carry the chain as text: names, signers and download addresses, never arguments.
-- With Telegram connected, Settings can also message you when the screen wakes while the Mac is locked, as Objective-See's DoNotDisturb does for lid openings. You get one each time you wake it yourself too, at most every five minutes.
 
 ## Catching it earlier
 
 The same helper also freezes and asks when:
 - **a new program from a download** runs: from Downloads, a downloaded disk image or the hidden copy macOS runs unmoved apps from, and either naming no developer or carrying one Apple never checked. A download that names no developer is also caught after you drag it to Applications or save it elsewhere. Letting it continue remembers that exact build by its code hash, and covers the helpers the app starts from inside itself. macOS asks for your password once so the helper learns it; cancel, and it's paused again the next time it opens. A download that was ended instead, at once or with no answer, offers **Allow this app**. Tripwire settings list the downloads you let run, each with Remove. Programs you build yourself aren't downloads.
 - **a shell runs a script from a downloaded disk image:** the "drag this into Terminal" trick.
-- **a downloaded script runs:** curl or wget piped into a shell, `bash -c "$(curl …)"`, base64 decoded into a shell, AppleScript's `do shell script` doing the same, `eval` or `source` of a download, or a file just fetched to /tmp, your temporary folder, ~/Library, ~/.cache or ~/.local being run. Official installers (Homebrew, rustup, Oh My Zsh, nvm, bun, Deno) are allowed by their exact address. A fetch and a shell that aren't plainly joined only alert.
+- **a downloaded script runs:** curl or wget piped into a shell (typed in a terminal, or written as one `sh -c` command), `bash -c "$(curl …)"`, base64 decoded into a shell, AppleScript's `do shell script` doing the same, `eval` or `source` of a download, or a file just fetched to /tmp, your temporary folder, ~/Library, ~/.cache or ~/.local being run. Official installers (Homebrew, rustup, Oh My Zsh, nvm, bun, Deno) are allowed by their exact address. A fetch and a shell that aren't plainly joined only alert.
 - **backups are deleted:** `tmutil delete`, `deletelocalsnapshots`, `thinlocalsnapshots`, `disable`, `disablelocal`, `removedestination`, `diskutil apfs deleteSnapshot`, or files deleted inside a Time Machine backup, by anything but you typing at a prompt (Terminal, iTerm2, tmux, VS Code, ssh), System Settings, or an app you trust.
 
 ## Tripwire settings (⌘,)
 
 - **Decoys:** 16 of them, grouped as browsers, wallets (Exodus, Electrum, Atomic, Ledger Live, Trezor Suite, Bitcoin Core), developer keys (AWS, SSH, Kubernetes, GitHub CLI, Google Cloud) and messaging (Telegram). Each has its own switch. A decoy stays off when its real app is on the Mac.
-- **Believable bait:** each Mac gets its own made-up person, with a name, email and sites, and decoys are backdated. Their dates move weekly so they look in use.
+- **Believable bait:** each Mac gets its own made-up person, with a name, email and sites, and decoys are backdated. Their dates move when Deadfall starts, once 7 days have passed since the last move, so they look in use.
 - **Your own bait:** place a passwords note, wallet file, SSH key, AWS keys or kubeconfig wherever you like.
 - **Canary keys:** paste a free canarytokens.org AWS key or kubeconfig as a decoy's content. You get an email if a thief tries it, even if it got past Deadfall.
 - **Decoy rewrites:** Deadfall writes each decoy beside its spot and renames it into place, so it never opens a decoy the helper watches.
 - **When something trips:** freeze and ask (the default), freeze then end it after N minutes with no answer, alert only, or end it at once.
-- **Alarm:** a notification, or a red alert window. It sits in the middle of the screen above your other windows without covering them; move it, or close it to decide later. One shows at a time: catches that come while it is open arrive as notifications and wait in the app. Either way, a catch plays the sound you pick: Deadfall's own (two soft bell strikes falling a tritone, played twice; gentle, but it doesn't sound like good news) or one of macOS's built-in alert sounds.
-- **Critical catches** (bait taken, a fake password prompt, ransomware) never hide behind Focus. If Apple grants Deadfall critical alerts (the `com.apple.developer.usernotifications.critical-alerts` entitlement), they arrive as critical alerts that break through Focus and mute. Until then they always get the red alert window, even when the alarm is set to a notification.
+- **Alarm:** a notification (the default), or a red alert window. A frozen catch's notification has End it and Let it continue buttons; clicking it opens the catch in Deadfall. The window sits in the middle of the screen above your other windows without covering them; move it, or close it to decide later. One shows at a time: catches that come while it is open arrive as notifications and wait in the app. Once it's closed, the next catch gets the window again. Either way, a catch plays the sound you pick: Deadfall's own (two soft bell strikes falling a tritone, played twice; gentle, but it doesn't sound like good news) or one of macOS's built-in alert sounds.
+- **Critical catches** (bait taken, a fake password prompt, ransomware) are marked Critical. They're ordinary notifications, so Focus can hold them back; they wait in the app either way. If Apple grants Deadfall critical alerts (the `com.apple.developer.usernotifications.critical-alerts` entitlement), they'll arrive as critical alerts that break through Focus and mute. Choose the red alert window if you'd rather a catch can't be missed.
 - **Learning mode:** alerts only for 24 hours. Alerts about decoys, guarded files and browser stores offer **Trust this app**.
-- **Trusted apps,** such as backup tools, may read decoys, browser stores and guarded files. Trust is pinned to the developer team that signed the app.
+- **Trusted apps,** such as backup tools, may read decoys, browser stores and guarded files. Trust is pinned to the developer team that signed the app. An app with no developer team, such as an unsigned or ad-hoc one, is trusted by its path alone, so whatever is at that path later is trusted too.
 - **Applying:** settings reach the root helper when you apply them, with one admin password prompt.
 
 ## Guarded files
@@ -71,9 +76,11 @@ Each guard applies only when that app is installed. You can guard any file or fo
 
 Apple's copy and script tools (`cp`, `osascript`, `curl`, `python3`…) count as outsiders, because stealers drive them.
 
+Browsers' password and cookie stores are held tighter. Only the browser itself, checked by who signed it, and Apple's own background services in system folders may read them. Every one of Apple's command-line tools in /bin and /usr/bin (`cp`, `cat`, `dd`, `head`, `sqlite3`, `python3`, `osascript`…) is caught there.
+
 ## Ransomware guard
 
-The same helper freezes any process that rewrites 8 or more files in Documents, Desktop, Pictures or iCloud Drive with ciphertext within 20 seconds. Ciphertext here means high entropy with no known file-format header. Zip-based documents, images, media, hidden folders and Apple's own services don't count.
+The same helper freezes any process that itself rewrites 8 or more files in Documents, Desktop, Pictures or iCloud Drive with ciphertext within 20 seconds. Each process is counted on its own. Ciphertext here means high entropy with no known file-format header. Files under 2 KB are too small to tell, so they don't count, and neither do zip-based documents, images, media, hidden folders or Apple's own services.
 
 ## Crypto miners
 
@@ -98,7 +105,8 @@ Clipper malware waits for you to copy a crypto address, then swaps in the attack
 
 ## Telling your other apps
 
-- **Other apps.** Settings › Apps connects three apps you may already use. Each is off until you set it up.
-  - **Shortcuts:** pick one of your shortcuts and it runs for every catch, with the details (title, program, rule, severity, action, date) as a JSON input it can read with Get Dictionary from Input. Text yourself, flash a light, log it anywhere.
-  - **Telegram:** make a bot with @BotFather, paste its token (kept in the keychain), send the bot `/start`, and every catch arrives as a message on your phone.
-  - **Obsidian:** pick a folder in your vault and each catch becomes a note with properties (date, program, rule, severity, action) you can sort and query.
+Settings › Apps connects three apps you may already use. Each is off until you set it up. They get catches of medium severity or higher. When more than three come at once, the rest arrive as one grouped message.
+- **Shortcuts:** pick one of your shortcuts and it runs for each catch, with the details (title, program, rule, severity, action, date) as a JSON input it can read with Get Dictionary from Input. Text yourself, flash a light, log it anywhere.
+- **Telegram:** make a bot with @BotFather, paste its token (kept in the keychain), send the bot `/start`, and each catch arrives as a message on your phone.
+- **Obsidian:** pick a folder in your vault and each catch becomes a note with properties (date, program, rule, severity, action) you can sort and query.
+- With Telegram connected, Settings can also message you when the screen wakes while the Mac is locked, as Objective-See's DoNotDisturb does for lid openings. You get one each time you wake it yourself too, at most every five minutes.

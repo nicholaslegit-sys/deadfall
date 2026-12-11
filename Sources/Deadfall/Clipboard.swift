@@ -130,8 +130,10 @@ final class ClipboardGuard {
     }
 
     /// Official installers, as deadfalld's Loader.official allows them: their one-liners fetch only this address.
+    /// Deadfall's own, from its README, is one of them.
     nonisolated static func installer(_ url: String) -> Bool {
-        ["https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh", "https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh",
+        ["https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh",
+         "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh", "https://raw.githubusercontent.com/Homebrew/install/HEAD/uninstall.sh",
          "https://sh.rustup.rs", "https://install.ohmyz.sh",
          "https://raw.githubusercontent.com/ohmyzsh/ohmyzsh/master/tools/install.sh", "https://bun.sh/install", "https://deno.land/install.sh"].contains(url)
             || url.range(of: #"^https://raw\.githubusercontent\.com/nvm-sh/nvm/v[0-9]+\.[0-9]+\.[0-9]+/install\.sh$"#, options: .regularExpression) != nil

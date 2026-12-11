@@ -10,6 +10,8 @@ struct AboutSettings: View {
     @State private var crashes: [URL] = []
     @State private var integrity: [Integrity.Result] = []
     @State private var checking = false
+    @State private var uninstalling = false
+    @State private var uninstallProblem: String?
 
     private static let credits: [(name: String, does: String, url: String?)] = [
         ("YARA", "The pattern engine every rule runs in.", "https://virustotal.github.io/yara/"),
@@ -137,10 +139,33 @@ struct AboutSettings: View {
             } header: {
                 SectionTitle(text: "Credits")
             }
+
+            Section {
+                LabeledContent {
+                    Button("Uninstall Deadfall…") { uninstalling = true }.buttonStyle(.outlined).disabled(model.protection.busy)
+                } label: {
+                    Text("Uninstall Deadfall")
+                    Text("Removes the helper and everything it set up, then the app. Your scan history and quarantine stay.")
+                }
+                if let m = uninstallProblem { Text(m).foregroundStyle(Palette.rust) }
+            } header: {
+                SectionTitle(text: "Uninstall")
+            }
         }
         .formStyle(.grouped)
         .task { crashes = await Task.detached { Diagnostics.crashFiles() }.value }
         .sheet(item: $report) { ReportSheet(text: $0.text) }
+        .confirmationDialog("Uninstall Deadfall?", isPresented: $uninstalling) {
+            Button("Uninstall", role: .destructive) {
+                let p = model.protection
+                Task {
+                    p.message = nil
+                    if await p.uninstall() { NSApp.terminate(nil) } else { uninstallProblem = p.message }
+                }
+            }
+        } message: {
+            Text("Goes: the root helper, its startup file and log, its system folder /Library/Application Support/Deadfall with the catch log, the decoys, and the app. Stays: your scan history and quarantine in ~/Library/Application Support/Deadfall, so nothing you quarantined is lost. macOS asks for your password.")
+        }
     }
 }
 

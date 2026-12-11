@@ -34,7 +34,9 @@ OUT="build/Deadfall-$VERSION.pkg"
 productbuild --quiet --distribution "$WORK/distribution.xml" --resources "$WORK/resources" --package-path "$WORK" "$OUT"
 IDENTITY=$(security find-identity -v -p basic | awk -F'"' '/Developer ID Installer/{print $2; exit}')
 if [ -n "$IDENTITY" ]; then
-  productsign --sign "$IDENTITY" "$OUT" "$OUT.signed" && mv "$OUT.signed" "$OUT"
+  # Two lines, not "&&": set -e ignores a failure on the left of &&, and an unsigned package would read as built.
+  productsign --sign "$IDENTITY" "$OUT" "$OUT.signed"
+  mv "$OUT.signed" "$OUT"
 else
   echo "No Developer ID Installer identity: the package is unsigned, so other Macs will warn before opening it." >&2
 fi

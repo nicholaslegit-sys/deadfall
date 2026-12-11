@@ -74,7 +74,7 @@ struct OverviewView: View {
         case .needsAccess: return "The helper needs Full Disk Access before it can see who touches them."
         case .starting: return "The helper is starting up."
         case .failed(let m): return m
-        case .off: return "Turn it on to lay \(p.enabledDecoys.filter(\.placeable).count) decoy password files and wallets where infostealers look, and freeze anything that touches them."
+        case .off: return Protection.misplaced() ?? "Turn it on to lay \(p.enabledDecoys.filter(\.placeable).count) decoy password files and wallets where infostealers look, and freeze anything that touches them."
         }
     }
 
@@ -85,7 +85,7 @@ struct OverviewView: View {
                 Button("Review what was caught") { model.selection = .realtime }.buttonStyle(.alarm)
             } else if p.state == .off {
                 Button { Task { await p.turnOn() } } label: { Label("Turn on protection", systemImage: "bolt.fill") }
-                    .buttonStyle(.inked).disabled(p.busy)
+                    .buttonStyle(.inked).disabled(p.busy || Protection.misplaced() != nil)
             } else if p.state == .needsAccess {
                 Button("Grant Full Disk Access") { model.selection = .realtime; p.openFullDiskAccess() }.buttonStyle(.inked)
             }

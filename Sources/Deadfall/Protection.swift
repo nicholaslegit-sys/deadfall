@@ -24,7 +24,15 @@ struct Decoy: Identifiable, Codable, Hashable {
 
     var path: String { relativePath.hasPrefix("/") ? relativePath : Paths.home.path + "/" + relativePath }
     var shown: String { relativePath.hasPrefix("/") ? (relativePath as NSString).abbreviatingWithTildeInPath : "~/" + relativePath }
-    var conflicts: Bool { owners.contains { FileManager.default.fileExists(atPath: $0) } }
+    /// An owner ending in "/" is the tool's own folder: anything in it but the decoy means the tool is used here,
+    /// installed some other way, and would read the decoy itself.
+    var conflicts: Bool {
+        let fm = FileManager.default
+        return owners.contains { o in
+            guard o.hasSuffix("/") else { return fm.fileExists(atPath: o) }
+            return ((try? fm.contentsOfDirectory(atPath: o)) ?? []).contains { o + $0 != path && $0 != ".DS_Store" && !$0.hasPrefix(".deadfall-") }
+        }
+    }
     var ours: Bool { Self.created.contains(path) }
     /// Whether turning protection on places it: its app isn't here and no real file is in the way.
     var placeable: Bool { !conflicts && (ours || !FileManager.default.fileExists(atPath: path)) }
@@ -35,7 +43,7 @@ struct Decoy: Identifiable, Codable, Hashable {
     static func canary(_ id: String) -> String? { Tripwire.saved.canaries[id] }
 
     static let catalog: [Decoy] = {
-        let arc = "Library/Application Support/Arc/User Data/", support = "Library/Application Support/"
+        let arc = "Library/Application Support/Arc/User Data/", support = "Library/Application Support/", home = Paths.home.path + "/"
         func tool(_ name: String) -> [String] { ["/opt/homebrew/bin/" + name, "/usr/local/bin/" + name] }
         return [
             .init(id: "arc-logins", label: "Arc saved passwords", symbol: "key.fill", group: "Browsers",
@@ -59,15 +67,15 @@ struct Decoy: Identifiable, Codable, Hashable {
             .init(id: "bitcoin", label: "Bitcoin Core wallet", symbol: "bitcoinsign.square.fill", group: "Wallets",
                   relativePath: support + "Bitcoin/wallets/wallet.dat", owners: ["/Applications/Bitcoin-Qt.app"] + tool("bitcoind"), content: .bitcoin),
             .init(id: "aws", label: "AWS access keys", symbol: "cloud.fill", group: "Developer keys",
-                  relativePath: ".aws/credentials", owners: tool("aws"), content: .aws),
+                  relativePath: ".aws/credentials", owners: tool("aws") + [home + ".aws/"], content: .aws),
             .init(id: "ssh", label: "Old SSH private key", symbol: "terminal.fill", group: "Developer keys",
                   relativePath: ".ssh/id_rsa_legacy", content: .ssh),
             .init(id: "kube", label: "Kubernetes config", symbol: "helm", group: "Developer keys",
-                  relativePath: ".kube/config", owners: tool("kubectl") + ["/Applications/Docker.app", "/Applications/OrbStack.app"], content: .kube),
+                  relativePath: ".kube/config", owners: tool("kubectl") + ["/Applications/Docker.app", "/Applications/OrbStack.app", home + ".kube/"], content: .kube),
             .init(id: "gh", label: "GitHub CLI token", symbol: "chevron.left.forwardslash.chevron.right", group: "Developer keys",
-                  relativePath: ".config/gh/hosts.yml", owners: tool("gh"), content: .gh),
+                  relativePath: ".config/gh/hosts.yml", owners: tool("gh") + [home + ".config/gh/"], content: .gh),
             .init(id: "gcloud", label: "Google Cloud credentials", symbol: "cloud.sun.fill", group: "Developer keys",
-                  relativePath: ".config/gcloud/application_default_credentials.json", owners: tool("gcloud"), content: .gcloud),
+                  relativePath: ".config/gcloud/application_default_credentials.json", owners: tool("gcloud") + [home + ".config/gcloud/"], content: .gcloud),
             .init(id: "telegram", label: "Telegram Desktop session", symbol: "paperplane.fill", group: "Messaging",
                   relativePath: support + "Telegram Desktop/tdata/key_datas", owners: ["/Applications/Telegram Desktop.app", "/Applications/Telegram.app"], content: .telegram),
         ]
@@ -246,7 +254,9 @@ struct Incident: Identifiable, Codable, Hashable {
     struct Loose: Codable, Hashable { var pid: Int32; var exe: String }
     struct Locked: Codable, Hashable { var path: String }
 
-    var date: Date { ISO8601DateFormatter().date(from: time) ?? .distantPast }
+    /// One formatter for every catch: lists sort and date hundreds of them on each redraw. Reading dates with it is thread-safe.
+    private static let stamp = ISO8601DateFormatter()
+    var date: Date { Self.stamp.date(from: time) ?? .distantPast }
     var level: Severity { Severity(daemon: severity) }
     var frozen: Bool { action == "frozen" }
     /// The code hash allowing it would remember: only a first-run catch has one, and unsigned code's is empty or all zeros.
@@ -267,7 +277,8 @@ struct Incident: Identifiable, Codable, Hashable {
         case "gone": "Already gone"
         case "drill": "Fire drill"
         case "auto-ended": "Ended, no answer"
-        default: frozen ? "Frozen" : action == "freeze-failed" ? "Couldn't freeze" : action == "ended" ? "Ended at once" : "Alert"
+        default: frozen ? "Frozen" : action == "freeze-failed" ? "Couldn't freeze" : action == "ended" ? "Ended at once"
+                 : action == "repeat" ? "Already frozen" : "Alert"
         }
     }
 }
@@ -425,6 +436,10 @@ final class Protection {
     /// Clear all is shortening the log right now: that isn't something else cutting it.
     @ObservationIgnored private var clearing = false
     private var wasOn = false
+    /// The helper was last seen watching. See `blinded`.
+    @ObservationIgnored private var watched = UserDefaults.standard.bool(forKey: "helperWatched") {
+        didSet { UserDefaults.standard.set(watched, forKey: "helperWatched") }
+    }
     private var timer: Timer?
     /// When the Mac last woke: the helper's heartbeat can't have beaten while it slept.
     @ObservationIgnored private var woke = Date.distantPast
@@ -514,6 +529,12 @@ final class Protection {
             state = .starting
         }
         if was == .on, case .failed(let why) = state, !busy { notify("Deadfall's helper stopped watching", why) }
+        let (sees, blind) = Self.blinded(watched: watched, now: state)
+        if sees != watched { watched = sees }
+        if blind {
+            notify("Deadfall's helper can't see file activity", "macOS wants you to allow its Full Disk Access again, as it can after an update. Real-time protection in Deadfall has the three steps.",
+                   info: ["show": "realtime"])
+        }
         installedArgs = (NSDictionary(contentsOfFile: Paths.daemonPlist)?["ProgramArguments"] as? [String]) ?? []
         inForce = Tripwire.inForce
 
@@ -528,22 +549,24 @@ final class Protection {
         for m in added where m.rule == "auto-end" && resolutions[m.target] == nil { settle(m.target, as: "auto-ended") }
         let new = Array(added.filter { $0.rule != "auto-end" }.reversed())
         incidents = log.from == 0 ? new : new + incidents
-        let fresh = Self.unalerted(new, after: alertedThrough).filter { !seen.contains($0.id) && $0.level >= .medium }
+        // A repeat is more of what a frozen program did before the freeze landed: on its catch's list, not a new alert.
+        let fresh = Self.unalerted(new, after: alertedThrough).filter { !seen.contains($0.id) && $0.level >= .medium && $0.action != "repeat" }
         seen.formUnion(new.map(\.id))
         if let newest = new.first { alertedThrough = newest.id }
         for i in fresh { Telemetry.shared.caught(i.rule, i.level, tripwire: Telemetry.tripwire(i.rule, target: i.target, custom: tripwire.customDecoys)) }
         if fresh.contains(where: { $0.rule == "wallet-changed" }) { onWalletChange?() }
         let (alerts, extra) = Self.burst(fresh.count)
         for i in fresh.prefix(alerts) {
-            // A critical catch must not hide behind Focus: without critical alerts, it gets the red alert window.
-            let critical = i.level == .critical
-            // One alert window at a time: a catch that comes while you're reading one never replaces it, it's a notification.
-            if i.frozen && resolutions[i.id] == nil && (tripwire.alarm == .fullScreen || critical && !criticalAlertsAllowed) && Alarm.showing == nil {
+            // A notification, marked Critical when it is. The red alert window only if you chose it, one at a time:
+            // a catch that comes while you're reading one never replaces it.
+            let critical = i.level == .critical, decide = i.frozen && resolutions[i.id] == nil
+            if decide && tripwire.alarm == .fullScreen && Alarm.showing == nil {
                 Alarm.show(i, protection: self)
             } else {
                 let caught = i.frozen || i.action == "ended"
-                notify(i.title, i.frozen ? "Deadfall froze it. Open Deadfall to decide what happens next."
-                                : caught ? "Deadfall ended it. " + i.detail : i.detail, caught: caught, critical: critical)
+                notify(i.title, i.frozen ? "Deadfall froze it. End it here, or open Deadfall to see what it did."
+                                : caught ? "Deadfall ended it. " + i.detail : i.detail,
+                       caught: caught, critical: critical, category: decide ? "catch" : "", info: ["catch": i.id])
             }
             Integrations.shared.report(.init(title: i.title, detail: i.detail, program: i.exe, rule: i.rule, severity: i.severity,
                                              action: i.action, date: i.date, story: Storyline.text(i)))
@@ -584,6 +607,18 @@ final class Protection {
                 end - data.startIndex + 1)
     }
 
+    /// Whether the helper counts as watching after this check, and whether to tell you it went blind. Full Disk Access
+    /// belongs to the build it was granted to, so an update that reinstalls the helper can leave it waiting for access
+    /// again, often while Deadfall itself is quitting and reopening: that's why `watched` is kept across launches.
+    nonisolated static func blinded(watched: Bool, now state: State) -> (watched: Bool, tell: Bool) {
+        switch state {
+        case .on: (true, false)
+        case .off: (false, false)
+        case .needsAccess: (false, watched)
+        default: (watched, false)
+        }
+    }
+
     /// How many catches from one check get their own alert, and how many are grouped into one.
     nonisolated static func burst(_ n: Int) -> (alerts: Int, grouped: Int) { (min(n, 3), max(0, n - 3)) }
 
@@ -604,6 +639,7 @@ final class Protection {
     // MARK: Install
 
     func turnOn() async {
+        if let why = Self.misplaced() { message = why; return }
         guard await lock.unlock("turn on protection with your settings") else { return }
         busy = true; message = nil
         defer { busy = false }
@@ -616,6 +652,14 @@ final class Protection {
     }
 
     struct Problem: LocalizedError { let errorDescription: String? }
+
+    /// Why protection can't be turned on from where this copy runs, or nil. The helper lets Deadfall's own app read your
+    /// keychain only from /Applications, where setup locks it to root; a copy anywhere else trips that guard, is frozen,
+    /// thawed and frozen again.
+    nonisolated static func misplaced(_ app: String = Bundle.main.bundlePath) -> String? {
+        app.hasPrefix("/Applications/") ? nil
+            : "Move Deadfall to your Applications folder first. Protection locks it there so nothing can swap it, and a copy anywhere else would set off its own keychain guard."
+    }
 
     /// Lays the decoys, then returns the root script that installs the helper with these settings.
     /// Turn on runs it behind macOS's password dialog; the installer package runs it as root (`--install-script`).
@@ -652,7 +696,10 @@ final class Protection {
             "set -e",
             // From the marker on, the helper knows this script is you, not malware changing Deadfall's pieces.
             // Before anything else: even a chown that changes nothing counts as changing the folder.
-            "mkdir -p \(dir)", ": > \(marker)", "chown root:wheel \(dir)", "chmod 755 \(dir)",
+            "mkdir -p \(dir)", ": > \(marker)",
+            // A step that fails stops the script (set -e); the marker goes with it, so the helper's window closes.
+            "trap \"rm -f \(marker)\" EXIT",
+            "chown root:wheel \(dir)", "chmod 755 \(dir)",
         ]
         if app.hasPrefix("/Applications/") {
             // Root owns the app from now on, so nothing running as you can patch it, or the helper copied out of it below.
@@ -713,6 +760,42 @@ final class Protection {
         ])
         if r.ok && removeDecoys { decoys.forEach { $0.remove() } }
         poll()
+    }
+
+    /// Settings › About › Uninstall: the helper, its startup file, its system folder and log, the decoys, then the app.
+    /// Your scan history and quarantine stay in ~/Library/Application Support/Deadfall. Returns whether it went.
+    func uninstall() async -> Bool {
+        guard await lock.unlock("uninstall Deadfall") else { return false }
+        busy = true
+        defer { busy = false }
+        let r = await runAsAdmin(Self.uninstallLines(app: Bundle.main.bundlePath))
+        guard r.ok else {
+            if !r.err.contains("-128") { message = "Deadfall wasn't uninstalled: \(r.err.trimmingCharacters(in: .whitespacesAndNewlines))" }
+            return false
+        }
+        decoys.forEach { $0.remove() }
+        return true
+    }
+
+    /// Uninstall's root script. The marker first, as Turn off writes it, so the helper knows this is you; the app last,
+    /// so a step that fails leaves it there to try again.
+    nonisolated static func uninstallLines(app: String) -> [String] {
+        let dir = shellQuote(Paths.systemSupport.path), marker = shellQuote(Paths.applying.path)
+        return [
+            "set -e",
+            "if [ -d \(dir) ]; then : > \(marker); fi",
+            "launchctl bootout system/\(Paths.daemonLabel) 2>/dev/null || true",
+            "rm -f \(Paths.daemonPlist) \(Paths.daemonBinary) \(shellQuote(Diagnostics.helperLog.path))",
+            "rm -rf \(dir)",                                    // root's settings, the catch log and the marker with it
+        ] + (app.hasSuffix(".app") ? ["rm -rf \(shellQuote(app))"] : [])
+    }
+
+    /// Removes a decoy and, while protection is on, applies settings right away: the helper would otherwise go on
+    /// watching its spot, and a real file put there later would trip it.
+    func removeDecoy(_ d: Decoy) async {
+        d.remove()
+        tripwire.customDecoys.removeAll { $0.id == d.id }
+        if needsApply { await turnOn() }
     }
 
     func restartHelper() async {
@@ -817,6 +900,7 @@ final class Protection {
     func settle(_ id: String, as how: String) {
         resolutions[id] = how
         UserDefaults.standard.set(resolutions, forKey: "resolutions")
+        if Alarm.showing == id { Alarm.dismiss() }          // settled, by the helper ending it too: its window's choice is gone
     }
 
     // MARK: Download watch
@@ -863,14 +947,10 @@ final class Protection {
 @MainActor var criticalAlertsAllowed = false
 
 /// `caught` plays the alarm sound chosen in Tripwire settings, for something Deadfall froze or ended.
-/// `critical` sends it as a critical alert when macOS allows them; until then the caller shows the red alert window instead.
+/// `critical` marks it Critical, and sends it as a critical alert, through Focus and mute, if macOS ever allows them.
 /// `category` and `info` let a click or a button on the notification come back to Deadfall (AppDelegate).
 @MainActor func notify(_ title: String, _ body: String, caught: Bool = false, critical: Bool = false, category: String = "", info: [String: String] = [:]) {
-    let c = UNMutableNotificationContent()
-    c.title = title
-    c.body = body
-    c.categoryIdentifier = category
-    c.userInfo = info
+    let c = notification(title, body, critical: critical, category: category, info: info)
     if critical && criticalAlertsAllowed {
         // Limit: untested until Apple grants com.apple.developer.usernotifications.critical-alerts and the app is signed with it
         c.interruptionLevel = .critical
@@ -881,4 +961,14 @@ final class Protection {
         c.sound = Alarm.mayChime() ? .default : nil
     }
     UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
+}
+
+nonisolated func notification(_ title: String, _ body: String, critical: Bool, category: String, info: [String: String]) -> UNMutableNotificationContent {
+    let c = UNMutableNotificationContent()
+    c.title = title
+    if critical { c.subtitle = "Critical" }
+    c.body = body
+    c.categoryIdentifier = category
+    c.userInfo = info
+    return c
 }

@@ -41,8 +41,9 @@ struct ShellResult {
     var ok: Bool { status == 0 }
 }
 
+/// `started` gets the running process, for a caller that may need to end it early.
 @discardableResult
-func sh(_ exe: String, _ args: [String] = []) -> ShellResult {
+func sh(_ exe: String, _ args: [String] = [], started: (Process) -> Void = { _ in }) -> ShellResult {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: exe)
     p.arguments = args
@@ -50,6 +51,7 @@ func sh(_ exe: String, _ args: [String] = []) -> ShellResult {
     p.standardOutput = out
     p.standardError = err
     do { try p.run() } catch { return ShellResult(status: -1, out: "", err: error.localizedDescription) }
+    started(p)
     var errData = Data()
     let done = DispatchSemaphore(value: 0)
     DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); done.signal() }
@@ -85,7 +87,20 @@ func runAsAdmin(_ lines: [String]) async -> ShellResult {
 enum Secrets {
     static let service = "local.deadfall.app"
 
-    static func get(_ account: String) -> String? {
+    /// Each account's value as last read or written, a missing one too. Views ask on every redraw, and every keychain
+    /// read opens the login keychain's file. The keychain stays the only place a key is stored.
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var cache: [String: String?] = [:]
+
+    /// `read` is the keychain; the self-test passes its own, so it never opens yours.
+    static func get(_ account: String, read: (String) -> String? = Secrets.read) -> String? {
+        if let known = lock.withLock({ cache[account] }) { return known }
+        let value = read(account)
+        lock.withLock { _ = cache.updateValue(value, forKey: account) }
+        return value
+    }
+
+    private static func read(_ account: String) -> String? {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                 kSecAttrAccount as String: account, kSecReturnData as String: true]
         var out: AnyObject?
@@ -98,10 +113,10 @@ enum Secrets {
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                 kSecAttrAccount as String: account]
         SecItemDelete(q as CFDictionary)
-        guard !value.isEmpty else { return }
         var add = q
         add[kSecValueData as String] = Data(value.utf8)
-        SecItemAdd(add as CFDictionary, nil)
+        let stored = !value.isEmpty && SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        lock.withLock { _ = cache.updateValue(stored ? value : nil, forKey: account) }
     }
 }
 

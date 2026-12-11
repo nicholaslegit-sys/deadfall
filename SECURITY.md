@@ -10,7 +10,7 @@ Only you and the maintainers can see it. Please don't open a public issue, discu
 
 A good report has:
 
-- what's affected: the app, the `deadfalld` helper, the installer package, the Cage, the fire drill, the build scripts or the release workflow;
+- what's affected: the app, the `deadfalld` helper, the installer package, the one-line installer (`install.sh`, which runs as root), the Cage, the fire drill, the build scripts or the release workflow;
 - the Deadfall version (About Deadfall) or the commit you built, and your macOS version;
 - the steps and a working proof of concept;
 - what an attacker gets out of it, and what they need before they start (a user account, an app the user opened, admin rights).
@@ -50,14 +50,14 @@ Several bugs chained into one attack count as one report, rated by where the cha
 
 ## In scope
 
-- Everything in this repository: `Sources/`, `scripts/`, `Resources/installer/` and `.github/workflows/`.
+- Everything in this repository: `Sources/`, `scripts/`, `install.sh`, `Resources/installer/` and `.github/workflows/`.
 - The collector behind the opt-in threat counts and crash reports (`collector/`, `.github/scripts/`) and the threat map (`site/`): anything that keeps or reveals more than [docs/privacy.md](docs/privacy.md) says, ties a report to a person or Mac, or lets a report write into this repository beyond the issue text.
 - Release builds from this repository's [Releases](https://github.com/nicholaslegit-sys/deadfall/releases) page, and builds made from `main`.
 - How Deadfall uses outside tools and services. VirusTotal's own bugs belong to VirusTotal, but Deadfall sending it something it shouldn't is ours.
 
 ## Out of scope
 
-- The limits the README already lists under [What it can't do yet](docs/security-model.md#what-it-cant-do-yet): malware that's already root, `get_task` and thread injection, fake clicks, unnotarized builds, the catch log not being append-only.
+- The limits [docs/security-model.md](docs/security-model.md) already lists under [What it can't do yet](docs/security-model.md#what-it-cant-do-yet): malware that's already root, `get_task` and thread injection, fake clicks, unnotarized builds, the catch log not being append-only.
 - Attacks that need root to begin with, or physical access to an unlocked Mac.
 - Attacks that only work after you, the user, press Let it continue or Trust this app on the malware itself, unless Deadfall's own screen misled you into it.
 - One malware sample Deadfall misses, or one harmless file it flags. Those are detection reports, not vulnerabilities: [file them here](https://github.com/nicholaslegit-sys/deadfall/issues/new?template=detection.yml). A technique that defeats a whole protection is in scope.

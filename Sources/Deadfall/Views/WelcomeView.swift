@@ -26,7 +26,8 @@ struct WelcomeView: View {
                                                   kind: .optional, done: t.shareCounts || t.sendCrashes)] : []
         return [
             .init(id: "protect", title: "Put the decoys out and start the helper",
-                  detail: helper ? "Fake passwords, cookies and wallets are where stealers look." : "Fake passwords, cookies and wallets go where stealers look. macOS asks for your password once.",
+                  detail: helper ? "Fake passwords, cookies and wallets are where stealers look."
+                      : Protection.misplaced() ?? "Fake passwords, cookies and wallets go where stealers look. macOS asks for your password once.",
                   kind: .essential, done: helper),
             .init(id: "access", title: "Let the helper see who opens them",
                   detail: "Drag local.deadfall.daemon into Full Disk Access and switch it on. This page notices by itself.",
@@ -35,7 +36,7 @@ struct WelcomeView: View {
                   kind: .essential, done: notificationsAllowed),
             .init(id: "login", title: "Open Deadfall at login", detail: "Daily scans and mic, camera and keyboard alerts keep running after a restart.",
                   kind: .essential, done: model.openAtLogin),
-            .init(id: "drill", title: "Run the fire drill", detail: "Harmless fake malware tries thirteen tricks, and you watch each one get caught.",
+            .init(id: "drill", title: "Run the fire drill", detail: "Harmless fake malware tries fourteen tricks, and you watch each one get caught.",
                   kind: .recommended, done: UserDefaults.standard.bool(forKey: "drillRan")),
             .init(id: "apps", title: "Send catches to Telegram, Obsidian or Shortcuts", detail: "A message on your phone, a note in your vault, or any shortcut you like.",
                   kind: .optional, done: i.telegramReady || i.obsidianFolder != nil || i.shortcutName != nil),
@@ -147,7 +148,7 @@ struct WelcomeView: View {
         switch s.id {
         case "protect":
             if p.busy { ProgressView().controlSize(.small) }
-            else { Button("Turn on") { Task { await p.turnOn() } }.buttonStyle(.inked) }
+            else { Button("Turn on") { Task { await p.turnOn() } }.buttonStyle(.inked).disabled(Protection.misplaced() != nil) }
         case "access": Button("Show me") { p.openFullDiskAccess() }.buttonStyle(.inked)
         case "notify":
             Button("Allow") {

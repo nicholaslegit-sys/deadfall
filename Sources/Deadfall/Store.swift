@@ -254,7 +254,8 @@ final class Store: @unchecked Sendable {
 extension Data {
     init?(hex: String) {
         let s = hex.trimmingCharacters(in: .whitespaces).lowercased()
-        guard s.count == 64, s.allSatisfy(\.isHexDigit) else { return nil }
+        // ASCII only: isHexDigit also passes fullwidth digits, which UInt8(_:radix:) can't read.
+        guard s.count == 64, s.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
         var bytes = [UInt8](), i = s.startIndex
         while i < s.endIndex {
             let j = s.index(i, offsetBy: 2)

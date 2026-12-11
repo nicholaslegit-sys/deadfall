@@ -110,7 +110,10 @@ private struct TripwireSettings: View {
                         Text("Notification").tag(Tripwire.Alarm.notification)
                         Text("Red alert window").tag(Tripwire.Alarm.fullScreen)
                     }
-                    Button("Preview the alert") { Alarm.show(Alarm.sample, protection: p, preview: true) }
+                    Button("Preview the alert") {
+                        if t.alarm == .fullScreen { Alarm.show(Alarm.sample, protection: p, preview: true) }
+                        else { notify(Alarm.sample.title, "A preview: this is how a catch looks.", caught: true, critical: true) }
+                    }
                 }
                 HStack {
                     Picker("Sound", selection: $p.tripwire.sound) {
@@ -218,11 +221,8 @@ private struct TripwireSettings: View {
                 Button(p.tripwire.canaries[d.id] == nil ? "Canary key…" : "Edit canary…") { canaryFor = d }.controlSize(.small)
             }
             if d.group == "Your bait" {
-                Button("Remove") {
-                    d.remove()
-                    p.tripwire.customDecoys.removeAll { $0.id == d.id }
-                }
-                .controlSize(.small)
+                Button("Remove") { Task { await p.removeDecoy(d) } }
+                    .controlSize(.small).disabled(p.busy)
             } else {
                 Toggle("", isOn: on).labelsHidden().toggleStyle(.switch).controlSize(.small).disabled(d.conflicts)
             }

@@ -172,6 +172,11 @@ struct Tripwire: Codable, Equatable {
 
 private final class AlarmPanel: NSPanel {
     override var canBecomeKey: Bool { true }
+    /// The title bar's close button is Decide later. Alarm forgets the window too, or no later catch could get one.
+    override func close() {
+        super.close()
+        Alarm.closed(self)
+    }
 }
 
 @MainActor
@@ -245,6 +250,13 @@ enum Alarm {
 
     static func dismiss() {
         panel?.orderOut(nil)
+        panel = nil
+        showing = nil
+    }
+
+    /// The window was closed by its own button. Only that window: an older one closing late mustn't clear a newer one.
+    fileprivate static func closed(_ w: NSPanel) {
+        guard panel === w else { return }
         panel = nil
         showing = nil
     }

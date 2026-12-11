@@ -1,6 +1,7 @@
 // End-to-end test of the collector: a local Worker on a fresh local D1, driven over HTTP.
 // Run from collector/: node test/e2e.mjs
 import { spawn, execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -184,6 +185,10 @@ try {
   check((await call("/v1/crash", { ip: sent[0].ip, body: crashReport() })).status === 200, "a Mac that sent counts can send a crash report");
   const [link] = sql("SELECT (SELECT COUNT(*) FROM seen) AS seen, (SELECT COUNT(*) FROM crashseen) AS crashseen, (SELECT COUNT(*) FROM seen JOIN crashseen USING (day, h)) AS shared");
   check(link.seen > 0 && link.crashseen > 0 && link.shared === 0, `crash reports can't be matched to counts by hash (${JSON.stringify(link)})`);
+  // Nor by hashing one into the other, which anyone holding the database could do without the day's salt.
+  const seenH = sql("SELECT h FROM seen").map((r) => r.h), crashH = new Set(sql("SELECT h FROM crashseen").map((r) => r.h));
+  check(!seenH.some((h) => crashH.has(createHash("sha256").update("crash:" + h).digest("hex"))),
+    "nor by hashing a count's hash, as the crash hash once was");
 
   sql("UPDATE seen SET day = '2000-01-01'; UPDATE crashseen SET day = '2000-01-01';");
   await fetch(base + "/__scheduled");

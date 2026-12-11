@@ -32,6 +32,8 @@ That's the number of threats it caught of each kind, how many of those sprang a 
 
 A catch counts when it's high or critical severity. The same file found again by a later scan doesn't count twice, and the fire drill's fakes never count. If a report can't get through (offline, say), its counts wait and go out with the next day's.
 
+Some counts never reach the map. A report carries at most 50 of each kind and tripwire; anything over that is dropped. And when two Macs share an internet address on the same day (one home network, or a mobile carrier's shared address), only the first one's report is counted. The second Mac's counts are dropped, not kept for later.
+
 | Tripwire | What was taken |
 |---|---|
 | `browser` | A decoy browser password store, cookie jar or encryption key. |

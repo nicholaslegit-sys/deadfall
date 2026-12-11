@@ -91,8 +91,9 @@ async function saltFor(env, today) {
 }
 
 // The connection, as a hash with the day's salt. The IP address itself never reaches storage.
-async function connection(request, env, today) {
-  return sha256((await saltFor(env, today)) + network(request.headers.get("cf-connecting-ip") ?? ""));
+// `kind` keeps one use's hashes from matching another's: without the salt, gone after the day, nobody can compute either.
+async function connection(request, env, today, kind = "") {
+  return sha256((await saltFor(env, today)) + kind + network(request.headers.get("cf-connecting-ip") ?? ""));
 }
 
 async function postCatches(request, env, today, who) {
@@ -113,9 +114,9 @@ async function postCrash(request, env, today, who) {
   const { status, value } = await body(request, 16384);
   if (status) return json({ error: "bad request" }, status);
   if (!crash(value)) return json({ error: "malformed" }, 400);
-  // Its own hash, so a connection's crash reports can't be matched to its threat counts.
+  // Its own salted hash, so a connection's crash reports can't be matched to its threat counts.
   const quota = await env.DB.prepare("INSERT INTO crashseen (day, h, n) VALUES (?, ?, 1) ON CONFLICT (day, h) DO UPDATE SET n = n + 1 WHERE n < ?")
-    .bind(today, await sha256("crash:" + who), CRASHES_PER_DAY).run();
+    .bind(today, await connection(request, env, today, "crash:"), CRASHES_PER_DAY).run();
   if (!quota.meta.changes) return json({ error: "enough for today" }, 429, { "retry-after": "86400" });
   // Grouped by where it happened: the program, the kind of crash, and the top of the stack without offsets.
   const where = [value.process, value.exception.split(" ")[0], ...value.frames.slice(0, 8).map((f) => f.replace(/ \+ \d+$/, ""))];

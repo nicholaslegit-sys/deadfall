@@ -3,3 +3,7 @@ build/
 .DS_Store
 *.xcodeproj/xcuserdata/
 .swiftpm/
+_site/
+node_modules/
+*.pkg
+*.zip

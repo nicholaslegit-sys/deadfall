@@ -258,7 +258,7 @@ final class ThreatDB {
 
     func addHash(_ sha: String, name: String) -> String {
         let s = sha.trimmingCharacters(in: .whitespaces).lowercased()
-        guard s.count == 64, s.allSatisfy(\.isHexDigit) else { return "That isn't a SHA-256 hash (64 hex characters)." }
+        guard Data(hex: s) != nil else { return "That isn't a SHA-256 hash (64 hex characters)." }
         Store.shared.addHashes([(s, name.isEmpty ? "Added by you" : name)], source: "You")
         refresh()
         return "Added."
@@ -269,11 +269,15 @@ final class ThreatDB {
 /// AppleScript, plists and unpacked payloads; Apple's and YARA-Forge's rules cover compiled families.
 let heuristicRules = #"""
 rule Deadfall_Stealer_BrowserKeyRequest {
-  meta: description = "Asks the keychain for a browser's Safe Storage key, which decrypts saved passwords"
+  meta: description = "Asks the keychain for a browser's Safe Storage key, which decrypts saved passwords, and packs or uploads what it gets"
   strings:
     $a = "find-generic-password" ascii wide
     $b = "Safe Storage" ascii wide
-  condition: filesize < 50MB and all of them
+    // The key request alone is how yt-dlp, gallery-dl and browser_cookie3 read your own cookies: a stealer also sends them off.
+    $c1 = /curl\s[^\n]{0,80}(-F|--form|--data-binary|-T)/ ascii
+    $c2 = "ditto -c" ascii
+    $c3 = /zip\s+-r/ ascii
+  condition: filesize < 50MB and $a and $b and any of ($c*)
 }
 
 rule Deadfall_Stealer_FakePasswordPrompt {

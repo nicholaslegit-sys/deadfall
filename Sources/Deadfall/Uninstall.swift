@@ -19,7 +19,7 @@ enum Uninstall {
         let path = app.standardizedFileURL.path
         if signer == .apple || path.hasPrefix("/System/") { return "It's part of macOS, so Deadfall leaves it alone." }
         if path == Bundle.main.bundleURL.standardizedFileURL.path || bundleID == "local.deadfall.app" {
-            return "Deadfall can't remove itself. Quit it and drag it to the Trash."
+            return "Deadfall removes itself from Settings › About › Uninstall Deadfall, helper and all. Dragging it to the Trash would leave its helper running as root."
         }
         return nil
     }

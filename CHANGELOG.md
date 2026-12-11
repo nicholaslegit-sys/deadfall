@@ -23,17 +23,31 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 - ✚ **What's new** appears after each update and in Settings › About.
 - ✚ **Updates.** Deadfall asks once whether to check for a new version every day. When one is out, it shows what changed and installs it when you say so, after checking it against the release's checksums.
 - ✚ **One line in Terminal** installs Deadfall: `curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh | bash`.
+- ✚ **Uninstall Deadfall**, in Settings › About. It removes the helper, its system folder, the decoys and the app, and keeps your scan history and quarantine.
 
 ![Improved](https://img.shields.io/badge/IMPROVED-4F6D7A?style=flat-square)
 
-- ▲ The red alert is a window you can move, not the whole screen. One shows at a time; catches that arrive while it's open come as notifications.
+- ▲ **A catch is a normal notification**, marked Critical when it is, with End it and Let it continue buttons. Nothing takes over your screen. The red alert window is still there if you choose it in Settings › Tripwire; it's one you can move, and one shows at a time.
 - ▲ A burst of events from one program no longer lags the Mac. Its family is frozen and its files locked once, not once per event.
+- ▲ The helper reads the event stream in one pass per line, not one search per watched file: about 60 times less work on every file opened, so a busy Mac no longer backs it up.
+- ▲ A burst from one program is one catch to answer, not one per event. The rest are listed with it as Already frozen.
+- ▲ An unsigned program run from a shared folder alerts once per folder in ten minutes, not once per program a build runs.
+- ▲ After an update leaves the helper without Full Disk Access, Deadfall tells you, with the steps to give it back.
 
 ![Fixed](https://img.shields.io/badge/FIXED-2E5E99?style=flat-square)
 
 - ✔ Deadfall caught itself reading your keychain for the keys you saved, froze, and woke 30 seconds later to say something had paused it, over and over. Opening Threat database looked like a crash. Deadfall's own app is no longer caught for this.
 - ✔ Threat database and Analyze read the keychain once when they open, not on every redraw.
 - ✔ Turning protection on failed on a Mac that had never had a privileged helper, because the folder for one didn't exist yet. Deadfall now makes it.
+- ✔ An update turned protection back on after you'd turned it off.
+- ✔ Finder's previews, iCloud Drive uploads and another browser importing your passwords set off the tripwire.
+- ✔ A frozen group whose first program had already exited, as curl does in `curl … | bash`, was never ended when you didn't answer.
+- ✔ Deadfall's own one-line installer set off its paste guard.
+- ✔ Deadfall can't be turned on from outside Applications, where it would catch itself reading your keychain.
+- ✔ Stop now stops a scan's YARA and ClamAV pass, caged apps end when Deadfall quits, and a Shortcut that hangs is stopped after 30 seconds.
+- ✔ Two crashes: a caged app sending a negative Content-Length, and a hash pasted in full-width digits.
+- ✔ The miner watch no longer flags Homebrew and Rust tools that are just busy, and a script that only reads a browser's key isn't called a stealer.
+- ✔ A decoy is no longer placed where the real tool already keeps its files, such as ~/.aws/config.
 
 ![Removed](https://img.shields.io/badge/REMOVED-B23A2E?style=flat-square)
 
@@ -46,6 +60,12 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 - ⚑ A program that joins a frozen group no longer slips past having its family frozen and its files locked.
 - ⚑ The helper trusts only Deadfall's own app, signed as the app, with every folder down to it locked. The fire drill now runs with the hardened runtime, so nothing can load code into it.
 - ⚑ Check for tampering counts access lists as a way to change the app's files.
+- ⚑ Renaming, hard-linking or cloning a decoy or a protected file counts as touching it, so copying it out under another name is caught.
+- ⚑ A browser's passwords and cookies may be read by that browser and macOS's own services, not by any Apple tool: `dd`, `head` or `sqlite3` driven by a script are caught.
+- ⚑ The Cage writes only into its own throwaway home, and can't open other apps or start background jobs, which ran outside it.
+- ⚑ The window the setup script opens for itself closes the moment it's done, so nothing can borrow it.
+- ⚑ Update checks and the tamper check send no cookies, languages or system version.
+- ⚑ A macOS service steered into opening a decoy is reported, not frozen, so the Mac can't be made to hang.
 
 ## 0.9.0 · 2026-12-11
 

@@ -28,7 +28,8 @@ enum Changelog {
     /// Every version in `md` with its changes. Text before the first "## " (a release's notes) is a version named "".
     nonisolated static func parse(_ md: String) -> [Release] {
         var out: [Release] = [], kind: Kind?, comment = false
-        for line in md.components(separatedBy: "\n") {
+        // Notes edited on GitHub's website come with Windows line endings.
+        for line in md.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n") {
             if comment { comment = !line.contains("-->"); continue }
             if line.hasPrefix("<!--") { comment = !line.contains("-->"); continue }
             if line.hasPrefix("## ") {
@@ -63,7 +64,8 @@ final class Updates {
 
     struct Latest: Equatable { let version: String, changes: [Changelog.Change] }
     enum Shown: Equatable { case whatsNew([Changelog.Release]), ask, available(Latest) }
-    struct Problem: LocalizedError { let errorDescription: String? }
+    /// `later`: GitHub couldn't be asked right now, so it doesn't count as the day's check.
+    struct Problem: LocalizedError { let errorDescription: String?; var later = false }
 
     /// nil until you answer.
     var daily: Bool? = UserDefaults.standard.object(forKey: "updates.daily") as? Bool {
@@ -104,24 +106,34 @@ final class Updates {
     func check(quietly: Bool) async {
         busy = true
         defer { busy = false }
-        UserDefaults.standard.set(Date(), forKey: "updates.checked")
         do {
             let latest = try await Self.latest()
+            UserDefaults.standard.set(Date(), forKey: "updates.checked")
             guard Changelog.newer(latest.version, than: Telemetry.version) else { status = "Deadfall \(Telemetry.version) is the newest."; return }
             status = "Deadfall \(latest.version) is out."
             if quietly && UserDefaults.standard.string(forKey: "updates.later") == latest.version { return }
             show(.available(latest))
             if quietly { notify("Deadfall \(latest.version) is out", "See what changed, and update when you're ready.") }
         } catch {
+            // No answer, or GitHub limiting requests, isn't the day's check: the next hourly look tries again.
+            if (error as? Problem)?.later != true { UserDefaults.standard.set(Date(), forKey: "updates.checked") }
             if !quietly { status = error.localizedDescription }
         }
     }
 
+    /// What an answer from GitHub other than 200 means: `missing` for 404, otherwise come back later (403 and 429 are its
+    /// rate limit). nil for 200, or for a file, as the self-test reads.
+    nonisolated static func problem(_ response: URLResponse, missing: String) -> Problem? {
+        guard let code = (response as? HTTPURLResponse)?.statusCode, code != 200 else { return nil }
+        return code == 404 ? Problem(errorDescription: missing)
+            : Problem(errorDescription: "Couldn't check GitHub right now (it answered \(code)). Try again later.", later: true)
+    }
+
     nonisolated static func latest(from url: URL = api) async throws -> Latest {
-        var request = URLRequest(url: url)
+        var request = Telemetry.request(url)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        guard let (data, response) = try? await URLSession.shared.data(for: request) else { throw Problem(errorDescription: "Couldn't reach GitHub.") }
-        guard (response as? HTTPURLResponse).map({ $0.statusCode == 200 }) ?? true else { throw Problem(errorDescription: "GitHub has no release to offer yet.") }
+        guard let (data, response) = try? await Telemetry.session.data(for: request) else { throw Problem(errorDescription: "Couldn't reach GitHub.", later: true) }
+        if let p = problem(response, missing: "GitHub has no release to offer yet.") { throw p }
         struct Release: Decodable { let tag_name: String, body: String? }
         guard let r = try? JSONDecoder().decode(Release.self, from: data) else { throw Problem(errorDescription: "GitHub's answer didn't make sense.") }
         let version = r.tag_name.hasPrefix("v") ? String(r.tag_name.dropFirst()) : r.tag_name
@@ -132,8 +144,15 @@ final class Updates {
     /// A file from a version's release, refused unless it matches the release's SHA256SUMS.txt. Returns it and its hash.
     nonisolated static func download(_ name: String, version: String, from base: URL = downloads) async throws -> (Data, String) {
         let at = base.appending(path: "v\(version)")
-        guard let (sums, _) = try? await URLSession.shared.data(from: at.appending(path: "SHA256SUMS.txt")),
-              let (file, _) = try? await URLSession.shared.data(from: at.appending(path: name)) else { throw Problem(errorDescription: "Couldn't download it from GitHub.") }
+        func get(_ file: String) async throws -> Data {
+            guard let (data, r) = try? await Telemetry.session.data(for: Telemetry.request(at.appending(path: file))) else {
+                throw Problem(errorDescription: "Couldn't download it from GitHub.")
+            }
+            // A missing file is GitHub's "Not Found" page, which would otherwise read as a checksum mismatch.
+            if let p = problem(r, missing: "The \(version) release on GitHub has no \(file), so nothing was installed.") { throw p }
+            return data
+        }
+        let sums = try await get("SHA256SUMS.txt"), file = try await get(name)
         let want = String(decoding: sums, as: UTF8.self).split(separator: "\n").first { $0.hasSuffix("  " + name) }.map { String($0.prefix(64)) }
         let got = SHA256.hash(data: file).map { String(format: "%02x", $0) }.joined()
         guard want == got else { throw Problem(errorDescription: "The download didn't match the release's checksum, so nothing was installed.") }
@@ -170,12 +189,13 @@ final class Updates {
         }
     }
 
-    /// Quits, and once it's gone opens the new copy. Asking ps, not signalling: Deadfall's helper watches signals to it.
+    /// Quits, and once it's gone opens the new copy, where the package put it: this copy may have run from somewhere else.
+    /// Asking ps, not signalling: Deadfall's helper watches signals to it.
     private func relaunch() {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
         p.arguments = ["-c", "for i in $(seq 120); do /bin/ps -p \"$0\" >/dev/null || break; sleep 0.5; done; /usr/bin/open -a \"$1\"",
-                       String(getpid()), Bundle.main.bundlePath]
+                       String(getpid()), "/Applications/Deadfall.app"]
         try? p.run()
         close()
         NSApp.terminate(nil)

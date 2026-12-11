@@ -299,9 +299,9 @@ final class MinerWatch {
             if Self.looksLikeMiner(Self.arguments(pid)) {
                 reason = "Started with crypto-mining settings."
                 Telemetry.shared.caught("miner-watch", once: digest(path)?.hex)       // only busy-and-unsigned isn't proof enough to count
-            } else if cores > 1.5 {
+            } else if cores > 1.5, !Self.toolchain(path) {
                 hot[pid, default: 0] += 1
-                if hot[pid]! >= 12, !signature(of: URL(fileURLWithPath: path)).trusted {
+                if hot[pid]! >= 12, !trusted(path) {
                     reason = "Kept \(String(format: "%.1f", cores)) cores busy for a minute with no developer signature."
                 }
             }
@@ -312,6 +312,25 @@ final class MinerWatch {
         last = seen
         suspects.removeAll { seen[$0.pid] == nil }
         hot = hot.filter { seen[$0.key] != nil }
+    }
+
+    /// Homebrew's and rustup's own builds are ad-hoc signed and stay busy for minutes (ffmpeg, node, rustc), so only
+    /// mining settings count against them. // Limit: /opt/homebrew is yours to write, so a miner put there with its
+    /// settings in a config file isn't flagged here.
+    nonisolated static func toolchain(_ path: String) -> Bool {
+        ["/opt/homebrew/", "/usr/local/Cellar/", Paths.home.path + "/.rustup/"].contains(where: path.hasPrefix)
+    }
+
+    /// Signature verdicts by program and modified time: checking one reads the whole program, too slow for every 5 s.
+    private var verdicts: [String: Bool] = [:]
+    private func trusted(_ path: String) -> Bool {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return false }
+        let key = "\(path) \(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)"
+        if let v = verdicts[key] { return v }
+        let v = signature(of: URL(fileURLWithPath: path)).trusted
+        verdicts[key] = v
+        return v
     }
 
     nonisolated static let minerNames: Set<String> = ["xmrig", "xmr-stak", "minerd", "cpuminer", "ccminer", "nbminer", "t-rex", "lolminer",

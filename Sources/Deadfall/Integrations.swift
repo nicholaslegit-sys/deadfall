@@ -56,7 +56,10 @@ final class Integrations {
             let input = FileManager.default.temporaryDirectory.appending(path: "deadfall-catch-\(UUID().uuidString).json")
             defer { try? FileManager.default.removeItem(at: input) }
             guard (try? shortcutInput(c).write(to: input)) != nil else { return false }
-            return sh("/usr/bin/shortcuts", ["run", name, "--input-path", input.path]).ok
+            return sh("/usr/bin/shortcuts", ["run", name, "--input-path", input.path]) { p in
+                // A shortcut that waits on you or hangs is ended after 30 seconds, so a burst of catches can't pile them up.
+                DispatchQueue.global().asyncAfter(deadline: .now() + 30) { if p.isRunning { p.terminate() } }
+            }.ok
         }
     }
 

@@ -10,21 +10,22 @@ The first thing smart malware does is switch the antivirus off. Deadfall expects
 
 - The root helper is installed by one admin script:
   - It writes the LaunchDaemon plist inline; nothing goes through a user-writable temp file.
-  - It copies the helper to a root-owned path first. It then checks that copy with `codesign -R` against a requirement pinned to its identifier and the signing team, and won't install a helper that fails.
+  - It copies the helper to a root-owned path first. It then checks that copy with `codesign -R`, and won't install a helper that fails. For a build signed by a developer team, the check is the helper's identifier and that team. For an ad-hoc build, such as a release, it's the helper's exact code hash, which is stricter. The app is checked the same way.
 - The installer package sets protection up from a copy of the app it checks first. It copies the app into a folder only root can change and checks that copy's code hash against the one written into the package when it was built. Only that copy prints the root script, so a program with admin rights can't swap in its own app between the install and the setup.
 - The one-line installer downloads, checks and installs the package as root, in a folder only root can open. An update from inside Deadfall checks the download, then root copies it somewhere only root can change and checks it again before installing it.
 - The helper, the app and the fire drill are built with the hardened runtime.
 - The helper refuses to write unless its support folder is a real directory owned by root and not group- or world-writable. It appends incidents with `O_NOFOLLOW`.
 - Before freezing a process, the helper checks that its pid still runs the program the event named, so a reused pid is never frozen.
 - API keys stay in the login keychain. SQL is parameterized. Hashes are validated as hex before they go into a URL.
+- `scripts/build.sh` fails if the app or the helper carries `get-task-allow`, `allow-dyld-environment-variables` or `disable-library-validation`.
 
 ## Keeping malware off Deadfall
 
-Deadfall has no Endpoint Security entitlement of its own, so it can't block anything before it happens. It sees what happened a moment later and freezes the program that did it. Within that limit:
+Deadfall has no Endpoint Security entitlement of its own, so it can't block anything before it happens. It sees what happened a moment later and freezes the program that did it. "Frozen" below means while **When something trips** is set to freeze: in learning mode, or set to Only alert me, these catches only alert, and set to End it right away, the program is ended. Within that limit:
 
 ### The app belongs to root
 
-Turning protection on makes `/Applications/Deadfall.app` root's and closed to writes, with no access lists left on it, then checks its signature before the helper is copied out of it. The helper checks this every 30 seconds and warns if it changes, and it reopens Deadfall by path only while the app is root's and signed by the same team as the helper. Otherwise it records "Deadfall's app was replaced. Don't type your password into it."
+Turning protection on makes `/Applications/Deadfall.app` root's and closed to writes, with no access lists left on it, then checks its signature before the helper is copied out of it. The helper checks this every 30 seconds and warns if it changes, and it reopens Deadfall by path only while the app is root's, closed to writes and signed the same way as the helper. Otherwise it records "Deadfall's app was replaced. Don't type your password into it." For an ad-hoc build, such as a release, "signed the same way" proves little, since anyone can sign ad hoc. There, root owning the app is what protects it.
 
 ### Nothing may stop Deadfall quietly
 
@@ -49,7 +50,6 @@ Turning on or applying writes the settings to `/Library/Application Support/Dead
 ### Optional Touch ID lock
 
 Settings › Ask for Touch ID to change settings. While it's on, every control that changes a setting is locked until you unlock it with Touch ID, or your password on a Mac without it. It stays open for two minutes of use and closes when you switch to another app. Trusting an app and letting a frozen program continue always ask, lock or not.
-- `scripts/build.sh` fails if the app or the helper carries `get-task-allow`, `allow-dyld-environment-variables` or `disable-library-validation`.
 
 ## What it can't do yet
 
@@ -59,6 +59,6 @@ Settings › Ask for Touch ID to change settings. While it's on, every control t
 - Files the family wrote and closed before the catch aren't locked, and neither are files it keeps outside the temporary folders or gives a second name. Programs it had launchd start for it (`launchctl`) aren't part of its family. Startup items flags those.
 - Malware running as root can still win in the end. It can write the marker itself, or unload the helper faster than Deadfall reacts. An Endpoint Security entitlement (a system extension that can deny events) is the real fix.
 - Deadfall never acts on its own app in /Applications while only root can change every folder down to it, and only when it's signed as the app (reading your keychain for the keys you saved in it, for one). A copy anywhere else, or another program put at its path, gets no such pass. Check for tampering in Settings › About, or the Terminal check in [Install](install.md#check-it-hasnt-been-tampered-with), tells you whether that app is still the release.
-- Builds signed with an Apple Development certificate aren't notarized. Developer ID signing and notarization would let Gatekeeper vouch for Deadfall too.
+- Releases are signed ad hoc. They aren't notarized or signed with a developer certificate, so Gatekeeper can't vouch for them. Developer ID signing and notarization would fix that.
 - Reading another program's memory (`get_task`), injecting threads into it and posting fake clicks aren't watched yet. The lock's Touch ID check is what stops fake clicks on the buttons that matter.
 - The catch log could also be made append-only with `chflags sappnd`.

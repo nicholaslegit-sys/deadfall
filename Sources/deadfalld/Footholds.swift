@@ -140,6 +140,8 @@ var seenLines: [String: Set<String>] = [:]
 var walletTeams: [String: String] = [:]
 /// When osascript last ran. AppleScript can make Finder and Apple's other apps write anything.
 var lastAppleScript = Date.distantPast
+/// When each shared folder last got an unsigned-program alert.
+var sharedFolderAlerts: [String: Date] = [:]
 /// Files in your home folder that your shell startup files source, such as ~/.cargo/env: they run in every terminal too.
 /// Found at start and every half minute.
 var sourcedFiles: [String] = []
@@ -762,14 +764,14 @@ func footholdSelftest() -> Set<String> {
                  #"{"event":{"rename":{"destination":{"new_path":{"dir":{"path":"\/Applications"},"filename":"Exodus.app"}}}}}"#,
                  #"{"event":{"close":{"modified":true,"target":{"path":"\/Library\/Security\/SecurityAgentPlugins\/a"}}}}"#,
                  #"{"event":{"close":{"modified":true,"target":{"path":"\#(env)"}}}}"#] {
-        precondition(line.withCString { interesting($0, strlen($0), w.changes) && interesting($0, strlen($0), w.watched) && worthReading($0, strlen($0), [], w) },
+        precondition(line.withCString { interesting($0, strlen($0), w.changes) && interesting($0, strlen($0), w.watched) && worthReading($0, strlen($0), Needles([]), w) },
                      "watch prefilter passes \(line)")
     }
     let clang = #"{"process":{"executable":{"path":"\/Applications\/Xcode.app\/Contents\/Developer\/usr\/bin\/clang"}},"event":{"close":{"modified":true,"target":{"path":"\/Users\/u\/Library\/Developer\/Xcode\/DerivedData\/A\/x.o"}}}}"#
     let helper = #"{"event":{"close":{"modified":true,"target":{"path":"\/Users\/u\/Library\/Caches\/Google\/Chrome\/x"}}},"process":{"executable":{"path":"\/Applications\/Google Chrome.app\/Contents\/Frameworks\/Helper"}}}"#
     let walletWrite = #"{"process":{"executable":{"path":"\/Applications\/Xcode.app\/x"}},"event":{"close":{"modified":true,"target":{"path":"\/Applications\/Exodus.app\/Contents\/Info.plist"}}}}"#
-    precondition(!clang.withCString { worthReading($0, strlen($0), [], w) } && !helper.withCString { worthReading($0, strlen($0), [], w) }
-                 && walletWrite.withCString { worthReading($0, strlen($0), [], w) }, "an app in /Applications writing its own files isn't a write to a watched place")
+    precondition(!clang.withCString { worthReading($0, strlen($0), Needles([]), w) } && !helper.withCString { worthReading($0, strlen($0), Needles([]), w) }
+                 && walletWrite.withCString { worthReading($0, strlen($0), Needles([]), w) }, "an app in /Applications writing its own files isn't a write to a watched place")
     precondition(!#"{"event":{"open":{"file":{"path":"\#(zshrc)"}}}}"#.withCString { interesting($0, strlen($0), w.changes) }
                  && !#"{"event":{"close":{"modified":false,"target":{"path":"\/Applications\/Exodus.app\/Contents\/Info.plist"}}}}"#.withCString { interesting($0, strlen($0), w.changes) },
                  "opening ~/.zshrc, or launching a wallet, isn't a change")
