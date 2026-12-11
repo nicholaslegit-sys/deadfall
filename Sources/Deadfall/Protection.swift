@@ -717,10 +717,15 @@ final class Protection {
             "printf '%s' '\(settings.base64EncodedString())' | /usr/bin/base64 -D > \(copy)",
             "chown root:wheel \(copy)", "chmod 644 \(copy)",
             "launchctl bootout system/\(Paths.daemonLabel) 2>/dev/null || true",
+            // bootout can return while the old helper is still exiting, and bootstrap fails until it's gone: an update
+            // from 0.9.0 did. Up to 15 seconds.
+            Self.untilGone,
             "launchctl bootstrap system \(Paths.daemonPlist)",
             "rm -f \(marker)",
         ]
     }
+
+    nonisolated static let untilGone = "i=0; while launchctl print system/\(Paths.daemonLabel) >/dev/null 2>&1 && [ $i -lt 30 ]; do sleep 0.5; i=$((i+1)); done"
 
     /// The code requirement installed code must meet: same Apple developer team as this app, and its own identifier
     /// (the helper's, or the app's). An ad-hoc build has no team, so it is pinned to that code's exact hash.

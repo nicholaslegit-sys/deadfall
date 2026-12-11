@@ -129,6 +129,7 @@ struct FindingRow: View {
                 Text(finding.path).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                 Text("\(finding.severity.label) severity, found by \(finding.engine)").font(.caption).foregroundStyle(.tertiary)
                 VTLookup(path: finding.path, sha: finding.sha256)
+                MoreLookups(path: finding.path, sha: finding.sha256)
             }
             Spacer(minLength: 12)
             Button("Quarantine", action: quarantine).buttonStyle(.outlined)
@@ -170,14 +171,59 @@ struct VTLookup: View {
 
     private func run() async {
         phase = .loading
-        var digest = sha
-        let p = path.hasSuffix(".app") ? (Bundle(path: path)?.executablePath ?? path) : path    // an app is judged by its main executable
-        if digest == nil { digest = await Task.detached { sha256(of: URL(fileURLWithPath: p)) }.value }
-        guard let h = digest else {
+        guard let h = await fingerprint(path, sha) else {
             phase = .failed("Couldn't read the file to fingerprint it."); return
         }
         do { phase = try await VirusTotal.lookup(h) { phase = $0 ? .waiting : .loading }.map { .done($0) } ?? .unknown }
         catch { phase = .failed(error.localizedDescription) }
+    }
+}
+
+/// The SHA-256 a lookup sends: the one already known, or the file's. An app is judged by its main executable.
+func fingerprint(_ path: String, _ sha: String?) async -> String? {
+    if let sha { return sha }
+    let p = path.hasSuffix(".app") ? (Bundle(path: path)?.executablePath ?? path) : path
+    return await Task.detached { sha256(of: URL(fileURLWithPath: p)) }.value
+}
+
+/// "Check other sources": what the free services beside VirusTotal say, one line each (Lookups).
+struct MoreLookups: View {
+    let path: String
+    var sha: String?
+    @State private var answers: [Lookups.Answer]?
+    @State private var busy = false
+
+    var body: some View {
+        if let answers {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(answers) { a in
+                    HStack(alignment: .firstTextBaseline, spacing: 4) {
+                        Text("\(a.source): \(a.text)").font(.caption).foregroundStyle(Self.color(a.tone)).fixedSize(horizontal: false, vertical: true)
+                        if let link = a.link { Link("Open", destination: link).font(.caption) }
+                    }
+                }
+            }
+            .padding(.top, 4)
+        } else if busy {
+            ProgressView().controlSize(.small)
+        } else {
+            Button("Check other sources") { Task { await run() } }
+                .buttonStyle(.link).font(.callout)
+                .help("Sends only the file's fingerprint to CIRCL, AlienVault OTX, and the services you've added keys for")
+        }
+    }
+
+    static func color(_ t: Lookups.Tone) -> Color {
+        switch t { case .bad, .failed: Palette.rust; case .notice, .good: Palette.ink; case .unknown: .secondary }
+    }
+
+    private func run() async {
+        busy = true
+        defer { busy = false }
+        guard let h = await fingerprint(path, sha) else {
+            answers = [Lookups.Answer(source: "Deadfall", tone: .failed, text: "Couldn't read the file to fingerprint it.")]; return
+        }
+        answers = await Lookups.check(h)
     }
 }
 

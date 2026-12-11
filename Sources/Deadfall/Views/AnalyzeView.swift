@@ -191,7 +191,7 @@ struct AnalyzeView: View {
         SectionTitle(text: "Deadfall's scan", detail: "Every file inside it, against the hash lists and every rule set.")
         scan
 
-        SectionTitle(text: "VirusTotal", detail: "Looking up a fingerprint sends only the fingerprint.")
+        SectionTitle(text: "Look it up", detail: "Looking up a fingerprint sends only the fingerprint: to VirusTotal, CIRCL, AlienVault OTX, and the other services you've added keys for.")
         virusTotal(r)
 
         SectionTitle(text: "Watch it run")
@@ -269,35 +269,33 @@ struct AnalyzeView: View {
 
     @ViewBuilder private func virusTotal(_ r: Analysis.Report) -> some View {
         let a = model.analyzer
-        if !hasKey {
-            Ledger {
-                LedgerRow(symbol: "key.fill", tone: .ink, title: "Add a VirusTotal API key first",
+        Ledger {
+            if !hasKey {
+                LedgerRow(symbol: "key.fill", tone: .ink, title: "Add a VirusTotal API key for its 70 engines",
                           value: "It's free. Paste it under Keys on the Threat database page, then come back.") {
                     Button("Open Threat database") { model.selection = .database }.buttonStyle(.outlined)
                 }
             }
-        } else {
-            Ledger {
-                ForEach(r.hashes, id: \.sha) { h in
-                    HStack(alignment: .top, spacing: 14) {
-                        IconTile(symbol: "number", tone: .ink, size: 32)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(h.label).font(.headline)
-                            Text(h.sha).font(.caption.monospaced()).fontDesign(.monospaced).foregroundStyle(.secondary).textSelection(.enabled)
-                            VTLookup(path: h.path, sha: h.sha)
-                        }
-                        Spacer(minLength: 0)
+            ForEach(r.hashes, id: \.sha) { h in
+                HStack(alignment: .top, spacing: 14) {
+                    IconTile(symbol: "number", tone: .ink, size: 32)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(h.label).font(.headline)
+                        Text(h.sha).font(.caption.monospaced()).fontDesign(.monospaced).foregroundStyle(.secondary).textSelection(.enabled)
+                        if hasKey { VTLookup(path: h.path, sha: h.sha) }
+                        MoreLookups(path: h.path, sha: h.sha)
                     }
-                    .padding(.vertical, 11)
+                    Spacer(minLength: 0)
                 }
-                sandbox(r, a)
+                .padding(.vertical, 11)
             }
-            .alert("Send \(r.name) to VirusTotal?", isPresented: $confirming) {
-                Button("Send it", role: .destructive) { a.send() }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Deadfall zips the whole app and uploads it with your API key. VirusTotal shares uploaded files and their reports with its community and paying customers, and it can't be taken back. Don't send apps that hold your own data or licences.")
-            }
+            if hasKey { sandbox(r, a) }
+        }
+        .alert("Send \(r.name) to VirusTotal?", isPresented: $confirming) {
+            Button("Send it", role: .destructive) { a.send() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Deadfall zips the whole app and uploads it with your API key. VirusTotal shares uploaded files and their reports with its community and paying customers, and it can't be taken back. Don't send apps that hold your own data or licences.")
         }
     }
 

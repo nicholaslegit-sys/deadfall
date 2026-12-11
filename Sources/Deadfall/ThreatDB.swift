@@ -2,7 +2,8 @@ import Foundation
 import Observation
 
 /// The local threat database: YARA rule sets on disk plus the hash table in Store,
-/// refreshed from Apple XProtect, YARA-Forge, MalwareBazaar and ClamAV.
+/// refreshed from Apple XProtect, YARA-Forge, MalwareBazaar, ThreatFox and ClamAV. Beside it, what's known about who
+/// attacks Macs and how (Intel), from MITRE ATT&CK and CISA.
 @Observable @MainActor
 final class ThreatDB {
     struct Source: Identifiable {
@@ -15,6 +16,8 @@ final class ThreatDB {
     }
 
     var sources: [Source] = []
+    var attack: Intel.Attack?
+    var exploited: Intel.Exploited?
     var updating = false
     var log: [String] = []
     var lastUpdated: Date? { Store.shared.meta("lastUpdate").flatMap(Double.init).map { Date(timeIntervalSince1970: $0) } }
@@ -103,14 +106,16 @@ final class ThreatDB {
                    count: rule("community.yar"), version: meta("community.version") ?? "", missing: hasYara ? nil : "brew install yara"),
             Source(id: "deadfall", title: "Deadfall behavior rules", detail: "Patterns of macOS infostealers: fake password prompts, wallet sweeps, keychain grabs.",
                    count: rule("deadfall.yar"), version: "built in", missing: hasYara ? nil : "brew install yara"),
-            Source(id: "bazaar", title: "MalwareBazaar hashes", detail: "Fingerprints of real malware samples, with macOS families pulled in full.",
-                   count: hashes["MalwareBazaar", default: 0], version: meta("bazaar.updated") ?? "",
-                   missing: Secrets.get("malwarebazaar") == nil ? "Add a free Auth-Key" : nil),
+            Source(id: "bazaar", title: "abuse.ch malware hashes", detail: "Fingerprints of real malware samples from MalwareBazaar, with macOS families pulled in full, and the past week's from ThreatFox.",
+                   count: hashes["MalwareBazaar", default: 0] + hashes["ThreatFox", default: 0], version: meta("bazaar.updated") ?? "",
+                   missing: Secrets.get("malwarebazaar") == nil ? "Add a free abuse.ch Auth-Key" : nil),
             Source(id: "clamav", title: "ClamAV signatures", detail: "Broad open-source coverage, strongest on Windows and document malware.",
                    count: Int(meta("clam.count") ?? "") ?? 0, version: meta("clam.version") ?? "", missing: hasClam ? nil : "brew install clamav"),
             Source(id: "yours", title: "Your rules and hashes", detail: "Anything you add yourself.",
                    count: custom + hashes["You", default: 0], version: ""),
         ]
+        attack = Intel.load("attack.json")
+        exploited = Intel.load("exploited.json")
     }
 
     func updateAll() async {
@@ -121,7 +126,10 @@ final class ThreatDB {
         await step("YARA-Forge") { try await Self.updateCommunity() }
         if let key = Secrets.get("malwarebazaar") {
             await step("MalwareBazaar") { try await Self.updateBazaar(key: key) }
+            await step("ThreatFox") { try await Self.updateThreatFox(key: key) }
         }
+        await step("MITRE ATT&CK") { try await Intel.updateAttack() }
+        await step("CISA exploited bugs") { try await Intel.updateExploited() }
         if FileManager.default.isExecutableFile(atPath: Paths.freshclam) {
             await step("ClamAV") { try await Self.updateClam() }
         }
@@ -225,6 +233,34 @@ final class ThreatDB {
         }
         Store.shared.setMeta("bazaar.updated", Date().formatted(date: .abbreviated, time: .shortened))
         return "\(added.grouped) new of \(seen.grouped) checked"
+    }
+
+    /// Every malware file hash ThreatFox listed in the past week, the most its API gives.
+    nonisolated static func updateThreatFox(key: String) async throws -> String {
+        guard key.allSatisfy({ $0.isLetter || $0.isNumber }) else { throw UpdateError("the Auth-Key has unexpected characters") }
+        var req = URLRequest(url: URL(string: "https://threatfox-api.abuse.ch/api/v1/")!)
+        req.httpMethod = "POST"
+        req.setValue(key, forHTTPHeaderField: "Auth-Key")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Data(#"{"query":"get_iocs","days":7}"#.utf8)
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        switch (resp as? HTTPURLResponse)?.statusCode ?? 0 {
+        case 200: break
+        case 401, 403: throw UpdateError("Auth-Key was rejected")
+        case let c: throw UpdateError("ThreatFox returned an error (\(c))")
+        }
+        let rows = threatFoxHashes(data)
+        return "\(Store.shared.addHashes(rows, source: "ThreatFox").grouped) new of \(rows.count.grouped) malware hashes"
+    }
+
+    /// The file hashes among ThreatFox's indicators. Its docs don't name the hash type, so a SHA-256 is any indicator that
+    /// is one: 64 hex digits, which no address or shorter hash is.
+    nonisolated static func threatFoxHashes(_ data: Data) -> [(sha: String, name: String)] {
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        return (json?["data"] as? [[String: Any]] ?? []).compactMap { i in
+            guard let s = (i["ioc"] as? String)?.lowercased(), Data(hex: s)?.count == 32 else { return nil }
+            return (s, i["malware_printable"] as? String ?? "ThreatFox indicator")
+        }
     }
 
     nonisolated static func updateClam() async throws -> String {

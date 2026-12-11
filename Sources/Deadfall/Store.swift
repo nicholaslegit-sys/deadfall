@@ -36,7 +36,7 @@ private func bind(_ st: OpaquePointer, _ values: [Any?]) {
 ///  - net:     the Network page's history: each connection or open port once, first and last seen.
 final class Store: @unchecked Sendable {
     static let shared = Store()
-    static let sources = ["MalwareBazaar": 1, "You": 2, "SelfTest": 9]
+    static let sources = ["MalwareBazaar": 1, "You": 2, "ThreatFox": 3, "SelfTest": 9]
     private var db: OpaquePointer?
     private let lock = NSLock()
     private var dirIDs: [String: Int] = [:]

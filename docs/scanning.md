@@ -12,7 +12,7 @@ The scanner works on its own. It needs no decoys and doesn't need protection tur
 
 - Quick scans also check every running program and every startup item's program, wherever it lives, so malware hiding in `~/Library` or a dot-folder can't sit outside the scan.
 - A quick scan runs every day, and threat intel updates every day (both optional). Deadfall can open at login.
-- Fingerprints are matched against MalwareBazaar and your own hash list.
+- Fingerprints are matched against MalwareBazaar's, ThreatFox's (the past week's) and your own hash list.
 - Apple XProtect's YARA rules, YARA-Forge's community rules and Deadfall's own infostealer heuristics run on every core.
 - ClamAV is optional.
 - Scans skip folders full of caches and bulk data: `node_modules`, `.git`, Caches, Containers, Group Containers, DerivedData, the Trash, Mail, Music, Movies, the Photos library and a few more. They also skip files over 200 MB, which aren't checked against the hash list either.
@@ -28,6 +28,31 @@ The scanner works on its own. It needs no decoys and doesn't need protection tur
 ## VirusTotal lookups
 
 VirusTotal lookups show what about 70 engines, Bitdefender, Norton, Kaspersky and ESET among them, say about a file. Lookups send the hash only. Uploading a file is a separate button on the Analyze page, and it asks first.
+
+## Other lookups
+
+**Check other sources**, beside every VirusTotal button and on the Analyze page, asks these at once and shows one line from each. Each gets the file's SHA-256 and nothing else.
+
+| Service | Key | What it says |
+|---|---|---|
+| CIRCL hashlookup | none | Whether it's a known file from a software library (NIST's NSRL and others), or listed as malicious |
+| AlienVault OTX | optional | How many community threat reports name it, and the families they call it |
+| MalwareBazaar | abuse.ch | Whether it's a known malware sample, and its family |
+| ThreatFox | abuse.ch | Whether it's listed as a sign of malware |
+| URLhaus | abuse.ch | How many web addresses spread it |
+| MetaDefender | free | How many of OPSWAT's engines flag it |
+
+Every key is free: make an account, then paste the key under **Keys** on the Threat database page. One abuse.ch Auth-Key opens MalwareBazaar, ThreatFox and URLhaus. Hybrid Analysis isn't here: its API documentation needs a browser to read, so its replies couldn't be checked.
+
+## Who attacks Macs, and how
+
+The Threat database page shows what's known, from two free sources that need no key, fetched with **Update now**:
+
+- **Techniques.** The macOS techniques in MITRE ATT&CK, per tactic, against the ones the real-time helper catches as they happen, and the techniques behind Deadfall's catches on your Mac. Known malware is caught by its signature whatever technique it uses, so the helper's count isn't the scanner's.
+- **Groups.** The groups ATT&CK documents using malware made for Macs, or techniques only Macs have, with what they used. A group that used only a cross-platform tool that also runs on Macs, like Cobalt Strike, isn't counted.
+- **Exploited bugs.** The Apple vulnerabilities in CISA's Known Exploited Vulnerabilities catalog: how many, how many in the past year and in ransomware, the weaknesses (CWE) behind them, and the latest. Each has a fix from Apple, so keeping macOS up to date protects you from them.
+
+ATT&CK's full file is about 55 MB. It's downloaded only when ATT&CK publishes a new release, about twice a year, and only a summary of a few dozen KB is kept.
 
 ## Analyze an app
 

@@ -77,10 +77,10 @@ Switching off stops sending at once. What's already been sent is anonymous total
 
 ## Everything else Deadfall talks to
 
-Updates only download: threat lists from MalwareBazaar and YARA-Forge (through GitHub), and ClamAV's database if you use ClamAV. They send nothing about your Mac or your files.
+Updates only download: threat lists from MalwareBazaar, ThreatFox and YARA-Forge (through GitHub), MITRE ATT&CK (through GitHub) and CISA's catalog of exploited vulnerabilities, and ClamAV's database if you use ClamAV. They send nothing about your Mac or your files.
 
 **Check for tampering** (Settings › About) asks GitHub for the code hash published with your version's release, only when you press it, to compare with the copy on your Mac. It sends nothing else.
 
 **Updates**, if you say yes when Deadfall asks, ask GitHub for its newest release once a day. GitHub sees your Mac's internet address and that it's Deadfall asking, as with any download. Nothing about your Mac or your files is sent, and nothing installs until you press Update.
 
-Everything else is a service you set up yourself. A VirusTotal lookup sends a file's hash, not the file; uploading the file is a separate button that warns you first. Telegram gets the catch alerts you asked for, and Tor carries what you send through it.
+Everything else is a service you set up yourself. A VirusTotal lookup sends a file's hash, not the file; uploading the file is a separate button that warns you first. **Check other sources** sends the same hash, only when you press it, to CIRCL hashlookup and AlienVault OTX, and to MalwareBazaar, ThreatFox, URLhaus and MetaDefender if you've added their keys. Telegram gets the catch alerts you asked for, and Tor carries what you send through it.

@@ -61,7 +61,7 @@ Several bugs chained into one attack count as one report, rated by where the cha
 - Attacks that need root to begin with, or physical access to an unlocked Mac.
 - Attacks that only work after you, the user, press Let it continue or Trust this app on the malware itself, unless Deadfall's own screen misled you into it.
 - One malware sample Deadfall misses, or one harmless file it flags. Those are detection reports, not vulnerabilities: [file them here](https://github.com/nicholaslegit-sys/deadfall/issues/new?template=detection.yml). A technique that defeats a whole protection is in scope.
-- Bugs in macOS, Homebrew, YARA, ClamAV, Tor, VirusTotal, MalwareBazaar, YARA-Forge or Telegram themselves. Report those to their owners.
+- Bugs in macOS, Homebrew, YARA, ClamAV, Tor, VirusTotal, MalwareBazaar, ThreatFox, URLhaus, CIRCL, AlienVault OTX, MetaDefender, MITRE ATT&CK, CISA, YARA-Forge or Telegram themselves. Report those to their owners.
 - Slowing Deadfall down or flooding it with events, unless that silently switches protection off.
 - Inflating or skewing the threat map's numbers. It counts what opted-in Macs report and doesn't claim to be more than that.
 - Flooding the collector until Cloudflare's free daily limits run out. Counts wait on each Mac and go out on a later day. A way to read or link what's stored is in scope.

@@ -23,6 +23,9 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 - ✚ **What's new** appears after each update and in Settings › About.
 - ✚ **Updates.** Deadfall asks once whether to check for a new version every day. When one is out, it shows what changed and installs it when you say so, after checking it against the release's checksums.
 - ✚ **One line in Terminal** installs Deadfall: `curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh | bash`.
+- ✚ **Who attacks Macs, and how**, on the Threat database page: MITRE ATT&CK's macOS techniques against the ones Deadfall catches as they happen, the groups documented using Mac malware, and the Apple bugs exploited in real attacks with the weaknesses (CWE) behind them, from CISA. Free, with no key.
+- ✚ **Check other sources**, beside every VirusTotal button: CIRCL hashlookup and AlienVault OTX with no key, and MalwareBazaar, ThreatFox, URLhaus and MetaDefender with a free one. Each gets only the file's fingerprint, only when you press it.
+- ✚ **ThreatFox's malware hashes**, with the same free abuse.ch Auth-Key as MalwareBazaar's.
 - ✚ **Uninstall Deadfall**, in Settings › About. It removes the helper, its system folder, the decoys and the app, and keeps your scan history and quarantine.
 
 ![Improved](https://img.shields.io/badge/IMPROVED-4F6D7A?style=flat-square)
@@ -38,6 +41,7 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 
 - ✔ Deadfall caught itself reading your keychain for the keys you saved, froze, and woke 30 seconds later to say something had paused it, over and over. Opening Threat database looked like a crash. Deadfall's own app is no longer caught for this.
 - ✔ Threat database and Analyze read the keychain once when they open, not on every redraw.
+- ✔ An update could leave protection off: setup started the new helper while the old one was still stopping, and macOS refused it. Setup now waits for the old one to stop.
 - ✔ Turning protection on failed on a Mac that had never had a privileged helper, because the folder for one didn't exist yet. Deadfall now makes it.
 - ✔ An update turned protection back on after you'd turned it off.
 - ✔ Finder's previews, iCloud Drive uploads, another browser importing your passwords, and apps that read your browser's list of profiles set off the tripwire.

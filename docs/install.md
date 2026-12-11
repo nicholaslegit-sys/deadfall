@@ -83,4 +83,4 @@ The installer package does step 1 for you, and on first launch the **welcome win
 
 1. Open Deadfall and click **Turn on protection**. macOS asks for an admin password to install the helper.
 2. In System Settings → Privacy & Security → Full Disk Access, add `/Library/PrivilegedHelperTools/local.deadfall.daemon`.
-3. Optional: in **Threat database**, add a free MalwareBazaar Auth-Key (for hashes) and a free VirusTotal API key. Both are stored in your login keychain.
+3. Optional: in **Threat database**, add free keys: an abuse.ch Auth-Key (MalwareBazaar's and ThreatFox's hashes, and lookups), a VirusTotal API key, and a MetaDefender API key. They're stored in your login keychain.

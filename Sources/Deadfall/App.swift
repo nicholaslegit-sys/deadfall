@@ -1128,7 +1128,8 @@ enum SelfTest {
         func at(_ prefix: String) -> Int { lines.firstIndex { $0.hasPrefix(prefix) } ?? -1 }
         let order = [at(": > "), at("chown -R root:wheel '/Applications/Deadfall.app'"), at("/usr/bin/codesign --verify --strict -R='R2'"),
                      at("[ -d '/Library/PrivilegedHelperTools' ] || install -d -m 1755 -o root -g wheel '/Library/PrivilegedHelperTools'"), at("install -m 755"),
-                     at("/usr/bin/codesign --verify --strict -R='R1'"), at("printf '%s' '\(Data("s".utf8).base64EncodedString())'"), at("launchctl bootstrap")]
+                     at("/usr/bin/codesign --verify --strict -R='R1'"), at("printf '%s' '\(Data("s".utf8).base64EncodedString())'"),
+                     at("launchctl bootout"), at(Protection.untilGone), at("launchctl bootstrap")]
         check(order.allSatisfy { $0 > 0 } && order == order.sorted() && lines.last == "rm -f " + shellQuote(Paths.applying.path)
               && lines[0] == "set -e" && lines[1].hasPrefix("mkdir -p ") && order[0] == 2 && lines[3] == "trap \"rm -f \(shellQuote(Paths.applying.path))\" EXIT"
               && at("chmod -R -N") == order[1] + 1
@@ -1193,6 +1194,8 @@ enum SelfTest {
             check(c?["app"] as? String == Bundle.main.bundlePath, "the helper gets the app's path (\(String(describing: c?["app"])))")
             // Every rule the helper can raise has an outcome and a recovery checklist here, and nothing here is left over
             let rules = (try? JSONSerialization.jsonObject(with: Data(sh(helper.path, ["--rules"]).out.utf8))) as? [String: String] ?? [:]
+            check(Set(rules.keys) == Set(Intel.caught.keys),
+                  "every helper rule has its ATT&CK techniques (missing: \(Set(rules.keys).subtracting(Intel.caught.keys).sorted()), stale: \(Set(Intel.caught.keys).subtracting(rules.keys).sorted()))")
             check(rules.count >= 20 && Set(rules.keys) == Set(Storyline.rules.keys) && rules.values.allSatisfy { !$0.isEmpty },
                   "every helper rule has plain words, an outcome and a checklist (no story: \(Set(rules.keys).subtracting(Storyline.rules.keys).sorted()), stale: \(Set(Storyline.rules.keys).subtracting(rules.keys).sorted()))")
         }
@@ -1643,6 +1646,101 @@ enum SelfTest {
         let account = "deadfall-selftest-\(UUID().uuidString)"
         let firstRead = Secrets.get(account) { _ in reads += 1; return nil }, secondRead = Secrets.get(account) { _ in reads += 1; return "key" }
         check(firstRead == nil && secondRead == nil && reads == 1, "a key is read from the keychain once, a missing one too")
+
+        // ATT&CK: the macOS slice, renamed techniques followed, and a group counted only for Mac malware or a Mac-only technique
+        func ref(_ kind: String, _ n: Int) -> String { "\(kind)--00000000-0000-0000-0000-\(String(format: "%012d", n))" }
+        func obj(_ kind: String, _ n: Int, _ ext: String, _ name: String, _ extra: [String: Any] = [:]) -> [String: Any] {
+            ["type": kind, "id": ref(kind, n), "name": name, "external_references": [["source_name": "mitre-attack", "external_id": ext]]].merging(extra) { $1 }
+        }
+        func uses(_ g: Int, _ kind: String, _ n: Int, _ type: String = "uses") -> [String: Any] {
+            ["type": "relationship", "id": ref("relationship", g * 100 + n), "relationship_type": type, "source_ref": ref(g < 50 ? "intrusion-set" : "attack-pattern", g), "target_ref": ref(kind, n)]
+        }
+        let phase = { (p: String) in ["kill_chain_phases": [["kill_chain_name": "mitre-attack", "phase_name": p]]] }
+        let stix: [[String: Any]] = [
+            ["type": "x-mitre-collection", "id": ref("x-mitre-collection", 1), "x_mitre_version": "99.1"],
+            ["type": "x-mitre-matrix", "id": ref("x-mitre-matrix", 1), "tactic_refs": [ref("x-mitre-tactic", 2), ref("x-mitre-tactic", 1)]],
+            ["type": "x-mitre-tactic", "id": ref("x-mitre-tactic", 1), "name": "Persistence", "x_mitre_shortname": "persistence"],
+            ["type": "x-mitre-tactic", "id": ref("x-mitre-tactic", 2), "name": "Credential Access", "x_mitre_shortname": "credential-access"],
+            obj("attack-pattern", 51, "T9001", "Keychain", ["x_mitre_platforms": ["macOS", "Linux"]].merging(phase("credential-access")) { $1 }),
+            obj("attack-pattern", 52, "T9002", "Registry", ["x_mitre_platforms": ["Windows"]].merging(phase("persistence")) { $1 }),
+            obj("attack-pattern", 53, "T9003", "Launch Agent", ["x_mitre_platforms": ["macOS"]].merging(phase("persistence")) { $1 }),
+            obj("attack-pattern", 54, "T9004", "Old Keychain", ["x_mitre_platforms": ["macOS"], "revoked": true]),
+            obj("attack-pattern", 55, "T9005", "Retired", ["x_mitre_platforms": ["macOS"], "x_mitre_deprecated": true]),
+            obj("malware", 1, "S9001", "MacOnly", ["x_mitre_platforms": ["macOS"]]),
+            obj("malware", 2, "S9002", "Framework", ["x_mitre_platforms": ["Windows", "macOS"], "description": "A commercial remote access tool."]),
+            obj("tool", 3, "S9003", "Tool", ["x_mitre_platforms": ["macOS"]]),
+            obj("malware", 4, "S9004", "BothWays", ["x_mitre_platforms": ["Windows", "macOS"], "description": "A backdoor with a variant for macOS."]),
+            obj("intrusion-set", 1, "G9001", "Users of a Mac-only technique", ["aliases": ["Users of a Mac-only technique", "Alias"],
+                "description": "[Group](https://attack.mitre.org/groups/G9001) is a group (Citation: Report) that does things. More here."]),
+            obj("intrusion-set", 2, "G9002", "Mac malware"), obj("intrusion-set", 3, "G9003", "Framework only"),
+            obj("intrusion-set", 4, "G9004", "Cross-platform Mac malware"), obj("intrusion-set", 5, "G9005", "Retired group", ["revoked": true]),
+            uses(1, "attack-pattern", 53), uses(1, "attack-pattern", 51), uses(2, "malware", 1), uses(3, "malware", 2), uses(3, "tool", 3),
+            uses(4, "malware", 4), uses(5, "malware", 1), uses(54, "attack-pattern", 51, "revoked-by"),
+        ]
+        let attack = (try? JSONSerialization.data(withJSONObject: ["type": "bundle", "objects": stix])).flatMap(Intel.attack)
+        check(attack?.techniques.map(\.id) == ["T9001", "T9003"] && attack?.tactics.map(\.id) == ["credential-access", "persistence"]
+              && attack?.version == "99.1" && attack?.malware == ["BothWays", "MacOnly"],
+              "ATT&CK's macOS slice: live Mac techniques in matrix order, Mac malware only (\(String(describing: attack?.techniques.map(\.id))), \(String(describing: attack?.malware)))")
+        check(Set(attack?.groups.map(\.id) ?? []) == ["G9001", "G9002", "G9004"] && attack?.groups.first { $0.id == "G9001" }?.uses == ["Launch Agent"],
+              "a group counts for Mac malware or a Mac-only technique, not a framework or tool that also runs on Macs (\(String(describing: attack?.groups.map(\.id))))")
+        check(attack?.groups.first { $0.id == "G9001" }.map { $0.about == "Group is a group that does things." && $0.aliases == ["Alias"] } == true,
+              "a group's description is its first sentence, as plain text (\(String(describing: attack?.groups.first?.about)))")
+        if let attack {
+            check(attack.renamed["T9004"] == "T9001" && Intel.covered(attack, by: ["r": ["T9004", "T9002", "T0000"]]) == ["T9001"],
+                  "a renamed technique still counts, under its new ID; Windows and unknown ones don't")
+            let seen = Intel.seen(["r", "r", "q", "gone"], in: attack, by: ["r": ["T9004", "T9001"], "q": []])
+            check(seen.map(\.technique.id) == ["T9001"] && seen.first?.count == 2,
+                  "catches count once each under their technique's current ID; rules with none count for nothing (\(seen.map { "\($0.technique.id)=\($0.count)" }))")
+        }
+        check(Intel.caught.values.joined().allSatisfy { $0.wholeMatch(of: #/T\d{4}(\.\d{3})?/#) != nil }, "every mapped technique is an ATT&CK ID")
+
+        // CISA's catalog: the Apple bugs, newest first, and the weaknesses behind them counted once per bug
+        let kev = try? JSONSerialization.data(withJSONObject: ["catalogVersion": "2099.01.01", "vulnerabilities": [
+            ["cveID": "CVE-2099-0001", "vendorProject": "Apple", "product": "macOS", "vulnerabilityName": "Old", "dateAdded": "2098-01-01", "cwes": ["CWE-787"], "knownRansomwareCampaignUse": "Unknown"],
+            ["cveID": "CVE-2099-0002", "vendorProject": "Apple", "product": "iOS", "vulnerabilityName": "New", "dateAdded": "2099-06-01", "cwes": ["CWE-787", "CWE-787", "CWE-416"], "knownRansomwareCampaignUse": "Known"],
+            ["cveID": "CVE-2099-0003", "vendorProject": "Microsoft", "product": "Windows", "vulnerabilityName": "Other", "dateAdded": "2099-07-01", "cwes": ["CWE-20"]]]])
+        let bugs = kev.flatMap(Intel.exploited)
+        check(bugs?.total == 3 && bugs?.apple.map(\.cve) == ["CVE-2099-0002", "CVE-2099-0001"] && bugs?.apple.first?.ransomware == true
+              && bugs.map { Intel.weaknesses($0.apple).map { "\($0.cwe)=\($0.count)" } } == ["CWE-787=2", "CWE-416=1"]
+              && bugs.map { Intel.added($0.apple, since: ISO8601DateFormatter().date(from: "2099-01-01T00:00:00Z")!) } == 1,
+              "CISA's catalog: Apple's bugs newest first, each weakness counted once per bug (\(String(describing: bugs?.apple.map(\.cve))))")
+
+        // Lookups: what each service's reply means, and only services with a key are asked
+        func said(_ id: String, _ status: Int, _ json: String) -> Lookups.Answer {
+            Lookups.answer(Lookups.services.first { $0.id == id }!, sha: fakeSha, status: status, data: Data(json.utf8))
+        }
+        let replies: [(Lookups.Answer, Lookups.Tone, String)] = [
+            (said("circl", 200, #"{"FileName":"ls","ProductCode":{"ProductName":"macOS"}}"#), .good, "A known file: ls, from macOS."),
+            (said("circl", 200, #"{"FileName":"eicar.com","KnownMalicious":"malshare.com"}"#), .bad, "Listed as malicious by malshare.com."),
+            (said("circl", 404, #"{"message":"Non existing SHA-256"}"#), .unknown, "Not in its library of known software."),
+            (said("otx", 200, #"{"pulse_info":{"count":0,"pulses":[]}}"#), .unknown, "In no community threat reports."),
+            (said("otx", 200, #"{"pulse_info":{"count":2,"pulses":[{"malware_families":[{"display_name":"AMOS"}]},{"malware_families":[{"display_name":"AMOS"},{"display_name":"Poseidon"}]}]}}"#),
+             .notice, "Named in 2 community threat reports: AMOS, Poseidon."),
+            (said("bazaar", 200, #"{"query_status":"ok","data":[{"signature":"AMOS","first_seen":"2026-01-02 03:04:05"}]}"#), .bad, "A known malware sample: AMOS, first seen 2026-01-02."),
+            (said("bazaar", 200, #"{"query_status":"hash_not_found"}"#), .unknown, "Not a sample it holds."),
+            (said("threatfox", 200, #"{"query_status":"ok","data":[{"malware_printable":"Atomic Stealer"}]}"#), .bad, "Listed as a sign of Atomic Stealer."),
+            (said("threatfox", 200, #"{"query_status":"no_result","data":"Your search did not yield any results"}"#), .unknown, "Not among its indicators."),
+            (said("urlhaus", 200, #"{"query_status":"ok","url_count":"3","signature":"Shlayer"}"#), .bad, "Spread from 3 web addresses (Shlayer)."),
+            (said("urlhaus", 200, #"{"query_status":"no_results"}"#), .unknown, "Never seen spread from a web address."),
+            (said("metadefender", 200, #"{"scan_results":{"total_detected_avs":2,"total_avs":21,"scan_details":{"A":{"threat_found":"Mac.Stealer"},"B":{"threat_found":"Mac.Stealer"},"C":{"threat_found":""}}}}"#),
+             .bad, "2 of 21 engines flag it: Mac.Stealer."),
+            (said("metadefender", 200, #"{"scan_results":{"total_detected_avs":0,"total_avs":21}}"#), .good, "None of 21 engines flag it."),
+            (said("metadefender", 404, ""), .unknown, "Never scanned there."),
+            (said("metadefender", 401, #"{"error":{"code":401000}}"#), .failed, "MetaDefender rejected the key. Check it under Keys on the Threat database page."),
+            (said("bazaar", 500, ""), .failed, "MalwareBazaar returned an error (500)."),
+        ]
+        for (a, tone, text) in replies { check(a.tone == tone && a.text == text, "\(a.source) reads its reply (\(a.text))") }
+        check(Lookups.ready { _ in nil }.map(\.id) == ["circl", "otx"] && Lookups.ready { $0 == "malwarebazaar" ? "k" : nil }.count == 5
+              && Lookups.ready { _ in "k" }.count == Lookups.services.count, "a service that needs a key is asked only once it has one")
+        let sent = Lookups.request(Lookups.services.first { $0.id == "urlhaus" }!, fakeSha, key: "K1")
+        check(sent.value(forHTTPHeaderField: "Auth-Key") == "K1" && sent.httpBody == Data("sha256_hash=\(fakeSha)".utf8)
+              && Lookups.request(Lookups.services[0], fakeSha, key: nil).url?.absoluteString.hasSuffix("/sha256/\(fakeSha)") == true,
+              "a lookup sends the fingerprint and the key, and nothing else")
+        check(KeyRow.plausible("abc123_-.") && KeyRow.plausible("") && !KeyRow.plausible("abc 123") && !KeyRow.plausible("abc\r\nX-Evil: 1"),
+              "a pasted key with a space or a line break is refused")
+        let fox = ThreatDB.threatFoxHashes(Data(#"{"query_status":"ok","data":[{"ioc":"\#(fakeSha.uppercased())","ioc_type":"sha256_hash","malware_printable":"AMOS"},{"ioc":"evil.example","ioc_type":"domain"},{"ioc":"abc","ioc_type":"sha256_hash"}]}"#.utf8))
+        check(fox.map(\.sha) == [fakeSha] && fox.first?.name == "AMOS" && Store.sources["ThreatFox"] != nil,
+              "ThreatFox's file hashes are kept, and its addresses and broken hashes aren't")
 
         if failures.isEmpty { print("Deadfall selftest: all checks passed (\(first.count) findings in fixtures)") }
         for f in failures { print("FAIL: \(f)") }
