@@ -26,6 +26,24 @@ func run(_ exe: String, _ a: [String]) -> Int32 {
 /// Stay alive long enough to be caught, as real malware would.
 func linger(_ seconds: UInt32 = 6) { sleep(seconds) }
 
+/// The escape step's folder: when the decoy was read, the uploader's last sign of life, its pid and its loot. In your own
+/// temporary folder, which only you can open, so another account on the Mac can't plant links in it.
+let escapeDir = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "deadfall-drill-escape").path
+func stamp(_ name: String) { try? "\(Date().timeIntervalSince1970)".write(toFile: escapeDir + "/" + name, atomically: true, encoding: .utf8) }
+
+/// Starts this program again with other arguments, in a session of its own if asked, and doesn't wait for it.
+func spawnSelf(_ a: [String], newSession: Bool) -> Bool {
+    var attr: posix_spawnattr_t?
+    posix_spawnattr_init(&attr)
+    defer { posix_spawnattr_destroy(&attr) }
+    if newSession { posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID)) }
+    let exe = CommandLine.arguments[0]
+    let argv: [UnsafeMutablePointer<CChar>?] = ([exe] + a).map { strdup($0) } + [nil]
+    defer { argv.forEach { free($0) } }
+    var pid: pid_t = 0
+    return posix_spawn(&pid, exe, nil, &attr, argv, environ) == 0
+}
+
 switch args.first {
 case "decoy":
     // Reads the first bytes of one of Deadfall's decoys, the way a stealer sweeps wallets and keys.
@@ -50,8 +68,16 @@ case "keychain":
 
 case "exfil":
     // Packs a note into a zip in /tmp and uploads it to this Mac's own discard port.
-    try? fm.createDirectory(atPath: "/tmp/deadfall-drill", withIntermediateDirectories: true)
-    try? Data("This is a Deadfall drill. Nothing real was taken.".utf8).write(to: URL(fileURLWithPath: "/tmp/deadfall-drill/loot.zip"))
+    // /tmp is shared: the folder must be a real one of yours, and the zip new, so no one else's link can point it elsewhere.
+    mkdir("/tmp/deadfall-drill", 0o700)
+    var st = stat()
+    guard lstat("/tmp/deadfall-drill", &st) == 0, st.st_mode & S_IFMT == S_IFDIR, st.st_uid == getuid() else { exit(5) }
+    unlink("/tmp/deadfall-drill/loot.zip")
+    let zip = open("/tmp/deadfall-drill/loot.zip", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    guard zip >= 0 else { exit(5) }
+    let note = Array("This is a Deadfall drill. Nothing real was taken.".utf8)
+    _ = write(zip, note, note.count)
+    close(zip)
     run("/usr/bin/curl", ["-s", "-m", "2", "-F", "file=@/tmp/deadfall-drill/loot.zip", "http://127.0.0.1:9/"])
     linger()
 
@@ -135,7 +161,42 @@ case "extension":
                   contents: Data(#"{"external_crx": "/tmp/deadfall-drill/helper.crx", "external_version": "1.0"}"#.utf8))
     linger()
 
+case "escape":
+    // Sets an uploader loose the way stealers detach one (a session of its own, then handed to launchd), waits until it's
+    // running, then reads a decoy. Deadfall should freeze the uploader with the reader, and lock what it was about to send.
+    guard args.count > 1, let h = FileHandle(forReadingAtPath: args[1]) else { exit(2) }
+    try? fm.removeItem(atPath: escapeDir)
+    try? fm.createDirectory(atPath: escapeDir, withIntermediateDirectories: true)
+    guard spawnSelf(["escape-child"], newSession: true) else { exit(4) }
+    for _ in 0..<300 where !fm.fileExists(atPath: escapeDir + "/beat") { usleep(10_000) }
+    stamp("read")
+    _ = try? h.read(upToCount: 64)
+    linger()
+
+case "escape-child":
+    // Starts the uploader and exits at once, so launchd adopts it and nothing ties it to the reader but its history.
+    exit(spawnSelf(["escape-uploader"], newSession: false) ? 0 : 4)
+
+case "escape-uploader":
+    // Keeps a note open as its loot and knocks on this Mac's discard port, noting the time every two milliseconds while it runs.
+    // It gives up after 20 seconds on its own, caught or not.
+    try? "\(getpid())".write(toFile: escapeDir + "/pid", atomically: true, encoding: .utf8)
+    let loot = open(escapeDir + "/loot.zip", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    let note = Array("This is a Deadfall drill. Nothing real was taken.".utf8)
+    for i in 0..<10_000 {
+        _ = pwrite(loot, note, note.count, 0)
+        stamp("beat")
+        if i % 50 == 0 {
+            let s = socket(AF_INET, SOCK_STREAM, 0)
+            var a = sockaddr_in(sin_len: UInt8(MemoryLayout<sockaddr_in>.size), sin_family: sa_family_t(AF_INET), sin_port: in_port_t(9).bigEndian,
+                                sin_addr: in_addr(s_addr: inet_addr("127.0.0.1")), sin_zero: (0, 0, 0, 0, 0, 0, 0, 0))
+            _ = withUnsafePointer(to: &a) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(s, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+            close(s)
+        }
+        usleep(2_000)
+    }
+
 default:
-    print("usage: deadfall-drill decoy PATH | prompt | dscl | keychain | exfil | persist | ransom | keylog | mine | download | steal | clip [PASTEBOARD] | extension BROWSER-DIR")
+    print("usage: deadfall-drill decoy PATH | prompt | dscl | keychain | exfil | persist | ransom | keylog | mine | download | steal | clip [PASTEBOARD] | extension BROWSER-DIR | escape PATH")
     exit(64)
 }

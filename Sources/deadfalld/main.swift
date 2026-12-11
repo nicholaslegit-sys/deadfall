@@ -34,7 +34,9 @@ let watchedEvents = ["open", "close", "exec", "btm_launch_item_add", "xp_malware
                      // ponytail: writes through a shared mmap leave close's "modified" false and aren't seen; watching mmap
                      // means every library load on the system.
                      "signal", "proc_suspend_resume", "rename", "unlink", "truncate", "setmode", "setowner", "setflags",
-                     "setacl", "link", "clone", "tcc_modify", "btm_launch_item_remove"]
+                     "setacl", "link", "clone", "tcc_modify", "btm_launch_item_remove",
+                     // Who started whom, so a catch freezes what the program set loose too (Family.swift).
+                     "fork"]
 /// File events fire constantly; their lines are decoded only when they name a path Deadfall cares about.
 let fileEvents: Set<String> = ["open", "close", "rename", "unlink", "truncate", "setmode", "setowner", "setflags", "setacl", "link", "clone"]
 
@@ -138,6 +140,7 @@ struct Proc {
     var args: [String]? = nil   // for an exec, its arguments as the kernel recorded them, which the program can't rewrite
     var cdhash = ""             // lower-case hex, empty when unsigned (ES reports unsigned code as 20 zero bytes)
     var tty = false             // started from a terminal
+    var start: Int64? = nil     // when it started, in microseconds: tells it from a later process given the same pid
 
     init(_ d: [String: Any]?) {
         guard let d else { return }
@@ -154,6 +157,7 @@ struct Proc {
         let h = (d["cdhash"] as? String ?? "").lowercased()
         cdhash = h.allSatisfy { $0 == "0" } ? "" : h
         tty = d["tty"] is [String: Any]
+        start = startTime(d["start_time"])
     }
     init(pid: Int32, exe: String, teamID: String = "", platform: Bool = false) {
         self.pid = pid; self.exe = exe; self.teamID = teamID; self.platform = platform
@@ -172,6 +176,7 @@ struct Verdict {
     var target = ""
     var resume: Int32 = 0       // a process to send SIGCONT: Deadfall, after something paused it
     var refreeze: Int32 = 0     // a frozen group someone else let continue: stop it again
+    var restop: Int32 = 0       // one frozen member of a catch's family someone else let continue
 }
 
 /// Finds the first "path" string anywhere in a JSON value. Event payloads nest
@@ -1014,14 +1019,19 @@ extension Engine {
     /// Signals: stopping or ending Deadfall or its helper, and letting a frozen program go behind your back.
     func onSignal(_ s: Proc, _ t: Proc, _ sig: Int32, _ now: Date) -> (Proc, Verdict)? {
         guard sig != 0, s.pid != getpid() else { return nil }
-        if sig == SIGCONT, t.group > 1, let leader = frozenGroups[t.group] {
-            guard execPath(t.group) == leader else { frozenGroups[t.group] = nil; return nil }           // gone, and the number reused
+        // Letting a catch go or ending it reaches what it set loose: from Deadfall or root (its password fallback), or
+        // anything ending the program caught itself.
+        if sig == SIGKILL || sig == SIGCONT, let id = catchOf(t),
+           ours(s) || (s.euid == 0 && s.pid != 1) || (sig == SIGKILL && t.pid == id) { settle(id, sig) }
+        let member = sig == SIGCONT && frozenMember(t)// frozen on its own, as part of a catch's family
+        if sig == SIGCONT, member || (t.group > 1 && frozenGroups[t.group] != nil) {
+            if !member, let leader = frozenGroups[t.group], execPath(t.group) != leader { frozenGroups[t.group] = nil; return nil }   // gone, and the number reused
             if ours(s) { frozenGroups[t.group] = nil; return nil }                                        // you pressed Let it continue
             // Root, such as the password fallback for that. Not launchd: any program can ask it to signal its own jobs (launchctl kill).
             if s.euid == 0 && s.pid != 1 { return nil }
             var v = Verdict(rule: "tamper", severity: .critical, title: "\(s.name) tried to unfreeze \(t.name)",
                             detail: "\(s.exe) tried to let \(t.name) continue behind your back. Deadfall froze it again.", freeze: s.pid != 1, target: t.exe)
-            v.refreeze = t.group
+            if member { v.restop = t.pid } else { v.refreeze = t.group }
             // The shell that started it: fg, or closing its Terminal window, which wakes stopped jobs to hang them up. That's
             // you, or code that was never frozen anyway, so it stays frozen quietly and the shell is left alone.
             if s.platform && Self.shells.contains(s.name) && s.pid == t.ppid {
@@ -1176,10 +1186,11 @@ func restoreFrozenGroups(from log: String = incidentsPath) {
     guard let text = try? String(contentsOfFile: log, encoding: .utf8) else { return }
     for line in text.split(separator: "\n") where line.contains("\"frozen\"") {
         guard let d = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
-              d["action"] as? String == "frozen", d["scope"] as? String == "group",
+              d["action"] as? String == "frozen", let scope = d["scope"] as? String, scope == "group" || scope == "process",
               let pid = (d["pid"] as? Int).map(Int32.init(truncatingIfNeeded:)), let g = (d["pgid"] as? Int).map(Int32.init(truncatingIfNeeded:)),
-              g > 1, getpgid(pid) == g, stillFrozen(pid), execPath(pid) == d["exe"] as? String else { continue }
-        frozenGroups[g] = execPath(g)
+              g > 1, scope == "process" || getpgid(pid) == g, stillFrozen(pid), execPath(pid) == d["exe"] as? String else { continue }
+        if scope == "group" { frozenGroups[g] = execPath(g) }
+        restoreFamily(d, g)
     }
 }
 
@@ -1194,7 +1205,8 @@ func freeze(_ p: Proc, orGroup: Bool = false) -> (Bool, Int32, String) {
     }
     guard p.pid > 1, !isProtected(p) else { return (false, p.pid, "process") }
     // The pid must still be the program the event named, or it exited and the number was reused.
-    let alive = (execPath(p.pid) as NSString).lastPathComponent == p.name
+    // By start time when the event has one: a program that deleted its own file has no path left to compare.
+    let alive = p.start.map { s in kinAt(p.pid)?.start == s } ?? ((execPath(p.pid) as NSString).lastPathComponent == p.name)
     guard alive || (orGroup && p.group > 1) else { return (false, p.pid, "process") }
     let group = alive ? getpgid(p.pid) : p.group
     guard group > 1, group != getpgrp() else { return (false, p.pid, "process") }
@@ -1281,13 +1293,14 @@ func responseMode(_ cfg: Config, _ now: Date = Date()) -> String {
     now.timeIntervalSince1970 < cfg.alertUntil ? "alert" : cfg.response
 }
 
-/// Ends what freeze() stopped. SIGKILL works on stopped processes.
+/// Ends what freeze() stopped, and its family. SIGKILL works on stopped processes.
 func end(_ scope: String, _ id: Int32) {
     switch scope {
     case "group": killpg(id, SIGKILL)
     case "scripts": for s in pids(named: "osascript") { let g = getpgid(s); if g > 1 { killpg(g, SIGKILL) } }
     default: kill(id, SIGKILL)
     }
+    settle(id, SIGKILL)
 }
 
 func stillFrozen(_ pid: Int32) -> Bool {
@@ -1315,6 +1328,7 @@ func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
     var froze = false, id = p.pid, scope = "process"
     let repeatHit = frozenGroups[getpgid(p.pid)] != nil
     if v.refreeze > 1 { killpg(v.refreeze, SIGSTOP) }
+    if v.restop > 1 { kill(v.restop, SIGSTOP) }
     if v.rule == "tamper" {
         if v.target == selfExe { refusedStop = Date() }
         FileHandle.standardError.write(Data("deadfalld: \(v.title). \(v.detail)\n".utf8))     // /Library/Logs/deadfalld.log, in case the catch log goes
@@ -1322,6 +1336,18 @@ func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
     if v.resume > 1 { kill(v.resume, SIGCONT) }
     let mode = responseMode(cfg)
     if v.freeze && mode != "alert" { (froze, id, scope) = freeze(p, orGroup: v.rule == "tamper") }
+    // What it set loose, and on a theft what it was packing: before anything slower, while the window is shortest.
+    var kin: [Kin] = [], held: [Held] = []
+    if froze && scope != "scripts" {
+        let roots = scope == "group" ? liveProcesses().filter { $0.group == id } : [kinAt(id)].compactMap { $0 }
+        kin = freezeFamily(roots)
+        if lockRules.contains(v.rule) {
+            held = lockStaged(roots + kin) { path in
+                cfg.decoys.contains(path) || cfg.guards.contains { path == $0.root || ($0.root.hasSuffix("/") && path.hasPrefix($0.root)) }
+            }
+        }
+        remember(id, roots: roots, kin: kin, held: held)
+    }
     // How it got started, read after the freeze (so it never delays one) and before an end, while it's all still there.
     // Two seconds at most: a file in the chain can sit on a network disk that stopped answering.
     var story: (chain: [[String: Any]], responsible: [String: Any]?) = ([], nil)
@@ -1338,14 +1364,17 @@ func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
         "did": Engine.did[v.rule] ?? v.title, "chain": story.chain,
     ]
     if let r = story.responsible { fields["responsible"] = r }
+    if !kin.isEmpty { fields["family"] = kin.map(\.record) }
+    if !held.isEmpty { fields["held"] = held.map(\.record) }
     if v.rule == "first-run" { fields["cdhash"] = p.cdhash }            // what Let it continue approves
     record(fields)
     if action == "frozen" && cfg.endAfter > 0 {
         // Nobody answered in time: end it, and say so with a line the app reads as this incident's outcome.
         DispatchQueue.global().asyncAfter(deadline: .now() + cfg.endAfter) {
-            guard scope == "scripts" || stillFrozen(id) else { return }      // resumed by the user, or already gone
+            // Let go, if it runs again even though that signal wasn't seen; otherwise gone. Its family follows either way.
+            guard scope == "scripts" || stillFrozen(id) else { settle(id, kill(id, 0) == 0 ? SIGCONT : SIGKILL); return }
             end(scope, id)
-            for k in ["did", "chain", "responsible"] { fields[k] = nil }      // the story belongs to the catch, not its ending
+            for k in ["did", "chain", "responsible", "family", "held"] { fields[k] = nil }      // the story belongs to the catch, not its ending
             fields["id"] = UUID().uuidString
             fields["time"] = iso.string(from: Date())
             fields["rule"] = "auto-end"
@@ -1726,14 +1755,15 @@ func run(_ cfg: Config) -> Never {
         if -recheck.timeIntervalSinceNow > 30 {
             recheck = Date()
             for v in engine.recheck(now: recheck) { respond(cfg, Proc(pid: 0, exe: ""), v) }
+            lineage.prune(now: recheck.timeIntervalSince1970)
             cageGroups = cageGroups.filter { killpg($0, 0) == 0 || errno == EPERM }
         }
         guard let line = buf, worthReading(line, n, pats, writePats) else { continue }
         if interesting(line, n, btmPats) { refreshStartup(cfg, after: 5) }
         let data = Data(bytes: line, count: n)
-        guard let msg = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let (proc, verdict) = engine.evaluate(msg), proc.pid != getpid(), proc.pid != es.processIdentifier
-        else { continue }
+        guard let msg = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { continue }
+        if let born = lineage.note(msg) { adopt(born, now: Date().timeIntervalSince1970) }
+        guard let (proc, verdict) = engine.evaluate(msg), proc.pid != getpid(), proc.pid != es.processIdentifier else { continue }
         // The Startup page reads cron tables, at jobs and login hooks from the helper's dump: the alert points there.
         if verdict.rule == "startup-changed", Engine.cronRoots.contains(where: verdict.target.hasPrefix) || Engine.hookFiles.contains(verdict.target) {
             refreshStartup(cfg, after: 2)
@@ -2405,6 +2435,8 @@ func selftest() -> Never {
     precondition(bounded(1, { 7 }) == 7 && bounded(0.05, { usleep(400_000); return 1 }) == nil && bounded(1, { 2 }) == nil, "a stuck read doesn't hold up events")
     usleep(600_000)
     precondition(bounded(1, { 3 }) == 3, "reading starts again once the stuck one is done")
+
+    familySelftest(e)
 
     print("deadfalld selftest: all checks passed")
     exit(0)

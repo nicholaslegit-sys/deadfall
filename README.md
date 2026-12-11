@@ -30,7 +30,7 @@
 
 Mac malware stopped trying to break your computer a while ago. Now it wants what's on it: browser passwords, session cookies, crypto wallets, your keychain. A modern infostealer grabs the lot in a few seconds, ships it off and quits, and nothing looks wrong afterwards.
 
-**Deadfall leaves it something to find.** It plants decoy passwords, cookies and wallets exactly where stealers go looking. The moment anything touches one, Deadfall freezes it on the spot and asks you what happens next. A frozen program can't send anything anywhere.
+**Deadfall leaves it something to find.** It plants decoy passwords, cookies and wallets exactly where stealers go looking. The moment anything touches one, Deadfall freezes it on the spot, along with everything it started, and asks you what happens next. A frozen program can't send anything anywhere.
 
 **It's a complete virus scanner too, decoys or not.** Scan on demand or every day against Apple's XProtect rules, YARA-Forge's community rules, MalwareBazaar's malware fingerprints and Deadfall's own infostealer checks, with ClamAV if you want it. Real-time protection still checks downloads on first run, stops `curl | sh` and ransomware, and guards your real passwords with every decoy switched off. The bait is the extra layer, for the malware no signature knows yet.
 
@@ -55,7 +55,7 @@ Mac malware stopped trying to break your computer a while ago. Now it wants what
 | **[Scanning and analysis](docs/scanning.md)** | A full scanner that needs no decoys: XProtect's and YARA-Forge's rules, MalwareBazaar hashes and Deadfall's own heuristics on every core. Unchanged files are never read twice, so a quick rescan takes about two seconds. |
 | **[The Cage](docs/cage.md)** | Run a sketchy app in Apple's sandbox, in a fake home full of trash passwords, with no internet, a fake one, or Tor. See exactly what it reached for. |
 | **[Your Mac's weak spots](docs/weak-spots.md)** | Every startup place macOS has, privacy permissions, wallet app integrity, browser extensions, Time Machine health. |
-| **[Fire drill](docs/fire-drill.md)** | Thirteen real malware behaviors, re-enacted against fake data, so you can watch each one get caught on your own Mac. |
+| **[Fire drill](docs/fire-drill.md)** | Fourteen real malware behaviors, re-enacted against fake data, so you can watch each one get caught on your own Mac. |
 | **[How it defends itself](docs/security-model.md)** | Root-owned app, tamper alarms, frozen stays frozen, an optional Touch ID lock, and an honest list of what it can't do yet. |
 | **[Privacy](docs/privacy.md)** | The two opt-in switches, word for word what each one sends, and what the collector keeps. |
 

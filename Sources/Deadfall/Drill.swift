@@ -23,6 +23,7 @@ final class Drill {
         .init(id: "dscl", title: "Test a stolen password", does: "Runs dscl authonly, against an account that doesn't exist.", layer: "Behavior rules", needsHelper: true),
         .init(id: "keychain", title: "Ask for the browser key", does: "Asks the keychain for a Safe Storage key, by a name nothing has.", layer: "Behavior rules", needsHelper: true),
         .init(id: "exfil", title: "Upload stolen files", does: "Zips a note in /tmp and uploads it to this Mac's own discard port.", layer: "Behavior rules", needsHelper: true),
+        .init(id: "escape", title: "Set an uploader loose", does: "Starts an uploader that breaks away from it (a session of its own, then adopted by launchd), the way stealers detach one, then reads a decoy. The uploader keeps a note open in /tmp and knocks on this Mac's discard port.", layer: "Tripwire", needsHelper: true),
         .init(id: "persist", title: "Survive a restart", does: "Writes a startup item pointing at a program in /tmp that doesn't exist. Never loaded.", layer: "Startup items", needsHelper: false),
         .init(id: "extension", title: "Sideload a browser extension", does: "Leaves a file telling a Chrome-family browser to install an extension from outside its store. It points at nothing, so nothing installs.", layer: "Browser extensions", needsHelper: false),
         .init(id: "ransom", title: "Encrypt files", does: "Makes twelve test files in Pictures, then overwrites them with random bytes.", layer: "Ransomware guard", needsHelper: true),
@@ -42,6 +43,8 @@ final class Drill {
     var running = false
     var finished = false
     nonisolated static var binary: URL? { Bundle.main.url(forResource: "deadfall-drill", withExtension: nil) }
+    /// Where deadfall-drill's escape step keeps its clock and loot: your own temporary folder.
+    nonisolated static let escapeDir = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "deadfall-drill-escape").path
 
     func start(_ m: AppModel) {
         guard !running else { return }
@@ -101,6 +104,29 @@ final class Drill {
             guard let decoy = p.activeDecoys.first else { return .skipped("No decoys are laid.") }
             guard launch([decoy.path]) else { break }
             if let r = await within(10, { helper("decoy") }) { return .caught(r) }
+        case "escape":
+            // How long what it set loose kept running after the decoy was read: the uploader notes the time every 2 ms.
+            guard let decoy = p.activeDecoys.first else { return .skipped("No decoys are laid.") }
+            guard launch([decoy.path]) else { break }
+            let reader = pid, dir = Self.escapeDir
+            guard let i = await within(10, { p.incidents.first { $0.rule == "decoy" && $0.pid == reader } }) else { break }
+            p.settle(i.id, as: "drill")
+            let uploader = Int32((try? String(contentsOfFile: dir + "/pid", encoding: .utf8)) ?? "") ?? 0
+            defer { if uploader > 0 { kill(uploader, SIGKILL) } }
+            guard i.frozen || i.action == "ended" else {
+                return .skipped("Deadfall is set to alert only right now, so nothing was frozen to measure.")
+            }
+            try? await Task.sleep(for: .milliseconds(300))          // time for an uploader that got away to show it
+            func time(_ f: String) -> Double? { (try? String(contentsOfFile: dir + "/" + f, encoding: .utf8)).flatMap(Double.init) }
+            let stopped = uploader > 0 && (i.frozen ? isStopped(uploader) : kill(uploader, 0) != 0)
+            guard stopped, let read = time("read"), let beat = time("beat") else {
+                return .missed("The reader was \(i.frozen ? "frozen" : "ended"), but the uploader it had set loose kept running.")
+            }
+            var st = stat()
+            let locked = stat(dir + "/loot.zip", &st) == 0 && st.st_uid == 0
+            let ms = max(0, Int(((beat - read) * 1000).rounded()))
+            return .caught("\(i.frozen ? "Frozen" : "Ended") together with the uploader it had set loose, \(ms) ms after the decoy was read"
+                           + (locked ? ". Its note was locked so only an administrator can open it." : ". Its note wasn't locked."))
         case "prompt", "dscl", "keychain", "exfil", "ransom":
             let rule = ["prompt": "fake-password-prompt", "dscl": "password-check", "keychain": "browser-key",
                         "exfil": "archive-upload", "ransom": "ransomware"][step.id]!
@@ -188,6 +214,7 @@ final class Drill {
             try? fm.removeItem(at: h.appending(path: path))
         }
         try? fm.removeItem(atPath: "/tmp/deadfall-drill")
+        try? fm.removeItem(atPath: Self.escapeDir)
         for b in Self.browserDirs {
             let dir = b.dir.appending(path: "External Extensions")
             try? fm.removeItem(at: dir.appending(path: Self.extensionID + ".json"))

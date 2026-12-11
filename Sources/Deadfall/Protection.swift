@@ -240,6 +240,11 @@ struct Incident: Identifiable, Codable, Hashable {
     var responsible: ChainNode? = nil
     /// The code hash of a downloaded program the first-run check paused: letting it continue approves that exact build.
     var cdhash: String? = nil
+    /// What it had set loose that the helper froze with it, and files it had just made that were locked to root.
+    var family: [Loose]? = nil
+    var held: [Locked]? = nil
+    struct Loose: Codable, Hashable { var pid: Int32; var exe: String }
+    struct Locked: Codable, Hashable { var path: String }
 
     var date: Date { ISO8601DateFormatter().date(from: time) ?? .distantPast }
     var level: Severity { Severity(daemon: severity) }
