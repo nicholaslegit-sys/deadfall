@@ -214,12 +214,14 @@ final class AppModel {
         audits.watchNetwork()
         schedule = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in Task { @MainActor in await self?.runSchedule() } }
         Task { try? await Task.sleep(for: .seconds(90)); await runSchedule() }      // after launch settles
+        Task { await Telemetry.shared.launch() }
     }
 
     func runSchedule() async {
         let day: TimeInterval = 86_400
         if dailyScan, !scanner.running, (scanner.last.map { -$0.date.timeIntervalSinceNow > day } ?? true) { scanner.start(.quick) }
         if dailyUpdate, !db.updating, (db.lastUpdated.map { -$0.timeIntervalSinceNow > day } ?? true) { await db.updateAll() }
+        await Telemetry.shared.sendCounts()
     }
 
     func badge(_ item: SidebarItem) -> Int {
@@ -250,6 +252,7 @@ struct RootView: View {
 
     var body: some View {
         let item = model.selection ?? .overview
+        @Bindable var telemetry = Telemetry.shared
         HStack(spacing: 0) {
             MainMenu().frame(width: 258)
             Group {
@@ -278,6 +281,7 @@ struct RootView: View {
         .tint(Palette.violet)
         .preferredColorScheme(.dark)
         .task { if !UserDefaults.standard.bool(forKey: "welcomed") { openWindow(id: "welcome") } }
+        .sheet(item: $telemetry.asking) { CrashOffer(report: $0) }
         .onChange(of: model.protection.open.count) { old, new in
             if new > old && !model.drill.running { model.selection = .realtime; NSApp.activate() }
         }
@@ -1306,6 +1310,75 @@ enum SelfTest {
               && Audits.verdict(ShellResult(status: 1, out: "! /Volumes/Backup/x/a.txt\n? /Volumes/Backup/x/b.txt\n", err: "")).hasPrefix("2 files")
               && Audits.verdict(ShellResult(status: 1, out: "", err: "Operation not permitted")).contains("Full Disk Access"),
               "a backup check's result in plain words")
+
+        // Threat counts: nothing while off, each file once, and a report with only the nine kinds. A settings domain of
+        // its own, so the test never touches yours.
+        let suite = "deadfall-selftest-telemetry-\(getpid())"
+        let (off, deduped, tripped, dropped) = MainActor.assumeIsolated { () -> (Bool, [String: Int], [String: Int], Bool) in
+            let t = Telemetry(defaults: UserDefaults(suiteName: suite)!, collector: URL(string: "https://collector.invalid"))
+            let a = Finding(path: "/tmp/a", name: "A", engine: "YARA-Forge", severity: .critical, sha256: String(repeating: "cd", count: 32))
+            var b = a
+            b.path = "/tmp/elsewhere/a"; b.severity = .high
+            let c = Finding(path: "/tmp/c", name: "C", engine: "ClamAV", severity: .high, sha256: String(repeating: "ef", count: 32))
+            t.caught("decoy", .critical, tripwire: "wallet"); t.found([a])
+            let off = t.counts.isEmpty && t.tripped.isEmpty && t.countsToSend == nil
+            t.shareCounts = true
+            t.caught("decoy", .critical, tripwire: "wallet"); t.caught("tamper", .medium); t.caught("a-rule-from-the-future", .critical)
+            t.caught("guarded-file", .critical, tripwire: "guarded"); t.caught("guarded-file", .critical, tripwire: "guarded")
+            t.found([a, b, c]); t.found([b])
+            let deduped = t.counts, tripped = t.tripped
+            t.shareCounts = false
+            return (off, deduped, tripped, t.counts.isEmpty && t.tripped.isEmpty && t.countsToSend == nil)
+        }
+        UserDefaults.standard.removePersistentDomain(forName: suite)
+        check(off, "telemetry: with sharing off, nothing is counted, queued or built to send")
+        check(deduped == ["stealer": 3, "malware": 2], "telemetry: the same file hash found twice counts once; medium and unknown rules count nothing (\(deduped))")
+        check(tripped == ["wallet": 1, "guarded": 2], "telemetry: every tripwire trip counts, by the bait sprung (\(tripped))")
+        check(dropped, "telemetry: switching sharing off drops what was waiting")
+        let sample = Telemetry.countsReport(["stealer": 70, "malware": 1, "miner": 0, "bogus": 3], app: "0.9.0")
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        check(sample.map { Set($0.keys) } == ["v", "app", "counts"] && sample?["v"] as? Int == 1 && sample?["app"] as? String == "0.9.0"
+              && sample?["counts"] as? [String: Int] == ["stealer": 50, "malware": 1]
+              && Telemetry.countsReport([:], app: "0.9.0") == nil && Telemetry.countsReport(["miner": 0, "bogus": 2], app: "0.9.0") == nil,
+              "telemetry: a counts report holds v, app and counts only, the nine kinds, each 1 to 50, and is nothing when nothing was caught (\(String(describing: sample)))")
+        let tripSample = Telemetry.countsReport(["stealer": 2], tripwires: ["wallet": 1, "guarded": 70, "elsewhere": 2, "browser": 0], app: "0.9.0")
+            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        check(tripSample.map { Set($0.keys) } == ["v", "app", "counts", "tripwires"] && tripSample?["tripwires"] as? [String: Int] == ["wallet": 1, "guarded": 50]
+              && Telemetry.countsReport(["stealer": 1], tripwires: ["elsewhere": 1], app: "0.9.0").flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["tripwires"] == nil,
+              "telemetry: tripwires go out only when one was sprung, the six kinds, each 1 to 50 (\(String(describing: tripSample)))")
+        let yours = Decoy(id: "custom-selftest", label: "t", symbol: "x", group: "Your bait", relativePath: "/tmp/deadfall-selftest-bait", content: .secrets)
+        check(Decoy.catalog.allSatisfy { Telemetry.tripwire("decoy", target: $0.path, custom: [yours]).map(Telemetry.tripwireKinds.contains) == true }
+              && Telemetry.tripwire("decoy", target: yours.path, custom: [yours]) == "custom"
+              && Telemetry.tripwire("guarded-file", target: GuardedFile.builtIn[0].path, custom: [yours]) == "guarded"
+              && Telemetry.tripwire("browser-credentials", target: yours.path, custom: [yours]) == nil,
+              "telemetry: every decoy is one of the six tripwires, yours are custom and guarded files guarded (unmapped: \(Decoy.catalog.filter { Telemetry.tripwires[$0.id] == nil }.map(\.id)))")
+        let alertOnly: Set = ["pipe-to-shell", "terminal-killed", "gatekeeper-off", "gatekeeper-override", "unsigned-temp", "new-user",
+                              "screen-sharing", "permission", "persistence", "startup-changed", "cage-upload"]
+        check(Set(Storyline.rules.keys).isSubset(of: Telemetry.kinds.keys) && Set(Telemetry.kinds.filter { $0.value == nil }.keys) == alertOnly,
+              "telemetry: every helper rule that freezes or ends something has a kind, and only alert-only ones count nothing (unlisted: \(Set(Storyline.rules.keys).subtracting(Telemetry.kinds.keys).sorted()))")
+        check(Telemetry.settled(204, "test") && !Telemetry.settled(429, "test") && !Telemetry.settled(nil, "test"),
+              "telemetry: a rate-limited or unanswered report is kept for later")
+
+        // Crash reports: a made-up one, full of what must never leave, cut down to Deadfall's stack
+        let jdoe = "/Users/jdoe/Library/Input Methods/Helper.dylib", serial = "C02ZK1ABMD6T", reporterKey = "4E1A0B2C-77AA-4F55-9B1E-0D2C3B4A5F60"
+        let installedApp = "/Applications/Deadfall.app/Contents/MacOS/Deadfall"
+        let ips = #"{"app_name":"Deadfall","timestamp":"2026-12-10 18:35:36.00 +0000","app_version":"0.9.0","slice_uuid":"feec8036-410d-3bda-80c6-19cf4053fbf2","build_version":"1","platform":1,"bug_type":"309","os_version":"macOS 26.2 (25C56)","incident_id":"9B2D6A41-1C3E-4D8F-A2B7-3E5F6A7B8C9D","name":"Deadfall"}"#
+            + "\n" + #"{"uptime":1000,"procName":"Deadfall","procPath":"\#(installedApp)","parentProc":"zsh","responsibleProc":"Terminal","procCwd":"/Users/jdoe/Desktop","userID":501,"crashReporterKey":"\#(reporterKey)","serialNumber":"\#(serial)","modelCode":"Mac15,3","incident":"9B2D6A41-1C3E-4D8F-A2B7-3E5F6A7B8C9D","bootSessionUUID":"0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0","cpuType":"ARM-64","osVersion":{"train":"macOS 26.2","build":"25C56","releaseType":"User"},"captureTime":"2026-12-10 18:35:36.0000 +0000","exception":{"type":"EXC_BAD_ACCESS","signal":"SIGSEGV","subtype":"KERN_INVALID_ADDRESS at 0x0000000000000010"},"faultingThread":0,"threads":[{"triggered":true,"id":1234,"threadState":{"x":[{"value":4242}],"pc":{"value":6595470852}},"frames":[{"imageOffset":1000,"symbol":"__pthread_kill","symbolLocation":8,"imageIndex":1},{"imageOffset":150964,"sourceFile":"Protection.swift","sourceLine":529,"symbol":"Protection.poll()","symbolLocation":412,"imageIndex":0},{"imageOffset":2000,"symbol":"static Double./ infix(_:_:)","symbolLocation":4,"imageIndex":0},{"imageOffset":3000,"imageIndex":0},{"imageOffset":77,"symbol":"jdoe_hook","symbolLocation":3,"imageIndex":2}]},{"id":1235,"frames":[{"imageOffset":10,"symbol":"OtherThreadSecret()","symbolLocation":1,"imageIndex":0}]}],"usedImages":[{"source":"P","arch":"arm64","base":4343382016,"size":638976,"uuid":"feec8036-410d-3bda-80c6-19cf4053fbf2","path":"\#(installedApp)","name":"Deadfall"},{"source":"P","arch":"arm64e","base":6594023424,"uuid":"fcee30c9-769e-3ce7-9d7c-4c36138eae8c","path":"/usr/lib/system/libsystem_kernel.dylib","name":"libsystem_kernel.dylib"},{"source":"P","arch":"arm64","base":5000000000,"uuid":"11111111-2222-3333-4444-555555555555","path":"\#(jdoe)","name":"Helper.dylib"}],"vmSummary":"ReadOnly portion of Libraries: \#(jdoe)","sharedCache":{"base":6590000000,"uuid":"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}}"#
+        let crash = CrashReports.report(ips, running: "0.9.0")?.json ?? ""
+        let crashFields = (try? JSONSerialization.jsonObject(with: Data(crash.utf8))) as? [String: Any]
+        check(crashFields.map { Set($0.keys) } == ["v", "app", "os", "arch", "process", "exception", "frames"]
+              && ["/Users/", "jdoe", "Input Methods", "Terminal", serial, reporterKey, "crashReporterKey", "Mac15", "OtherThreadSecret", "KERN_INVALID", "4242", "2026-12-10"].allSatisfy { !crash.contains($0) }
+              && crash.range(of: #"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"#, options: .regularExpression) == nil
+              && crashFields?["frames"] as? [String] == ["libsystem_kernel.dylib", "Deadfall Protection.poll() + 412", "Deadfall", "Deadfall", "Helper.dylib"]
+              && crashFields?["exception"] as? String == "EXC_BAD_ACCESS (SIGSEGV)" && crashFields?["os"] as? String == "26.2"
+              && crashFields?["arch"] as? String == "arm64" && crashFields?["process"] as? String == "Deadfall" && crashFields?["app"] as? String == "0.9.0",
+              "crash report: keeps Deadfall's own frames and other libraries by name, drops paths, the user, serial, keys, ids, times, registers and other threads (\(crash))")
+        func moved(_ to: String) -> String { ips.replacingOccurrences(of: installedApp, with: to) }
+        let helperCrash = CrashReports.report(moved(Paths.daemonBinary).replacingOccurrences(of: #""Deadfall""#, with: #""local.deadfall.daemon""#), running: "0.9.0")
+        check(helperCrash?.process == "deadfalld" && helperCrash?.json.contains(#""deadfalld Protection.poll() + 412""#) == true
+              && CrashReports.report(moved("/Applications/Deadfall.app/Contents/Resources/deadfall-drill"), running: "0.9.0") == nil
+              && CrashReports.report(moved("/Users/USER/*/build/Deadfall.app/Contents/MacOS/Deadfall"), running: "0.9.0") == nil,
+              "crash report: the installed helper is reported as deadfalld; the fire drill and copies outside /Applications not at all")
 
         if failures.isEmpty { print("Deadfall selftest: all checks passed (\(first.count) findings in fixtures)") }
         for f in failures { print("FAIL: \(f)") }

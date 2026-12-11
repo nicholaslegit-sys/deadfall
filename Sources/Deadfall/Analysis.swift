@@ -496,7 +496,7 @@ final class Analyzer {
             Task { let r = await Task.detached { Analysis.report(app) }.value; if !Task.isCancelled { report = r } },
             Task {
                 let f = await Engine.scan([app], deepApps: true, clamAV: false, cancel: stop) { _ in }.findings
-                if !Task.isCancelled { findings = f }
+                if !Task.isCancelled { findings = f; Telemetry.shared.found(f) }
             },
         ]
     }

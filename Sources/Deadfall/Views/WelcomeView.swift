@@ -19,8 +19,11 @@ struct WelcomeView: View {
     }
 
     private var steps: [Step] {
-        let p = model.protection, i = Integrations.shared
+        let p = model.protection, i = Integrations.shared, t = Telemetry.shared
         let helper = p.state == .on || p.state == .needsAccess
+        let share: [Step] = t.available ? [.init(id: "share", title: "Share threat counts and crash reports",
+                                                  detail: "Anonymous, and off unless you switch them on. Counts feed the public threat map.",
+                                                  kind: .optional, done: t.shareCounts || t.sendCrashes)] : []
         return [
             .init(id: "protect", title: "Put the decoys out and start the helper",
                   detail: helper ? "Fake passwords, cookies and wallets are where stealers look." : "Fake passwords, cookies and wallets go where stealers look. macOS asks for your password once.",
@@ -38,7 +41,7 @@ struct WelcomeView: View {
                   kind: .optional, done: i.telegramReady || i.obsidianFolder != nil || i.shortcutName != nil),
             .init(id: "intel", title: "Add a VirusTotal key", detail: "Free. Lets Deadfall ask dozens of engines about a file it isn't sure of.",
                   kind: .optional, done: Secrets.get("virustotal") != nil),
-        ]
+        ] + share
     }
 
     var body: some View {
@@ -129,7 +132,7 @@ struct WelcomeView: View {
                 Text(s.detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
-            if !s.done { action(s).disabled(!ready) }
+            if !s.done || s.id == "share" { action(s).disabled(!ready) }      // its switches stay, to switch back off
         }
         .padding(.vertical, 10)
         .opacity(s.done ? 0.72 : 1)
@@ -158,6 +161,13 @@ struct WelcomeView: View {
         case "login": Button("Turn on") { Task { await model.setOpenAtLogin(true) } }.buttonStyle(.glass)
         case "drill": Button("Open the drill") { model.selection = .drill; openWindow(id: "main") }.buttonStyle(.glass)
         case "apps": SettingsLink { Text("Open Settings") }.buttonStyle(.glass)
+        case "share":
+            let t = Telemetry.shared
+            VStack(alignment: .trailing, spacing: 6) {
+                Toggle("Threat counts", isOn: Binding(get: { t.shareCounts }, set: { t.shareCounts = $0 }))
+                Toggle("Crash reports", isOn: Binding(get: { t.sendCrashes }, set: { t.sendCrashes = $0 }))
+            }
+            .toggleStyle(.switch).controlSize(.small)
         default: Button("Add a key") { model.selection = .database; openWindow(id: "main") }.buttonStyle(.glass)
         }
     }

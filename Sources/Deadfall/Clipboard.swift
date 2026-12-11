@@ -70,7 +70,9 @@ final class ClipboardGuard {
 
     private func record(_ s: Swap) {
         swaps.insert(s, at: 0)
-        if timer != nil { notify("A copied \(s.kind) address was swapped", "Something replaced the address you copied. Don't paste it" + (s.copied == nil ? "; copy it again from the original." : ". Deadfall can put yours back.")) }
+        guard timer != nil else { return }
+        notify("A copied \(s.kind) address was swapped", "Something replaced the address you copied. Don't paste it" + (s.copied == nil ? "; copy it again from the original." : ". Deadfall can put yours back."))
+        Telemetry.shared.caught("clipboard-swap")
     }
 
     func putBack(_ s: Swap) {
@@ -86,6 +88,7 @@ final class ClipboardGuard {
     private func catchLure(_ l: Lure) {
         lures.insert(l, at: 0)
         notify("Don't paste that into Terminal", "You copied a command from \(l.app) that \(l.why)", category: "lure", info: ["lure": l.id.uuidString])
+        Telemetry.shared.caught("paste-lure")
     }
 
     /// What a paste does after Make it harmless: zsh, the Mac's shell, runs a command called "#" that doesn't exist.

@@ -12,6 +12,7 @@ struct SettingsView: View {
                 Tab("Guarded files", systemImage: "lock.doc.fill") { GuardedSettings().disabled(locked) }
                 Tab("Apps", systemImage: "square.grid.2x2") { AppsSettings().disabled(locked) }
                 Tab("General", systemImage: "gearshape") { GeneralSettings().disabled(locked) }
+                Tab("Privacy", systemImage: "hand.raised.fill") { PrivacySettings().disabled(locked) }
             }
         }
         .frame(width: 660, height: 700)
@@ -494,6 +495,56 @@ private struct GeneralSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+// MARK: - Privacy
+
+/// The only two things Deadfall sends about itself, both off until you switch them on. docs/privacy.md says the rest.
+private struct PrivacySettings: View {
+    var body: some View {
+        @Bindable var t = Telemetry.shared
+        Form {
+            if !t.available {
+                Section {
+                    Label("This copy of Deadfall has nowhere to send them, so both stay off.", systemImage: "info.circle").foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                Toggle("Share threat counts", isOn: $t.shareCounts).disabled(!t.available)
+                DisclosureGroup("Show exactly what's sent") {
+                    if let now = t.countsToSend {
+                        SentText(String(decoding: now, as: UTF8.self))
+                    } else {
+                        Text("Nothing now. On a day Deadfall catches something, it sends this, with its own numbers:").font(.caption).foregroundStyle(.secondary)
+                        SentText(String(decoding: Telemetry.countsReport(["stealer": 2, "malware": 1], tripwires: ["wallet": 1, "browser": 1], app: Telemetry.version) ?? Data(), as: UTF8.self))
+                    }
+                }
+                Link("See the threat map", destination: URL(string: "https://nicholaslegit-sys.github.io/deadfall/")!)
+            } footer: {
+                Text("At most once a day: how many threats Deadfall caught of each kind, which kinds of tripwire they sprang, and its version. No file names, paths, hashes, program names, times or anything that identifies you or this Mac.")
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                Toggle("Send crash reports", isOn: $t.sendCrashes).disabled(!t.available)
+                DisclosureGroup("Show exactly what's sent") {
+                    if let next = t.waiting.first {
+                        SentText(next.json)
+                        if t.waiting.count > 1 { Text("\(t.waiting.count - 1) more waiting.").font(.caption).foregroundStyle(.secondary) }
+                    } else {
+                        Text("No crash reports are waiting.").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            } footer: {
+                Text("When Deadfall or its helper crashes, the next time it opens: where in Deadfall's code, the kind of crash, the chip, and the versions of Deadfall and macOS. Off, Deadfall shows you each one and asks.")
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                Link("What Deadfall sends, and what it never does", destination: URL(string: "https://github.com/nicholaslegit-sys/deadfall/blob/main/docs/privacy.md")!)
+            }
+        }
+        .formStyle(.grouped)
+        .task { await t.look() }
     }
 }
 

@@ -160,6 +160,7 @@ final class Cage {
         Integrations.shared.report(.init(title: "\(s.name) tried to \(b.what)", detail: "Caught in Deadfall's cage. The walls stopped it.",
                                          program: Self.command(for: s.target)?.last ?? s.target.path,
                                          rule: "cage-blocked", severity: "high", action: "caged"))
+        Telemetry.shared.caught("cage-blocked", once: s.id.uuidString)          // one app in the cage counts once
     }
 
     /// Ends the app and everything it started, and its way out: something that slipped out of its process group
@@ -188,6 +189,7 @@ final class Cage {
                                                  detail: "Caught in Deadfall's cage. It got a trash file; the real one was walled off.",
                                                  program: Self.command(for: s.target)?.last ?? s.target.path,
                                                  rule: "cage-bait", severity: "high", action: "caged"))
+                Telemetry.shared.caught("cage-bait", once: s.id.uuidString)
             }
         }
         if internet != .tor, !sessions.contains(where: { $0.internet == .tor && $0.running }) { Tor.shared.stop() }

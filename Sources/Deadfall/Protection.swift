@@ -523,6 +523,7 @@ final class Protection {
         let fresh = Self.unalerted(new, after: alertedThrough).filter { !seen.contains($0.id) && $0.level >= .medium }
         seen.formUnion(new.map(\.id))
         if let newest = new.first { alertedThrough = newest.id }
+        for i in fresh { Telemetry.shared.caught(i.rule, i.level, tripwire: Telemetry.tripwire(i.rule, target: i.target, custom: tripwire.customDecoys)) }
         if fresh.contains(where: { $0.rule == "wallet-changed" }) { onWalletChange?() }
         let (alerts, extra) = Self.burst(fresh.count)
         var alarmed = false
@@ -843,6 +844,7 @@ final class Protection {
         let serious = found.filter { $0.severity >= .medium }
         downloadFindings.insert(contentsOf: serious, at: 0)
         for f in serious { notify("Threat in a new download", "\(f.fileName): \(f.name)") }
+        Telemetry.shared.found(serious)
     }
 }
 

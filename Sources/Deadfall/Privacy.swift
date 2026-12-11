@@ -47,6 +47,11 @@ final class Privacy {
                 notify("\(w.name) is watching your keyboard", "It isn't signed by a known developer. Keyloggers work this way.")
             }
         }
+        if started {
+            // An untrusted program newly on the keyboard or the microphone; the same program file counts once.
+            let before = Set((microphone + keyboard).map(\.pid))
+            for w in mic + keys where !w.trusted && !before.contains(w.pid) { Telemetry.shared.caught("unsigned-listener", once: digest(w.path)?.hex) }
+        }
         microphone = mic; cameras = cams; keyboard = keys
     }
 
@@ -293,6 +298,7 @@ final class MinerWatch {
             var reason: String?
             if Self.looksLikeMiner(Self.arguments(pid)) {
                 reason = "Started with crypto-mining settings."
+                Telemetry.shared.caught("miner-watch", once: digest(path)?.hex)       // only busy-and-unsigned isn't proof enough to count
             } else if cores > 1.5 {
                 hot[pid, default: 0] += 1
                 if hot[pid]! >= 12, !signature(of: URL(fileURLWithPath: path)).trusted {

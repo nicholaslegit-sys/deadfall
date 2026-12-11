@@ -60,6 +60,7 @@ final class Scanner {
             }
             await MainActor.run {
                 self.findings = result.findings
+                Telemetry.shared.found(result.findings)
                 self.stats = result.stats
                 self.running = false
                 self.memory = (Store.shared.fileCount, Store.shared.diskSize)
