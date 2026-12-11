@@ -1,74 +1,193 @@
 import SwiftUI
+import AppKit
 
-// MARK: - Color
+// MARK: - The print
 
+/// Deadfall is printed the way its icon is: two blocks, ink and slate, on paper. Rust is the snap of the trap, kept for
+/// alarms and tripwires and nothing else. The values are the threat map's (site/style.css).
+///
+/// In dark mode the same blocks are printed on black paper: ink and paper swap, slate goes a shade deeper so paper-coloured
+/// type stays readable on it, and rust is lifted to keep its contrast. With Increase Contrast on, the quiet colours darken.
 enum Palette {
-    static let brass = Color(red: 1.00, green: 0.74, blue: 0.22)    // amber: attention
-    static let lichen = Color(red: 0.22, green: 0.90, blue: 0.62)   // mint: protected, passing
-    static let flare = Color(red: 1.00, green: 0.30, blue: 0.38)    // coral: tripped, critical
-    static let dusk = Color(red: 0.50, green: 0.57, blue: 0.72)     // slate: inactive
-    static let bone = Color.white
-    static let violet = Color(red: 0.58, green: 0.38, blue: 1.00)
-    static let cyan = Color(red: 0.18, green: 0.80, blue: 1.00)
-    static let blue = Color(red: 0.24, green: 0.48, blue: 1.00)
-    static let pink = Color(red: 1.00, green: 0.38, blue: 0.74)
-    static let orange = Color(red: 1.00, green: 0.52, blue: 0.20)
-    static let ink = Color(red: 0.04, green: 0.05, blue: 0.11)
+    static let paper = tone(light: 0xEDEAE2, dark: 0x1B1B1F)
+    /// Hover, pressed and filled-in areas: paper pressed a little harder.
+    static let paperDeep = tone(light: 0xE1DCCF, dark: 0x28282E)
+    static let ink = tone(light: 0x1B1B1F, dark: 0xEDEAE2)
+    /// The colour block: marks, fills and the off-register shadow, never small text.
+    static let slate = tone(light: 0x7A95A3, dark: 0x4A5D68)
+    /// Slate cut deep enough for text: 5.7:1 on paper, 5.4:1 on black paper.
+    static let slateInk = tone(light: 0x4A5D68, dark: 0x7A95A3, lightContrast: 0x2E3B43, darkContrast: 0xA9BCC6)
+    /// Hairlines between rows.
+    static let rule = tone(light: 0xD3CDC0, dark: 0x3A3A41, lightContrast: 0x8F8879, darkContrast: 0x6A6A72)
+    /// Alarms and tripwires: 4.9:1 on paper; 4.7:1 on black paper.
+    static let rust = tone(light: 0xB23A2E, dark: 0xD9604F)
+    /// What system controls (switches, checkboxes, progress) are drawn in.
+    static let control = tone(light: 0x1B1B1F, dark: 0x7A95A3)
+    /// How far the second block sits off register.
+    static let off: CGFloat = 3
 
-    /// Colors handed out in turn to lists of equal things (decoys, sources), so each gets its own.
-    static let rainbow: [Color] = [cyan, violet, pink, orange, lichen, blue, brass]
+    /// The icon's own inks, for pictures that stay printed on paper in either mode (the welcome scene, the alarm).
+    enum Fixed {
+        static let paper = rgb(0xEDEAE2), ink = rgb(0x1B1B1F), slate = rgb(0x7A95A3), rust = rgb(0xB23A2E)
+    }
+
+    static func rgb(_ v: UInt32) -> Color {
+        Color(red: Double(v >> 16 & 255) / 255, green: Double(v >> 8 & 255) / 255, blue: Double(v & 255) / 255)
+    }
+
+    private static func tone(light: UInt32, dark: UInt32, lightContrast: UInt32? = nil, darkContrast: UInt32? = nil) -> Color {
+        func ns(_ v: UInt32) -> NSColor {
+            NSColor(srgbRed: CGFloat(v >> 16 & 255) / 255, green: CGFloat(v >> 8 & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
+        }
+        return Color(nsColor: NSColor(name: nil) { a in
+            switch a.bestMatch(from: [.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua]) {
+            case .darkAqua: ns(dark)
+            case .accessibilityHighContrastDarkAqua: ns(darkContrast ?? dark)
+            case .accessibilityHighContrastAqua: ns(lightContrast ?? light)
+            default: ns(light)
+            }
+        })
+    }
 }
 
-/// A two-color gradient: every section, tile and orb is drawn from one.
-struct Hue: Equatable {
-    let a: Color, b: Color
-    init(_ a: Color, _ b: Color) { self.a = a; self.b = b }
-    /// A lighter-to-deeper gradient from a single color.
-    init(_ c: Color) { a = c.mix(with: .white, by: 0.18); b = c.mix(with: .black, by: 0.22) }
+/// Light print, dark print, or whichever the Mac is using. Set on the whole app, so every window, sheet and the menu bar
+/// panel follow it; the full-screen alarm is always the light print.
+enum Look: String, CaseIterable, Identifiable {
+    case system, light, dark
+    var id: Self { self }
+    var title: String {
+        switch self { case .system: "System"; case .light: "Light"; case .dark: "Dark" }
+    }
+    static let key = "look"
+    @MainActor static func apply(_ look: Look) {
+        NSApp.appearance = switch look {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+    @MainActor static func applySaved() { apply(Look(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .system) }
+}
 
-    var gradient: LinearGradient { LinearGradient(colors: [a, b], startPoint: .topLeading, endPoint: .bottomTrailing) }
+/// What a mark says: ink for the ordinary and for what wants a look, slate for what's quiet or fine, rust for an alarm.
+/// Shape and words carry the meaning too, so nothing depends on colour alone.
+enum Tone: Equatable {
+    case ink, calm, alarm
 
-    static let shield = Hue(Palette.cyan, Palette.blue)
-    static let scan = Hue(Color(red: 0.72, green: 0.45, blue: 1.0), Color(red: 0.35, green: 0.25, blue: 0.95))
-    static let bolt = Hue(Palette.orange, Palette.pink)
-    static let power = Hue(Color(red: 1.0, green: 0.84, blue: 0.25), Palette.orange)
-    static let network = Hue(Palette.lichen, Color(red: 0.05, green: 0.65, blue: 0.75))
-    static let lock = Hue(Palette.blue, Palette.violet)
-    static let box = Hue(Palette.pink, Color(red: 0.85, green: 0.20, blue: 0.40))
-    static let books = Hue(Color(red: 0.62, green: 0.40, blue: 1.0), Color(red: 0.95, green: 0.35, blue: 0.80))
-    static let puzzle = Hue(Palette.violet, Palette.cyan)
-    static let drill = Hue(Palette.orange, Palette.flare)
-    static let cage = Hue(Palette.pink, Palette.violet)
-    static let privacy = Hue(Palette.cyan, Color(red: 0.25, green: 0.45, blue: 1.0))
-    static let good = Hue(Palette.lichen, Palette.cyan)
-    static let warn = Hue(Color(red: 1.0, green: 0.84, blue: 0.25), Palette.orange)
-    static let bad = Hue(Palette.flare, Palette.pink)
-    static let idle = Hue(Palette.dusk)
+    /// The block a mark is cut from.
+    var face: Color {
+        switch self { case .ink: Palette.ink; case .calm: Palette.slate; case .alarm: Palette.rust }
+    }
+    /// A glyph cut out of that block.
+    var glyph: Color {
+        switch self { case .calm: Palette.ink; default: Palette.paper }
+    }
+    /// Type and line marks in this tone, on paper.
+    var text: Color {
+        switch self { case .ink: Palette.ink; case .calm: Palette.slateInk; case .alarm: Palette.rust }
+    }
 }
 
 extension Font {
-    /// SF Rounded, heavy: headlines and big numbers.
-    static func display(_ size: CGFloat, _ weight: Font.Weight = .bold) -> Font { .system(size: size, weight: weight, design: .rounded) }
+    /// The heavy sans of the masthead: headlines and big numbers.
+    static func display(_ size: CGFloat, _ weight: Font.Weight = .heavy) -> Font { .system(size: size, weight: weight) }
+}
+
+extension View {
+    /// The second block, pressed a little off register behind type or a mark. It slides out from under as it appears.
+    func offRegister(_ distance: CGFloat = Palette.off, _ color: Color = Palette.slate) -> some View {
+        modifier(OffRegister(distance: distance, color: color))
+    }
+
+    /// Paper inside a 2-point ink rule, with the slate block cut a little off register behind it. Rust for an alarm.
+    /// `pressed` pushes the paper down into register, as when something is dragged over it.
+    func panel(_ tone: Tone = .ink, seed: UInt64 = 5, pressed: Bool = false) -> some View {
+        modifier(Panel(tone: tone, seed: seed, pressed: pressed))
+    }
+
+    /// Comes up onto the page a moment after what's `order` places before it. Just there, with Reduce Motion.
+    func printIn(_ order: Int = 0) -> some View { modifier(PrintIn(order: order)) }
+
+    /// A window or sheet printed on paper: grain behind, ink type, slate for what's secondary, controls in ink.
+    func printed() -> some View {
+        foregroundStyle(Palette.ink, Palette.slateInk, Palette.slateInk)
+            .tint(Palette.control)
+            .background { PaperBackground() }
+    }
+}
+
+// MARK: - Motion
+
+/// How things move: quick, settling, never in the way. Every one of these is still under Reduce Motion.
+enum Motion {
+    static let settle = Animation.spring(duration: 0.45, bounce: 0.35)
+    static func printIn(_ order: Int) -> Animation { .easeOut(duration: 0.4).delay(min(Double(order) * 0.06, 0.42)) }
+}
+
+private struct OffRegister: ViewModifier {
+    let distance: CGFloat
+    let color: Color
+    @State private var out = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let d = out || reduceMotion ? distance : 0
+        content
+            .shadow(color: color, radius: 0, x: d, y: d)
+            .onAppear { if !reduceMotion { withAnimation(Motion.settle.delay(0.18)) { out = true } } }
+    }
+}
+
+private struct Panel: ViewModifier {
+    let tone: Tone
+    let seed: UInt64
+    let pressed: Bool
+    @State private var out = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let edge = tone == .alarm ? Palette.rust : Palette.ink
+        let d: CGFloat = pressed ? 0 : out || reduceMotion ? 4 : 0
+        content
+            .offset(x: pressed ? 2 : 0, y: pressed ? 2 : 0)
+            .background(Palette.paper, in: RoundedRectangle(cornerRadius: 4).offset(x: pressed ? 2 : 0, y: pressed ? 2 : 0))
+            .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(edge, lineWidth: 2).offset(x: pressed ? 2 : 0, y: pressed ? 2 : 0) }
+            .background { Cut(seed: seed, corner: 4).fill(tone == .alarm ? Palette.rust : Palette.slate).offset(x: d, y: d) }
+            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: pressed)
+            .onAppear { if !reduceMotion { withAnimation(Motion.settle.delay(0.1)) { out = true } } }
+    }
+}
+
+private struct PrintIn: ViewModifier {
+    let order: Int
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let on = shown || reduceMotion
+        content
+            .opacity(on ? 1 : 0)
+            .offset(y: on ? 0 : 10)
+            .onAppear { if !reduceMotion { withAnimation(Motion.printIn(order)) { shown = true } } }
+    }
 }
 
 extension Severity {
     var color: Color {
         switch self {
-        case .critical: Palette.flare
-        case .high: Palette.orange
-        case .medium: Palette.brass
-        case .low: Palette.dusk
+        case .critical, .high: Palette.rust
+        case .medium: Palette.ink
+        case .low: Palette.slateInk
         }
     }
-    var hue: Hue {
+    var tone: Tone {
         switch self {
-        case .critical: .bad
-        case .high: Hue(Palette.orange, Palette.flare)
-        case .medium: .warn
-        case .low: .idle
+        case .critical, .high: .alarm
+        case .medium: .ink
+        case .low: .calm
         }
     }
-    /// Shape differs by level so severity never depends on color alone.
+    /// Shape differs by level so severity never depends on colour alone.
     var symbol: String {
         switch self {
         case .critical: "xmark.octagon.fill"
@@ -79,77 +198,236 @@ extension Severity {
     }
 }
 
+// MARK: - Paper, and how blocks are cut
+
+/// Seeded noise, so every cut and every sheet of paper comes out the same on every launch.
+struct Seeded {
+    private var s: UInt64
+    init(_ seed: UInt64) { s = seed &+ 0x9E37_79B9_7F4A_7C15 }
+    /// In 0..<1.
+    mutating func unit() -> Double {
+        s = s &+ 0x9E37_79B9_7F4A_7C15
+        var z = s
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return Double((z ^ (z >> 31)) >> 11) / Double(1 << 53)
+    }
+    /// In -1..<1.
+    mutating func signed() -> CGFloat { CGFloat(unit() * 2 - 1) }
+}
+
+/// A stable seed for a name. `hashValue` changes every launch, which would recut every block.
+func seed(_ s: String) -> UInt64 { s.unicodeScalars.reduce(5381) { $0 &* 33 &+ UInt64($1.value) } }
+
+/// Paper grain, made once: sparse specks of ink, the way the threat map makes it.
+enum Grain {
+    static let light = make(red: 27, green: 27, blue: 31, strength: 1)
+    static let dark = make(red: 237, green: 234, blue: 226, strength: 0.5)
+
+    private static func make(red: Double, green: Double, blue: Double, strength: Double) -> CGImage? {
+        let n = 180
+        var px = [UInt8](repeating: 0, count: n * n * 4)
+        var g = Seeded(7)
+        for i in stride(from: 0, to: px.count, by: 4) {
+            let r = g.unit()
+            let a = (r < 0.5 ? r * 22 : r > 0.995 ? 60 : 0) * strength, k = a / 255
+            px[i] = UInt8(red * k); px[i + 1] = UInt8(green * k); px[i + 2] = UInt8(blue * k); px[i + 3] = UInt8(a)
+        }
+        return px.withUnsafeMutableBytes { buf in
+            CGContext(data: buf.baseAddress, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
+                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+        }
+    }
+}
+
+/// The sheet everything is printed on.
+struct PaperBackground: View {
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        Palette.paper
+            .overlay {
+                if let grain = scheme == .dark ? Grain.dark : Grain.light {
+                    Image(decorative: grain, scale: 1).resizable(resizingMode: .tile)
+                }
+            }
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
+    }
+}
+
+/// A block cut by hand: its edges wander up to `depth` points off true, the same way every time for a given seed.
+struct Cut: Shape {
+    var seed: UInt64 = 1
+    var depth: CGFloat = 0.8
+    var corner: CGFloat = 3
+
+    func path(in r: CGRect) -> Path {
+        var g = Seeded(seed)
+        var p = Path()
+        let c = min(corner, r.width / 2, r.height / 2)
+        let edges: [(CGPoint, CGPoint, CGVector)] = [
+            (CGPoint(x: r.minX + c, y: r.minY), CGPoint(x: r.maxX - c, y: r.minY), CGVector(dx: 0, dy: 1)),
+            (CGPoint(x: r.maxX, y: r.minY + c), CGPoint(x: r.maxX, y: r.maxY - c), CGVector(dx: -1, dy: 0)),
+            (CGPoint(x: r.maxX - c, y: r.maxY), CGPoint(x: r.minX + c, y: r.maxY), CGVector(dx: 0, dy: -1)),
+            (CGPoint(x: r.minX, y: r.maxY - c), CGPoint(x: r.minX, y: r.minY + c), CGVector(dx: 1, dy: 0)),
+        ]
+        for (n, (a, b, normal)) in edges.enumerated() {
+            let count = max(1, Int(hypot(b.x - a.x, b.y - a.y) / 8))
+            for k in 0...count {
+                let t = CGFloat(k) / CGFloat(count), w = k == 0 || k == count ? 0 : g.signed() * depth
+                let pt = CGPoint(x: a.x + (b.x - a.x) * t + normal.dx * w, y: a.y + (b.y - a.y) * t + normal.dy * w)
+                if n == 0 && k == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
+            }
+        }
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// A round block cut by hand.
+struct CutCircle: Shape {
+    var seed: UInt64 = 1
+    var depth: CGFloat = 1.2
+
+    func path(in r: CGRect) -> Path {
+        var g = Seeded(seed)
+        let n = 56, rad = min(r.width, r.height) / 2 - depth
+        return Path { p in
+            for k in 0..<n {
+                let a = Double(k) / Double(n) * 2 * .pi, d = rad + g.signed() * depth
+                let pt = CGPoint(x: r.midX + cos(a) * d, y: r.midY + sin(a) * d)
+                if k == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
+            }
+            p.closeSubpath()
+        }
+    }
+}
+
+// MARK: - Buttons
+
+/// The threat map's buttons. `inked`: a solid ink block on its slate shadow, which presses down into it. `outlined`: ink rule on
+/// paper. `alarm`: the inked button in rust, for ending something.
+struct PrintButtonStyle: ButtonStyle {
+    enum Kind { case inked, outlined, alarm }
+    let kind: Kind
+    func makeBody(configuration: Configuration) -> some View { PrintButton(configuration: configuration, kind: kind) }
+}
+
+extension ButtonStyle where Self == PrintButtonStyle {
+    static var inked: Self { .init(kind: .inked) }
+    static var outlined: Self { .init(kind: .outlined) }
+    static var alarm: Self { .init(kind: .alarm) }
+}
+
+private struct PrintButton: View {
+    let configuration: ButtonStyleConfiguration
+    let kind: PrintButtonStyle.Kind
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.controlSize) private var controlSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hover = false
+
+    var body: some View {
+        let solid = kind != .outlined, pressed = configuration.isPressed
+        let shift: CGFloat = !solid || !enabled ? 0 : pressed ? Palette.off : hover ? 1 : 0
+        let (h, v, font): (CGFloat, CGFloat, Font) = switch controlSize {
+        case .mini, .small: (9, 3, .callout.weight(.semibold))
+        case .large: (16, 7, .body.weight(.semibold))
+        case .extraLarge: (22, 11, .title3.weight(.semibold))
+        default: (12, 4, .body.weight(.semibold))
+        }
+        configuration.label
+            .font(font)
+            .foregroundStyle(solid ? Palette.paper : Palette.ink)
+            .padding(.horizontal, h).padding(.vertical, v)
+            .background {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(solid ? (kind == .alarm ? Palette.rust : Palette.ink) : pressed || hover ? Palette.paperDeep : Palette.paper)
+            }
+            .overlay { if !solid { RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.ink, lineWidth: 2) } }
+            .background {
+                if solid && enabled {
+                    Cut(seed: 3, depth: 0.5, corner: 3).fill(Palette.slate).offset(x: Palette.off - shift, y: Palette.off - shift)
+                }
+            }
+            .offset(x: shift, y: shift)
+            .opacity(enabled ? 1 : 0.45)
+            .contentShape(Rectangle())
+            .onHover { hover = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: shift)
+    }
+}
+
 // MARK: - Building blocks
 
-/// The colorful rounded-square icon used everywhere: sidebar, rows, tiles.
+/// A mark cut from one block, with the slate block off register behind it: sidebar, rows, tiles.
 struct IconTile: View {
     let symbol: String
-    var hue: Hue
+    var tone: Tone = .ink
     var size: CGFloat = 28
 
     var body: some View {
-        // A circle inside a rounded square reads as clutter, so ".circle.fill" variants lose the circle.
+        // A circle inside a square block reads as clutter, so ".circle.fill" variants lose the circle.
         let name = symbol.hasSuffix(".circle.fill") ? String(symbol.dropLast(12)) : symbol
-        RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-            .fill(hue.gradient)
-            .overlay(
-                RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                    .fill(LinearGradient(colors: [.white.opacity(0.35), .clear], startPoint: .top, endPoint: .center))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).strokeBorder(.white.opacity(0.22), lineWidth: 0.6)
-            )
-            .overlay(
-                Image(systemName: name)
-                    .font(.system(size: size * 0.48, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.25), radius: 1, y: 0.5)
-            )
-            .frame(width: size, height: size)
-            .shadow(color: hue.b.opacity(0.45), radius: size * 0.2, y: size * 0.08)
-            .accessibilityHidden(true)
+        let s = seed(name), corner = size * 0.12
+        ZStack {
+            if tone != .calm {
+                Cut(seed: s, depth: 0.6, corner: corner).fill(Palette.slate).offset(x: size * 0.08, y: size * 0.08)
+            }
+            Cut(seed: s &+ 1, depth: 0.6, corner: corner).fill(tone.face)
+            Image(systemName: name)
+                .font(.system(size: size * 0.46, weight: .semibold))
+                .foregroundStyle(tone.glyph)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
     }
 }
 
 struct SeverityMark: View {
     let severity: Severity
     var body: some View {
-        IconTile(symbol: severity.symbol, hue: severity.hue, size: 30)
+        IconTile(symbol: severity.symbol, tone: severity.tone, size: 30)
             .accessibilityElement()
             .accessibilityLabel("\(severity.label) severity")
     }
 }
 
-/// A slowly drifting mesh of color behind every page, tinted toward the page's own hue.
-struct Backdrop: View {
-    var hue: Hue
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+/// A word pressed onto the page at a slight angle, the way a proof gets marked: "Armed", "Tripped", "Caught here".
+struct Stamp: View {
+    let text: String
+    var tone: Tone = .ink
 
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 24, paused: reduceMotion)) { t in
-            let s = Float(t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 10_000))
-            MeshGradient(
-                width: 3, height: 3,
-                points: [
-                    [0, 0], [0.5 + 0.12 * sin(s * 0.21), 0], [1, 0],
-                    [0, 0.5 + 0.14 * sin(s * 0.17)], [0.5 + 0.18 * cos(s * 0.23), 0.5 + 0.16 * sin(s * 0.19)], [1, 0.5 + 0.12 * cos(s * 0.15)],
-                    [0, 1], [0.5 + 0.12 * cos(s * 0.13), 1], [1, 1],
-                ],
-                colors: [
-                    Palette.ink.mix(with: hue.a, by: 0.55), Palette.ink.mix(with: Palette.violet, by: 0.30), Palette.ink.mix(with: hue.b, by: 0.45),
-                    Palette.ink.mix(with: Palette.blue, by: 0.25), Palette.ink.mix(with: hue.a, by: 0.22), Palette.ink.mix(with: Palette.pink, by: 0.28),
-                    Palette.ink, Palette.ink.mix(with: hue.b, by: 0.30), Palette.ink.mix(with: Palette.cyan, by: 0.18),
-                ]
-            )
+    init(_ text: String, tone: Tone = .ink) { self.text = text; self.tone = tone }
+
+    var body: some View { Face(text: text, tone: tone).id(text) }     // a new word is stamped afresh
+
+    private struct Face: View {
+        let text: String
+        let tone: Tone
+        @State private var down = false
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+        var body: some View {
+            let on = down || reduceMotion
+            Text(text)
+                .font(.caption.weight(.heavy))
+                .foregroundStyle(tone.text)
+                .padding(.horizontal, 7).padding(.vertical, 2)
+                .background(Palette.paper, in: RoundedRectangle(cornerRadius: 3))
+                .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(tone.text, lineWidth: 2) }
+                .scaleEffect(on ? 1 : 1.5)
+                .opacity(on ? 1 : 0)
+                .rotationEffect(.degrees(on ? -3 : -10))
+                .fixedSize()
+                .onAppear { if !reduceMotion { withAnimation(.spring(duration: 0.35, bounce: 0.4).delay(0.2)) { down = true } } }
         }
-        .animation(.easeInOut(duration: 0.9), value: hue)
-        .ignoresSafeArea()
     }
 }
 
-/// A Liquid Glass panel, faintly tinted.
+/// A panel: paper inside an ink rule, the slate block behind.
 struct Card<Content: View>: View {
-    var tint: Color? = nil
+    var tone: Tone = .ink
     var padding: CGFloat = 18
     @ViewBuilder var content: Content
 
@@ -157,35 +435,33 @@ struct Card<Content: View>: View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(.regular.tint((tint ?? .white).opacity(tint == nil ? 0.02 : 0.12)), in: .rect(cornerRadius: 24))
+            .panel(tone)
     }
 }
 
-/// A page: the section's icon, a rounded headline, then glass cards.
+/// A page: its headline with the slate block behind, then what's on it.
 struct Page<Content: View>: View {
     let title: String
     var subtitle: String? = nil
     @ViewBuilder var content: Content
-    @Environment(AppModel.self) private var model
 
     var body: some View {
-        let item = model.selection ?? .overview
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                HStack(alignment: .center, spacing: 16) {
-                    IconTile(symbol: item.symbol, hue: item.hue, size: 56)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(title).font(.display(28)).fixedSize(horizontal: false, vertical: true)
-                        if let subtitle {
-                            Text(subtitle).font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title).font(.display(30)).tracking(-0.6).offRegister(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    if let subtitle {
+                        Text(subtitle).font(.title3).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .padding(.bottom, 4)
-                content
+                .padding(.bottom, 8)
+                .printIn(0)
+                content.printIn(1)
             }
             .frame(maxWidth: 860, alignment: .leading)
-            .padding(.horizontal, 32)
+            .padding(.horizontal, 36)
             .padding(.top, 46)          // clear of the window controls; there is no title bar
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity)
@@ -193,20 +469,22 @@ struct Page<Content: View>: View {
     }
 }
 
-/// A row: colorful icon, what it is, its state, and an optional action.
+/// A row: its mark, what it is, its state, and an optional action.
 struct LedgerRow<Trailing: View>: View {
     let symbol: String
-    let tint: Color
+    let tone: Tone
     let title: String
     let value: String
     @ViewBuilder var trailing: Trailing
 
     var body: some View {
         HStack(alignment: .center, spacing: 14) {
-            IconTile(symbol: symbol, hue: Hue(tint), size: 32)
+            IconTile(symbol: symbol, tone: tone, size: 28)
             VStack(alignment: .leading, spacing: 3) {
                 Text(title).font(.headline)
-                Text(value).foregroundStyle(.secondary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                if !value.isEmpty {
+                    Text(value).foregroundStyle(.secondary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 12)
             trailing
@@ -216,32 +494,31 @@ struct LedgerRow<Trailing: View>: View {
 }
 
 extension LedgerRow where Trailing == EmptyView {
-    init(symbol: String, tint: Color, title: String, value: String) {
-        self.init(symbol: symbol, tint: tint, title: title, value: value) { EmptyView() }
+    init(symbol: String, tone: Tone, title: String, value: String) {
+        self.init(symbol: symbol, tone: tone, title: title, value: value) { EmptyView() }
     }
 }
 
-/// Rows grouped on one glass panel, with hairlines between them.
+/// Rows set like the threat map's tables: a 2-point ink rule on top, hairlines between.
 struct Ledger<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Group(subviews: content) { rows in
                 ForEach(rows.indices, id: \.self) { i in
-                    if i != rows.startIndex { Divider().padding(.leading, 46) }
-                    rows[i]
+                    if i != rows.startIndex { Rectangle().fill(Palette.rule).frame(height: 1) }
+                    rows[i].printIn(2 + i)
                 }
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 4)
+        .padding(.top, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .glassEffect(.regular.tint(.white.opacity(0.02)), in: .rect(cornerRadius: 24))
+        .overlay(alignment: .top) { Rectangle().fill(Palette.ink).frame(height: 2) }
     }
 }
 
 /// What doesn't fit in a list's first rows: a "+N more" link that opens them as plain one-line rows, built only as they
-/// scroll into view. No tiles, glass or shadows, however many there are.
+/// scroll into view. No marks or panels, however many there are.
 struct MoreRows<Item: Identifiable, Row: View>: View {
     let items: [Item]
     @ViewBuilder var row: (Item) -> Row
@@ -268,113 +545,116 @@ struct SectionTitle: View {
     var detail: String? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(text).font(.display(20, .semibold))
+            Text(text).font(.display(19, .bold)).tracking(-0.2).accessibilityAddTraits(.isHeader)
             if let detail { Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         }
-        .padding(.top, 10)
+        .padding(.top, 12)
     }
 }
 
-/// A big number on glass: the overview's and scan page's summary tiles.
+/// A big number under an ink rule, its slate block off register: the overview's and scan page's figures.
 struct StatTile<Accessory: View>: View {
     let symbol: String
-    let hue: Hue
+    let tone: Tone
     let value: String
     let title: String
     var detail: String = ""
     @ViewBuilder var accessory: Accessory
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top) {
-                IconTile(symbol: symbol, hue: hue, size: 36)
-                Spacer()
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 7) {
+                Image(systemName: symbol).font(.system(size: 13, weight: .semibold)).foregroundStyle(tone.text).accessibilityHidden(true)
+                Text(title).font(.headline)
+                Spacer(minLength: 6)
                 accessory
             }
+            .frame(minHeight: 24)
             Text(value)
-                .font(.display(26))
-                .foregroundStyle(LinearGradient(colors: [.white, hue.a.mix(with: .white, by: 0.4)], startPoint: .top, endPoint: .bottom))
+                .font(.display(28)).tracking(-0.8)
                 .monospacedDigit()
                 .contentTransition(.numericText())
                 .lineLimit(1).minimumScaleFactor(0.6)
-            Text(title).font(.headline)
+                .offRegister(2, tone == .alarm ? Palette.rust : Palette.slate)
+                .animation(reduceMotion ? nil : .snappy, value: value)
             if !detail.isEmpty {
                 Text(detail).font(.callout).foregroundStyle(.secondary).lineLimit(3).fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
-        .glassEffect(.regular.tint(hue.a.opacity(0.10)), in: .rect(cornerRadius: 24))
+        .padding(.top, 10)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, minHeight: 128, alignment: .topLeading)
+        .overlay(alignment: .top) { Rectangle().fill(Palette.ink).frame(height: 2) }
     }
 }
 
 extension StatTile where Accessory == EmptyView {
-    init(symbol: String, hue: Hue, value: String, title: String, detail: String = "") {
-        self.init(symbol: symbol, hue: hue, value: value, title: title, detail: detail) { EmptyView() }
+    init(symbol: String, tone: Tone, value: String, title: String, detail: String = "") {
+        self.init(symbol: symbol, tone: tone, value: value, title: title, detail: detail) { EmptyView() }
     }
 }
 
-/// A glowing orb with a turning gradient ring: the overview's status and the scan button.
-struct Orb<Label: View>: View {
-    let hue: Hue
+/// A round seal cut from one block, the second block off register behind it, and a ring of gouges that turns while
+/// something runs: the overview's status and the scan button.
+struct Seal<Label: View>: View {
+    let tone: Tone
     var size: CGFloat = 132
-    var spinning = true
+    var turning = false
     var fast = false
     @ViewBuilder var label: Label
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || !spinning)) { t in
-            let turn = t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 360) * (fast ? 140 : 30)
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion || !turning)) { t in
+            let turn = turning && !reduceMotion ? t.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 360) * (fast ? 90 : 24) : 0
             ZStack {
-                Circle().fill(hue.gradient).blur(radius: size * 0.22).opacity(0.75)
-                Circle()
-                    .fill(RadialGradient(colors: [hue.a.opacity(0.55), hue.b.opacity(0.9)], center: .topLeading, startRadius: 4, endRadius: size))
-                    .padding(size * 0.07)
-                Circle()
-                    .strokeBorder(AngularGradient(colors: [hue.a, Palette.pink, hue.b, .white.opacity(0.9), hue.a], center: .center),
-                                  lineWidth: size * 0.045)
+                CutCircle(seed: 11, depth: size * 0.008).fill(tone == .calm ? Palette.ink : Palette.slate)
+                    .offset(x: size * 0.035, y: size * 0.035)
+                CutCircle(seed: 12, depth: size * 0.008).fill(tone.face)
+                Circle().inset(by: size * 0.075)
+                    .stroke(tone.glyph.opacity(0.5), style: StrokeStyle(lineWidth: max(1.5, size * 0.014), lineCap: .round,
+                                                                         dash: [size * 0.03, size * 0.055]))
                     .rotationEffect(.degrees(turn))
-                Circle()
-                    .fill(LinearGradient(colors: [.white.opacity(0.35), .clear], startPoint: .top, endPoint: .center))
-                    .padding(size * 0.1)
-                label.foregroundStyle(.white).shadow(color: .black.opacity(0.3), radius: 2, y: 1)
+                label.foregroundStyle(tone.glyph)
             }
+            .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: tone)
         }
         .frame(width: size, height: size)
     }
 }
 
-/// A gradient progress ring with a score in the middle.
+/// An ink arc on a ruled track, the score in the middle.
 struct ScoreRing: View {
     let value: Int
     let total: Int
-    var hue: Hue
     var size: CGFloat = 92
+    @State private var drawn = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let f = total == 0 ? 0 : Double(value) / Double(total)
         ZStack {
-            Circle().stroke(.white.opacity(0.1), lineWidth: size * 0.11)
+            Circle().stroke(Palette.rule, lineWidth: size * 0.11)
             Circle()
-                .trim(from: 0, to: f)
-                .stroke(AngularGradient(colors: [hue.a, hue.b, hue.a], center: .center), style: StrokeStyle(lineWidth: size * 0.11, lineCap: .round))
+                .trim(from: 0, to: drawn || reduceMotion ? f : 0)                // drawn round on arrival
+                .stroke(Palette.ink, style: StrokeStyle(lineWidth: size * 0.11, lineCap: .butt))
                 .rotationEffect(.degrees(-90))
-                .shadow(color: hue.a.opacity(0.6), radius: 6)
             VStack(spacing: 0) {
                 Text("\(value)").font(.display(size * 0.3)).contentTransition(.numericText())
                 Text("of \(total)").font(.caption).foregroundStyle(.secondary)
             }
         }
         .frame(width: size, height: size)
-        .animation(.spring(duration: 0.8), value: value)
+        .animation(reduceMotion ? nil : .spring(duration: 0.8), value: value)
+        .onAppear { if !reduceMotion { withAnimation(.easeOut(duration: 0.9).delay(0.25)) { drawn = true } } }
     }
 }
 
 // MARK: - The tripwire
 
-/// The overview's signature: a glowing wire strung between two stakes with the real decoys
-/// hanging from it as colored bait. When something takes the bait, the wire is drawn snapped.
+/// The overview's signature: an ink wire strung between two stakes with the real decoys hanging from it as bait.
+/// When something takes the bait, the wire is drawn snapped, in rust.
 struct TripwireView: View {
     enum Mode: Hashable { case packed, blind, armed, tripped }
 
@@ -407,11 +687,6 @@ struct TripwireView: View {
         return out
     }
 
-    /// Each bait keeps its colour from the armed wire; anything that isn't a decoy is red.
-    static func hue(_ b: Bait, in all: [Bait]) -> Hue {
-        all.firstIndex { $0.label == b.label }.map { Hue(Palette.rainbow[$0 % Palette.rainbow.count]) } ?? .bad
-    }
-
     struct Wire: Shape {
         func path(in r: CGRect) -> Path {
             Path { p in
@@ -433,7 +708,7 @@ struct TripwireView: View {
     var body: some View {
         if mode == .tripped {
             let (shown, more) = Self.split(trips)
-            SnappedWire(trips: shown, more: more, rest: baits.filter { b in !trips.contains { $0.label == b.label } }, all: baits)
+            SnappedWire(trips: shown, more: more, rest: baits.filter { b in !trips.contains { $0.label == b.label } })
         } else {
             standing
         }
@@ -446,30 +721,23 @@ struct TripwireView: View {
             let n = max(baits.count, 1)
             let ts = (0..<baits.count).map { CGFloat($0 + 1) / CGFloat(n + 1) }
             let live = mode == .armed
-            let wireStyle = LinearGradient(colors: mode == .packed ? [Palette.dusk.opacity(0.5)] : [Palette.brass, Palette.pink, Palette.violet, Palette.cyan],
-                                           startPoint: .leading, endPoint: .trailing)
+            let wire = mode == .armed ? Palette.ink : Palette.slateInk
 
             ZStack {
                 Posts(a: a, b: b)
                 Wire()
-                    .stroke(wireStyle, style: StrokeStyle(lineWidth: live ? 2.4 : 1.8, lineCap: .round, dash: mode == .packed ? [4, 6] : []))
-                    .shadow(color: live ? Palette.pink.opacity(0.8) : .clear, radius: 6)
-                    .opacity(mode == .blind ? 0.5 : 1)
+                    .stroke(wire, style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: mode == .packed ? [4, 6] : []))
                 if live {
                     Wire()
-                        .trim(from: max(0, glint - 0.08), to: min(1, max(0, glint)))
-                        .stroke(.white, style: StrokeStyle(lineWidth: 4, lineCap: .round))
-                        .blur(radius: 1.5)
-                        .shadow(color: .white, radius: 6)
+                        .trim(from: max(0, glint - 0.06), to: min(1, max(0, glint)))
+                        .stroke(Palette.slate, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 }
 
                 ForEach(Array(baits.enumerated()), id: \.offset) { i, bait in
                     let at = Self.point(ts[i], a, c, b)
                     Path { p in p.move(to: at); p.addLine(to: CGPoint(x: at.x, y: at.y + 18)) }
-                        .stroke(.white.opacity(mode == .packed ? 0.25 : 0.6), lineWidth: 1)
-                    IconTile(symbol: bait.symbol, hue: Hue(Palette.rainbow[i % Palette.rainbow.count]), size: 34)
-                        .opacity(mode == .packed ? 0.55 : mode == .blind ? 0.75 : 1)
-                        .saturation(mode == .packed ? 0.6 : 1)
+                        .stroke(wire, lineWidth: 1)
+                    IconTile(symbol: bait.symbol, tone: mode == .packed ? .calm : .ink, size: 32)
                         .position(x: at.x, y: at.y + 36)
                         .help(bait.label)
                         .accessibilityElement()
@@ -485,26 +753,25 @@ struct TripwireView: View {
     }
 }
 
+/// The two stakes the wire is strung between, cut from ink.
 private struct Posts: View {
     let a: CGPoint, b: CGPoint
     var body: some View {
         ForEach([a, b], id: \.x) { s in
-            Capsule()
-                .fill(LinearGradient(colors: [.white.opacity(0.85), Palette.dusk], startPoint: .top, endPoint: .bottom))
+            Cut(seed: UInt64(s.x), depth: 0.5, corner: 1).fill(Palette.ink)
                 .frame(width: 5, height: 40)
                 .position(x: s.x, y: s.y + 4)
         }
     }
 }
 
-/// The wire pulls taut under the first bait that tripped, snaps with a spark, and everything drops.
-/// What tripped lands in the order it tripped; everything untouched slides up behind it into a counted pile.
+/// The wire pulls taut under the first bait that tripped, snaps, and everything drops.
+/// What tripped lands in the order it tripped, in rust; everything untouched slides up behind it into a counted pile.
 /// Click the first bait to see it again.
 private struct SnappedWire: View {
     let trips: [TripwireView.Bait]
     let more: [TripwireView.Bait]       // tripped too, but past the cap: one "+N" chip
     let rest: [TripwireView.Bait]
-    let all: [TripwireView.Bait]
 
     @State private var start = Date()
     @State private var settled = false
@@ -515,7 +782,7 @@ private struct SnappedWire: View {
     private var row: [TripwireView.Bait] { more.isEmpty ? trips : trips + [.init(label: "+\(more.count)", symbol: "plus")] }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private let snapAt = 0.55, fall = 0.6, ground: CGFloat = 110, size: CGFloat = 34
+    private let snapAt = 0.55, fall = 0.6, ground: CGFloat = 110, size: CGFloat = 32
 
     var body: some View {
         TimelineView(.animation(paused: settled || reduceMotion)) { ctx in
@@ -575,16 +842,13 @@ private struct SnappedWire: View {
 
             if u < 0 {
                 Path { q in q.move(to: a); q.addQuadCurve(to: p, control: mix(a, c, t0)); q.addQuadCurve(to: b, control: mix(c, b, t0)) }
-                    .stroke(LinearGradient(colors: [Palette.brass, Palette.pink, Palette.violet, Palette.cyan], startPoint: .leading, endPoint: .trailing),
-                            style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
-                    .shadow(color: Palette.pink.opacity(0.4 + 0.6 * ease(t / snapAt)), radius: 6)
+                    .stroke(Palette.ink, style: StrokeStyle(lineWidth: 2, lineCap: .round))
             } else {
                 Path { q in
                     q.move(to: a); q.addQuadCurve(to: leftEnd, control: leftCtl)
                     q.move(to: b); q.addQuadCurve(to: rightEnd, control: rightCtl)
                 }
-                .stroke(Palette.flare, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                .shadow(color: Palette.flare, radius: 6)
+                .stroke(Palette.rust, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
                 if u < 0.45 { Spark(at: p, progress: u / 0.45) }
             }
 
@@ -595,19 +859,18 @@ private struct SnappedWire: View {
                     q.move(to: CGPoint(x: at.x, y: at.y - 36)); q.addLine(to: CGPoint(x: at.x, y: at.y - size / 2))
                 }
             }
-            .stroke(.white.opacity(0.6), lineWidth: 1)
+            .stroke(Palette.ink, lineWidth: 1)
 
             // The pile first, so what tripped lands in front of it
             ForEach(Array(rest.prefix(5).enumerated()).reversed(), id: \.offset) { j, bait in
                 let at = place(row.count + j)
-                IconTile(symbol: bait.symbol, hue: TripwireView.hue(bait, in: all), size: size)
-                    .saturation(0.75)
+                IconTile(symbol: bait.symbol, tone: .calm, size: size)
                     .rotationEffect(.degrees(at.angle))
                     .position(x: at.x, y: at.y)
             }
             if !rest.isEmpty {
                 let front = place(row.count)
-                Count(n: rest.count, tint: Palette.dusk)
+                Count(n: rest.count, tint: Palette.slateInk)
                     .opacity(ease((t - snapAt - 0.9 - 0.07 * Double(row.count)) / 0.3))
                     .position(x: front.x + size / 2 + 2, y: front.y - size / 2 - 2)
                 Color.clear
@@ -623,10 +886,11 @@ private struct SnappedWire: View {
             if !more.isEmpty {
                 let at = place(trips.count)
                 Text("+\(more.count)")
-                    .font(.system(size: 13, weight: .bold, design: .rounded)).monospacedDigit()
+                    .font(.system(size: 13, weight: .heavy)).monospacedDigit()
+                    .foregroundStyle(Palette.paper)
                     .frame(minWidth: size, minHeight: size)
                     .padding(.horizontal, 4)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(Palette.flare.opacity(0.85)))
+                    .background { Cut(seed: 21, depth: 0.6, corner: 4).fill(Palette.rust) }
                     .position(x: at.x, y: at.y)
                     .onHover { showMore = $0 }
                     .popover(isPresented: $showMore, arrowEdge: .bottom) { moreList }
@@ -637,12 +901,11 @@ private struct SnappedWire: View {
             ForEach(Array(trips.enumerated()).reversed(), id: \.offset) { i, bait in
                 let at = place(i)
                 ZStack {
-                    IconTile(symbol: bait.symbol, hue: TripwireView.hue(bait, in: all), size: size)
-                    IconTile(symbol: bait.symbol, hue: .bad, size: size).opacity(at.red)
+                    IconTile(symbol: bait.symbol, tone: .ink, size: size)
+                    IconTile(symbol: bait.symbol, tone: .alarm, size: size).opacity(at.red)
                 }
-                .shadow(color: Palette.flare.opacity(at.red * 0.7), radius: 8)
                 .rotationEffect(.degrees(at.angle))
-                .overlay(alignment: .topTrailing) { if bait.hits > 1 { Count(n: bait.hits, tint: Palette.flare).offset(x: 8, y: -8) } }
+                .overlay(alignment: .topTrailing) { if bait.hits > 1 { Count(n: bait.hits, tint: Palette.rust).offset(x: 8, y: -8) } }
                 .position(x: at.x, y: at.y)
                 .onTapGesture { if i == 0 { start = .now } }
                 .help(bait.label + (bait.date.map { ", tripped \($0.relative)" } ?? "") + (bait.hits > 1 ? ", \(bait.hits) times" : ""))
@@ -652,13 +915,13 @@ private struct SnappedWire: View {
         }
     }
 
-    /// Plain rows, built only as they scroll into view: no tiles, shadows or glass, however many there are.
+    /// Plain rows, built only as they scroll into view: no marks or panels, however many there are.
     private var moreList: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 6) {
                 ForEach(more, id: \.label) { bait in
                     HStack(spacing: 8) {
-                        Image(systemName: bait.symbol).foregroundStyle(Palette.flare).frame(width: 16)
+                        Image(systemName: bait.symbol).foregroundStyle(Palette.rust).frame(width: 16)
                         Text(bait.label).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 8)
                         if bait.hits > 1 { Text("\(bait.hits)×").monospacedDigit().foregroundStyle(.secondary) }
@@ -677,7 +940,7 @@ private struct SnappedWire: View {
             Text("Untouched").font(.headline)
             ForEach(rest, id: \.label) { bait in
                 HStack(spacing: 8) {
-                    IconTile(symbol: bait.symbol, hue: TripwireView.hue(bait, in: all), size: 20)
+                    IconTile(symbol: bait.symbol, tone: .calm, size: 20)
                     Text(bait.label)
                 }
             }
@@ -696,14 +959,14 @@ private struct SnappedWire: View {
     }
 }
 
-/// The flash where the wire breaks: a ring and ten sparks flying out.
+/// Where the wire breaks: a rust ring and ten cuts flying out.
 private struct Spark: View {
     let at: CGPoint
     let progress: Double
     var body: some View {
         let e = 1 - (1 - progress) * (1 - progress)
         ZStack {
-            Circle().stroke(.white.opacity((1 - e) * 0.7), lineWidth: 2).frame(width: 8 + 70 * e, height: 8 + 70 * e)
+            Circle().stroke(Palette.rust.opacity(1 - e), lineWidth: 2).frame(width: 8 + 70 * e, height: 8 + 70 * e)
             Path { q in
                 for k in 0..<10 {
                     let angle = Double(k) * .pi / 5 + 0.3
@@ -712,29 +975,27 @@ private struct Spark: View {
                     q.addLine(to: CGPoint(x: cos(angle) * r1, y: sin(angle) * r1))
                 }
             }
-            .stroke(Palette.flare, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+            .stroke(Palette.rust, style: StrokeStyle(lineWidth: 2, lineCap: .butt))
             .offset(x: 40, y: 40)
             .frame(width: 80, height: 80)
             .opacity(1 - progress)
         }
-        .shadow(color: .white, radius: 4)
         .position(at)
         .allowsHitTesting(false)
     }
 }
 
-/// A tiny count in a tile's corner.
+/// A tiny count in a mark's corner.
 private struct Count: View {
     let n: Int
     let tint: Color
     var body: some View {
         Text("\(n)")
-            .font(.system(size: 10, weight: .bold).monospacedDigit())
-            .foregroundStyle(.white)
-            .padding(.horizontal, 5)
+            .font(.system(size: 10, weight: .heavy).monospacedDigit())
+            .foregroundStyle(Palette.paper)
+            .padding(.horizontal, 4)
             .frame(minWidth: 17, minHeight: 17)
-            .background(Capsule().fill(tint))
-            .overlay(Capsule().strokeBorder(.white.opacity(0.7), lineWidth: 1))
+            .background { RoundedRectangle(cornerRadius: 3).fill(tint) }
     }
 }
 

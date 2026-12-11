@@ -51,5 +51,5 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: In Console.app, search for Deadfall or deadfalld. Look it over for anything personal before you post.
+      description: In Deadfall, Settings › About › Report a problem makes one with personal details taken out; paste it here. Or, in Console.app, search for Deadfall or deadfalld. Look it over for anything personal before you post.
       render: text

@@ -162,7 +162,7 @@ struct PrivacyView: View {
             Ledger {
                 if p.cameras.isEmpty { quiet("video.slash.fill", "Every camera is off.") }
                 ForEach(p.cameras, id: \.self) { cam in
-                    LedgerRow(symbol: "video.fill", tint: Palette.flare, title: cam, value: "In use") { EmptyView() }
+                    LedgerRow(symbol: "video.fill", tone: .alarm, title: cam, value: "In use") { EmptyView() }
                 }
             }
 
@@ -184,22 +184,22 @@ struct PrivacyView: View {
         let settings = "x-apple.systempreferences:com.apple.preference.security?"
         if a.grantsBlocked {
             Text("macOS lets Deadfall read its permission records only with Full Disk Access. Give Deadfall Full Disk Access in System Settings, then check again.")
-                .foregroundStyle(Palette.brass).fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)
         }
         Ledger {
             if a.grants.isEmpty && !a.grantsBlocked { quiet("hand.raised.slash.fill", "No app holds these permissions.") }
             // The odd ones come first; past eight, plain lines behind "+N more"
             ForEach(a.grants.prefix(8)) { g in
-                LedgerRow(symbol: g.flag == nil ? "hand.raised.fill" : "exclamationmark", tint: g.flag == nil ? Palette.lichen : Palette.brass,
+                LedgerRow(symbol: g.flag == nil ? "hand.raised.fill" : "exclamationmark", tone: g.flag == nil ? .calm : .ink,
                           title: g.name, value: g.powers.joined(separator: ", ") + "\n" + note(g)) {
-                    Button("Review in System Settings") { NSWorkspace.shared.open(URL(string: settings + g.anchor)!) }.buttonStyle(.glass)
+                    Button("Review in System Settings") { NSWorkspace.shared.open(URL(string: settings + g.anchor)!) }.buttonStyle(.outlined)
                 }
             }
             if a.grants.count > 8 {
                 MoreRows(items: Array(a.grants.dropFirst(8))) { g in
                     HStack(spacing: 8) {
                         Image(systemName: g.flag == nil ? "hand.raised.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(g.flag == nil ? Palette.lichen : Palette.brass).frame(width: 16)
+                            .foregroundStyle(g.flag == nil ? Palette.slateInk : Palette.ink).frame(width: 16)
                         Text(g.name).truncationMode(.middle)
                         Spacer(minLength: 8)
                         Text(g.powers.joined(separator: ", ")).foregroundStyle(.secondary)
@@ -211,9 +211,9 @@ struct PrivacyView: View {
         }
         HStack {
             if a.grantsBlocked {
-                Button("Open Full Disk Access") { NSWorkspace.shared.open(URL(string: settings + "Privacy_AllFiles")!) }.buttonStyle(.glassProminent)
+                Button("Open Full Disk Access") { NSWorkspace.shared.open(URL(string: settings + "Privacy_AllFiles")!) }.buttonStyle(.inked)
             }
-            Button("Check again") { Task { await a.refreshAll() } }.buttonStyle(.glass).disabled(a.loading)
+            Button("Check again") { Task { await a.refreshAll() } }.buttonStyle(.outlined).disabled(a.loading)
         }
     }
 
@@ -222,25 +222,25 @@ struct PrivacyView: View {
     }
 
     private func quiet(_ symbol: String, _ text: String) -> some View {
-        LedgerRow(symbol: symbol, tint: Palette.lichen, title: text, value: "") { EmptyView() }
+        LedgerRow(symbol: symbol, tone: .calm, title: text, value: "") { EmptyView() }
     }
 
     private func row(_ w: Privacy.Watcher, symbol: String) -> some View {
         HStack(alignment: .top, spacing: 14) {
-            IconTile(symbol: w.trusted ? symbol : "exclamationmark", hue: w.trusted ? .good : .warn, size: 32)
+            IconTile(symbol: w.trusted ? symbol : "exclamationmark", tone: w.trusted ? .calm : .ink, size: 32)
             VStack(alignment: .leading, spacing: 4) {
                 Text(w.name).font(.headline)
                 Text(w.path).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
-                Text("Process \(w.pid). \(w.signature).").font(.caption).foregroundStyle(w.trusted ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Palette.brass))
+                Text("Process \(w.pid). \(w.signature).").font(.caption).foregroundStyle(w.trusted ? AnyShapeStyle(.tertiary) : AnyShapeStyle(Palette.ink))
                 if !w.trusted { VTLookup(path: w.path) }
             }
             Spacer(minLength: 12)
             VStack(alignment: .trailing, spacing: 8) {
                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: w.path)]) }
-                    .buttonStyle(.glass).disabled(w.path.isEmpty)
+                    .buttonStyle(.outlined).disabled(w.path.isEmpty)
                 if !w.trusted {
                     Button("End it", role: .destructive) { kill(w.pid, SIGKILL); model.privacy.refresh() }
-                        .buttonStyle(.glassProminent).tint(Palette.flare)
+                        .buttonStyle(.alarm)
                 }
             }
         }

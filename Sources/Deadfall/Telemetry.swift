@@ -309,14 +309,16 @@ enum CrashReports {
 /// A report exactly as it would be sent, in the canary sheet's box.
 struct SentText: View {
     let text: String
-    init(_ text: String) { self.text = text }
+    var height: CGFloat = 220
+    init(_ text: String, height: CGFloat = 220) { self.text = text; self.height = height }
     var body: some View {
         ScrollView {
             Text(text).font(.callout.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(height: min(220, CGFloat(text.split(separator: "\n").count) * 17 + 8))
-        .padding(6)
-        .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary))
+        .frame(height: min(height, CGFloat(text.split(separator: "\n").count) * 17 + 8))
+        .padding(8)
+        .background(Palette.paperDeep, in: .rect(cornerRadius: 3))
+        .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule, lineWidth: 1) }
     }
 }
 
@@ -325,18 +327,20 @@ struct CrashOffer: View {
     let report: CrashReports.Pending
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text((report.process == "deadfalld" ? "Deadfall's helper crashed " : "Deadfall crashed ") + report.date.relative).font(.title2.weight(.semibold))
+            Text((report.process == "deadfalld" ? "Deadfall's helper crashed " : "Deadfall crashed ") + report.date.relative).font(.display(22))
+                .offRegister(1.5).accessibilityAddTraits(.isHeader)
             Text("Sending this report helps fix it. It's all that would leave this Mac: where in Deadfall's code it crashed, the kind of crash, the chip, and the versions of Deadfall and macOS.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             SentText(report.json)
             Text("To send these without asking, turn on Send crash reports in Settings › Privacy.").font(.callout).foregroundStyle(.secondary)
             HStack {
                 Spacer()
-                Button("Don't send", role: .cancel) { Task { await Telemetry.shared.answer(report, send: false) } }.keyboardShortcut(.cancelAction)
-                Button("Send") { Task { await Telemetry.shared.answer(report, send: true) } }.keyboardShortcut(.defaultAction).buttonStyle(.glassProminent)
+                Button("Don't send", role: .cancel) { Task { await Telemetry.shared.answer(report, send: false) } }.keyboardShortcut(.cancelAction).buttonStyle(.outlined)
+                Button("Send") { Task { await Telemetry.shared.answer(report, send: true) } }.keyboardShortcut(.defaultAction).buttonStyle(.inked)
             }
         }
         .padding(24)
         .frame(width: 560)
+        .printed()
     }
 }

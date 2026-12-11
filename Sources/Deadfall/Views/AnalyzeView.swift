@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct AnalyzeView: View {
     @Environment(AppModel.self) private var model
     @State private var choosing = false
+    @State private var dropping = false
     @State private var confirming = false
     @State private var hasKey = Secrets.get("virustotal") != nil
     @State private var removing = false
@@ -28,7 +29,7 @@ struct AnalyzeView: View {
             } else {
                 Page(title: "Look inside an app before you trust it.",
                      subtitle: "Deadfall reads who signed it, whether anyone changed it since, what it installed and where it came from. Nothing leaves your Mac unless you ask.") {
-                    if let removed { Text(removed).font(.headline).foregroundStyle(Palette.lichen) }
+                    if let removed { Text(removed).font(.headline) }
                     diskImage
                     dropZone
                     appList
@@ -39,7 +40,7 @@ struct AnalyzeView: View {
             guard let url = urls.first else { return false }
             open(url)
             return true
-        }
+        } isTargeted: { dropping = $0 }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.item]) { result in
             if case .success(let url) = result { open(url) }
         }
@@ -69,10 +70,10 @@ struct AnalyzeView: View {
                     HStack(spacing: 10) {
                         Image(nsImage: NSWorkspace.shared.icon(forFile: app.path)).resizable().frame(width: 26, height: 26)
                         Text(app.deletingPathExtension().lastPathComponent)
-                        if running.contains(app.standardizedFileURL.path) { Text("Open now").font(.caption).foregroundStyle(Palette.lichen) }
+                        if running.contains(app.standardizedFileURL.path) { Text("Open now").font(.caption).foregroundStyle(Palette.slateInk) }
                         Spacer(minLength: 8)
-                        Button("Look inside") { inspecting = app }.buttonStyle(.glass)
-                        Button("Analyze") { model.analyzing = app }.buttonStyle(.glass)
+                        Button("Look inside") { inspecting = app }.buttonStyle(.outlined)
+                        Button("Analyze") { model.analyzing = app }.buttonStyle(.outlined)
                     }
                     .padding(.vertical, 6)
                     .help(app.path)
@@ -88,11 +89,11 @@ struct AnalyzeView: View {
             SectionTitle(text: "The disk image “\(v.name)”", detail: v.problems.isEmpty ? "Checked when it opened. Nothing on it looks wrong."
                                                                                      : "Checked when it opened. Read this before you open anything on it.")
             Ledger {
-                if v.problems.isEmpty { LedgerRow(symbol: "checkmark", tint: Palette.lichen, title: "Nothing wrong found.", value: "") }
-                ForEach(v.problems, id: \.self) { LedgerRow(symbol: "exclamationmark.triangle.fill", tint: Palette.flare, title: $0, value: "") }
+                if v.problems.isEmpty { LedgerRow(symbol: "checkmark", tone: .calm, title: "Nothing wrong found.", value: "") }
+                ForEach(v.problems, id: \.self) { LedgerRow(symbol: "exclamationmark.triangle.fill", tone: .alarm, title: $0, value: "") }
                 ForEach(v.apps, id: \.self) { app in
-                    LedgerRow(symbol: "app.fill", tint: Palette.cyan, title: app.lastPathComponent, value: app.path) {
-                        Button("Analyze") { model.analyzing = app }.buttonStyle(.glass).disabled(model.analyzing == app)
+                    LedgerRow(symbol: "app.fill", tone: .ink, title: app.lastPathComponent, value: app.path) {
+                        Button("Analyze") { model.analyzing = app }.buttonStyle(.outlined).disabled(model.analyzing == app)
                     }
                 }
             }
@@ -101,17 +102,17 @@ struct AnalyzeView: View {
 
     private var dropZone: some View {
         HStack(spacing: 22) {
-            Orb(hue: model.selection?.hue ?? .scan, size: 120) { Image(systemName: "stethoscope").font(.system(size: 44, weight: .bold)) }
+            Seal(tone: .ink, size: 120) { Image(systemName: "stethoscope").font(.system(size: 44, weight: .bold)) }
             VStack(alignment: .leading, spacing: 10) {
                 Text("Drop an app here to look inside it, or any file to see who signed it.").font(.headline)
                 Button { choosing = true } label: { Label("Choose…", systemImage: "folder.fill") }
-                    .buttonStyle(.glassProminent).controlSize(.large)
+                    .buttonStyle(.inked).controlSize(.large)
                 Text("Or press Analyze on anything Deadfall caught.").font(.callout).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
         }
         .padding(22)
-        .glassEffect(.regular.tint(Hue.cage.a.opacity(0.08)), in: .rect(cornerRadius: 28))
+        .panel(seed: 41, pressed: dropping)
     }
 
     @ViewBuilder private func report(_ r: Analysis.Report) -> some View {
@@ -122,67 +123,67 @@ struct AnalyzeView: View {
         SectionTitle(text: "Who signed it", detail: "A signature says who made it and proves nothing changed since. Gatekeeper is the check macOS runs when you open it.")
         Ledger {
             let m = r.main
-            LedgerRow(symbol: "signature", tint: m.signer.tint, title: m.signer.label,
+            LedgerRow(symbol: "signature", tone: m.signer.tone, title: m.signer.label,
                       value: [m.leaf, m.team.map { "Team \($0)" }, m.signed.map { "Signed \($0.formatted(date: .long, time: .omitted))" }]
                         .compactMap { $0 }.joined(separator: "\n"))
             if m.signer != .apple && m.signer != .unsigned {
-                LedgerRow(symbol: m.runtime ? "lock.shield.fill" : "lock.open.fill", tint: m.runtime ? Palette.lichen : Palette.brass,
+                LedgerRow(symbol: m.runtime ? "lock.shield.fill" : "lock.open.fill", tone: m.runtime ? .calm : .ink,
                           title: m.runtime ? "Tamper protection is on" : "Tamper protection is off",
                           value: m.runtime ? "macOS stops other programs from slipping code into it." : "Other programs can slip code into it while it runs.")
             }
             LedgerRow(symbol: r.gatekeeper.accepted ? "checkmark.seal.fill" : "xmark.seal.fill",
-                      tint: r.gatekeeper.accepted ? Palette.lichen : Palette.flare,
+                      tone: r.gatekeeper.accepted ? .calm : .alarm,
                       title: r.gatekeeper.accepted ? "Gatekeeper lets it open" : "Gatekeeper won't open it without your say-so",
                       value: [r.gatekeeper.source, r.gatekeeper.origin.map { "Signed by: \($0)" }].compactMap { $0 }.joined(separator: "\n"))
-            ForEach(r.nested, id: \.self) { LedgerRow(symbol: "shippingbox.fill", tint: Palette.brass, title: "A part inside it", value: $0) }
+            ForEach(r.nested, id: \.self) { LedgerRow(symbol: "shippingbox.fill", tone: .ink, title: "A part inside it", value: $0) }
             ForEach(r.hijacks, id: \.self) {
-                LedgerRow(symbol: "exclamationmark.triangle.fill", tint: Palette.brass, title: "Another program could slip code into it", value: $0)
+                LedgerRow(symbol: "exclamationmark.triangle.fill", tone: .ink, title: "Another program could slip code into it", value: $0)
             }
         }
 
         if !r.changed.isEmpty {
             SectionTitle(text: "Signs it was changed", detail: "Any one of these means this isn't the copy its developer published.")
-            Ledger { ForEach(r.changed, id: \.self) { LedgerRow(symbol: "exclamationmark.triangle.fill", tint: Palette.flare, title: $0, value: "") } }
+            Ledger { ForEach(r.changed, id: \.self) { LedgerRow(symbol: "exclamationmark.triangle.fill", tone: .alarm, title: $0, value: "") } }
         }
 
         SectionTitle(text: "What it can do", detail: "Special powers in its signature, what macOS may ask you to allow, and helpers it carries.")
         Ledger {
             if r.powers.isEmpty && r.asks.isEmpty && r.bundled.isEmpty {
-                LedgerRow(symbol: "checkmark", tint: Palette.lichen, title: "Nothing unusual.", value: "It claims no special powers and carries no helpers.")
+                LedgerRow(symbol: "checkmark", tone: .calm, title: "Nothing unusual.", value: "It claims no special powers and carries no helpers.")
             }
-            ForEach(r.powers, id: \.self) { LedgerRow(symbol: "bolt.fill", tint: Palette.orange, title: $0, value: "") }
-            ForEach(r.asks, id: \.self) { LedgerRow(symbol: "hand.raised.fill", tint: Palette.cyan, title: "Can ask for access", value: $0) }
-            ForEach(r.bundled, id: \.self) { LedgerRow(symbol: "gearshape.2.fill", tint: Palette.violet, title: "Carries a helper", value: $0) }
+            ForEach(r.powers, id: \.self) { LedgerRow(symbol: "bolt.fill", tone: .ink, title: $0, value: "") }
+            ForEach(r.asks, id: \.self) { LedgerRow(symbol: "hand.raised.fill", tone: .ink, title: "Can ask for access", value: $0) }
+            ForEach(r.bundled, id: \.self) { LedgerRow(symbol: "gearshape.2.fill", tone: .ink, title: "Carries a helper", value: $0) }
         }
 
         SectionTitle(text: "What it installed", detail: "Background services and startup items that belong to it. Deadfall only reads them.")
         Ledger {
             if r.helpers.isEmpty {
-                LedgerRow(symbol: "checkmark", tint: Palette.lichen, title: "Nothing installed.", value: "No background service or startup item points to it.")
+                LedgerRow(symbol: "checkmark", tone: .calm, title: "Nothing installed.", value: "No background service or startup item points to it.")
             }
             ForEach(r.helpers) { h in
-                LedgerRow(symbol: h.root ? "person.badge.key.fill" : "person.fill", tint: h.root ? Palette.flare : Palette.brass, title: h.label,
+                LedgerRow(symbol: h.root ? "person.badge.key.fill" : "person.fill", tone: h.root ? .alarm : .ink, title: h.label,
                           value: [h.root ? "Runs as administrator (root), from startup." : "Runs as you, when you log in.",
                                   h.program, "Signed: " + h.signer.label,
                                   h.sameAsBundled.map { $0 ? "Same as the copy inside the app." : "Not the same as the copy inside the app, often an older one left from before an update." }]
                             .compactMap { $0 }.joined(separator: "\n")) {
                     Button("Show in Finder") {
                         NSWorkspace.shared.activateFileViewerSelecting([h.plist, h.program].filter { !$0.isEmpty }.map { URL(fileURLWithPath: $0) })
-                    }.buttonStyle(.glass)
+                    }.buttonStyle(.outlined)
                 }
             }
         }
 
         SectionTitle(text: "Where it came from")
-        Ledger { LedgerRow(symbol: "arrow.down.circle.fill", tint: Palette.blue, title: r.origin, value: "") }
+        Ledger { LedgerRow(symbol: "arrow.down.circle.fill", tone: .ink, title: r.origin, value: "") }
 
         SectionTitle(text: "What Deadfall caught", detail: "What the real-time helper saw this app do on your Mac.")
         Ledger {
             if caught.isEmpty {
-                LedgerRow(symbol: "checkmark", tint: Palette.lichen, title: "Nothing caught.", value: "Deadfall's helper hasn't flagged anything it did.")
+                LedgerRow(symbol: "checkmark", tone: .calm, title: "Nothing caught.", value: "Deadfall's helper hasn't flagged anything it did.")
             }
             ForEach(caught.prefix(20)) { i in
-                LedgerRow(symbol: i.level.symbol, tint: i.level.color, title: i.title, value: "\(i.detail)\n\(i.date.relative)")
+                LedgerRow(symbol: i.level.symbol, tone: i.level.tone, title: i.title, value: "\(i.detail)\n\(i.date.relative)")
             }
         }
 
@@ -194,61 +195,61 @@ struct AnalyzeView: View {
 
         SectionTitle(text: "Watch it run")
         Ledger {
-            LedgerRow(symbol: "lock.app.dashed", tint: Palette.pink, title: "Run it in the cage",
+            LedgerRow(symbol: "lock.app.dashed", tone: .ink, title: "Run it in the cage",
                       value: "It opens in a fake home stocked with trash passwords, keys and wallets, so you see what it reaches for without risking yours.") {
-                Button("Run it in the cage") { _ = model.cage.open(r.app); model.selection = .cage }.buttonStyle(.glassProminent)
+                Button("Run it in the cage") { _ = model.cage.open(r.app); model.selection = .cage }.buttonStyle(.inked)
             }
         }
 
         SectionTitle(text: "Remove it")
         Ledger {
             let refusal = Uninstall.refusal(app: r.app, bundleID: r.bundleID, signer: r.main.signer)
-            LedgerRow(symbol: "trash.fill", tint: Palette.flare, title: "Remove it and what it left",
+            LedgerRow(symbol: "trash.fill", tone: .alarm, title: "Remove it and what it left",
                       value: refusal ?? "The app, its helpers, settings, caches and containers, all to the Trash. You pick what goes.") {
-                Button("Remove…") { removing = true }.buttonStyle(.glass).disabled(refusal != nil)
+                Button("Remove…") { removing = true }.buttonStyle(.outlined).disabled(refusal != nil)
             }
         }
     }
 
     private func header(_ r: Analysis.Report, caught: Int) -> some View {
-        let hue: Hue = switch r.level { case .good: .good; case .warn: .warn; case .bad: .bad }
+        let tone: Tone = switch r.level { case .good: .calm; case .warn: .ink; case .bad: .alarm }
         return HStack(alignment: .top, spacing: 18) {
             Image(nsImage: NSWorkspace.shared.icon(forFile: r.app.path)).resizable().frame(width: 72, height: 72)
             VStack(alignment: .leading, spacing: 4) {
-                Text(r.name).font(.display(22))
+                Text(r.name).font(.display(22)).offRegister(1.5).accessibilityAddTraits(.isHeader)
                 Text([r.version.isEmpty ? nil : "Version \(r.version)", r.bundleID.isEmpty ? nil : r.bundleID].compactMap { $0 }.joined(separator: " · "))
                     .foregroundStyle(.secondary).textSelection(.enabled)
                 Text(r.app.path).font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                 if caught > 0 {
                     Text(caught == 1 ? "Deadfall caught it once." : "Deadfall caught it \(spelled(caught).lowercased()) times.")
-                        .font(.callout.weight(.semibold)).foregroundStyle(Palette.flare)
+                        .font(.callout.weight(.semibold)).foregroundStyle(Palette.rust)
                 }
                 HStack {
-                    Button("Look inside") { inspecting = r.app }.buttonStyle(.glass)
-                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([r.app]) }.buttonStyle(.glass)
-                    Button("Choose another…") { choosing = true }.buttonStyle(.glass)
+                    Button("Look inside") { inspecting = r.app }.buttonStyle(.outlined)
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([r.app]) }.buttonStyle(.outlined)
+                    Button("Choose another…") { choosing = true }.buttonStyle(.outlined)
                     if Uninstall.refusal(app: r.app, bundleID: r.bundleID, signer: r.main.signer) == nil {
                         if r.level == .bad {
-                            Button("Remove…") { removing = true }.buttonStyle(.glassProminent).tint(Palette.flare)
+                            Button("Remove…") { removing = true }.buttonStyle(.alarm)
                         } else {
-                            Button("Remove…") { removing = true }.buttonStyle(.glass)
+                            Button("Remove…") { removing = true }.buttonStyle(.outlined)
                         }
                     }
                 }
                 .padding(.top, 6)
             }
             Spacer(minLength: 0)
-            IconTile(symbol: r.level == .good ? "checkmark" : r.level == .warn ? "exclamationmark" : "xmark", hue: hue, size: 44)
+            IconTile(symbol: r.level == .good ? "checkmark" : r.level == .warn ? "exclamationmark" : "xmark", tone: tone, size: 44)
         }
         .padding(22)
-        .glassEffect(.regular.tint(hue.a.opacity(0.10)), in: .rect(cornerRadius: 28))
+        .panel(tone == .alarm ? .alarm : .ink, seed: 42)
     }
 
     @ViewBuilder private var scan: some View {
         let a = model.analyzer
         if let findings = a.findings {
             if findings.isEmpty {
-                Ledger { LedgerRow(symbol: "checkmark", tint: Palette.lichen, title: "Clean. Nothing found.", value: "") }
+                Ledger { LedgerRow(symbol: "checkmark", tone: .calm, title: "Clean. Nothing found.", value: "") }
             } else {
                 Ledger {
                     ForEach(findings) { f in
@@ -260,7 +261,7 @@ struct AnalyzeView: View {
             }
         } else {
             Ledger {
-                LedgerRow(symbol: "magnifyingglass", tint: Palette.violet, title: "Scanning every file in it…", value: "") { ProgressView().controlSize(.small) }
+                LedgerRow(symbol: "magnifyingglass", tone: .ink, title: "Scanning every file in it…", value: "") { ProgressView().controlSize(.small) }
             }
         }
     }
@@ -269,16 +270,16 @@ struct AnalyzeView: View {
         let a = model.analyzer
         if !hasKey {
             Ledger {
-                LedgerRow(symbol: "key.fill", tint: Palette.blue, title: "Add a VirusTotal API key first",
+                LedgerRow(symbol: "key.fill", tone: .ink, title: "Add a VirusTotal API key first",
                           value: "It's free. Paste it under Keys on the Threat database page, then come back.") {
-                    Button("Open Threat database") { model.selection = .database }.buttonStyle(.glass)
+                    Button("Open Threat database") { model.selection = .database }.buttonStyle(.outlined)
                 }
             }
         } else {
             Ledger {
                 ForEach(r.hashes, id: \.sha) { h in
                     HStack(alignment: .top, spacing: 14) {
-                        IconTile(symbol: "number", hue: Hue(Palette.blue), size: 32)
+                        IconTile(symbol: "number", tone: .ink, size: 32)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(h.label).font(.headline)
                             Text(h.sha).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
@@ -302,7 +303,7 @@ struct AnalyzeView: View {
     @ViewBuilder private func sandbox(_ r: Analysis.Report, _ a: Analyzer) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 14) {
-                IconTile(symbol: "icloud.and.arrow.up.fill", hue: Hue(Palette.violet), size: 32)
+                IconTile(symbol: "icloud.and.arrow.up.fill", tone: .ink, size: 32)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("VirusTotal's sandbox").font(.headline)
                     Text("Runs the app on VirusTotal's Mac and records what it does. A new copy has never been seen there, so its fingerprint alone tells you nothing.")
@@ -310,18 +311,18 @@ struct AnalyzeView: View {
                 }
                 Spacer(minLength: 12)
                 if a.sent == nil && a.step == nil {
-                    Button("Send to VirusTotal's sandbox…") { confirming = true }.buttonStyle(.glass)
+                    Button("Send to VirusTotal's sandbox…") { confirming = true }.buttonStyle(.outlined)
                 }
             }
             if let step = a.step {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text(a.held ? "Waiting for VirusTotal's limit…" : step).foregroundStyle(.secondary) }
             }
             if let p = a.problem {
-                Text(p).foregroundStyle(Palette.flare)
+                Text(p).foregroundStyle(Palette.rust)
                 if a.tooBig { Link("Open VirusTotal's upload page", destination: VirusTotal.uploadPage).font(.callout) }
             }
             if a.stillWorking {
-                Text("VirusTotal is still working on it.").foregroundStyle(Palette.brass)
+                Text("VirusTotal is still working on it.").foregroundStyle(Palette.ink)
             }
             if let d = a.detections { VTVerdicts(report: d, what: "app") }
             if let b = a.behaviour { behaviour(b) }
@@ -330,7 +331,7 @@ struct AnalyzeView: View {
                 HStack(spacing: 14) {
                     Link("Open the sandbox report", destination: URL(string: "https://www.virustotal.com/gui/file/\(sent.sha)/behavior")!)
                     if a.step == nil && (a.stillWorking || a.behaviour == nil) {
-                        Button("Check again") { a.checkAgain() }.buttonStyle(.glass)
+                        Button("Check again") { a.checkAgain() }.buttonStyle(.outlined)
                     }
                 }
                 .font(.callout)
@@ -343,13 +344,13 @@ struct AnalyzeView: View {
 
     private func behaviour(_ b: VirusTotal.Behaviour) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            if !b.highlights.isEmpty { lines("Went for what stealers want", b.highlights, Palette.flare) }
+            if !b.highlights.isEmpty { lines("Went for what stealers want", b.highlights, Palette.rust) }
             lines("Ran commands", b.commands, nil)
             lines("Started programs", b.processes, nil)
             lines("Looked up", b.hosts, nil)
             lines("Web requests", b.urls, nil)
             lines("Connected to", b.traffic, nil)
-            lines("Matched attack techniques", b.techniques, Palette.brass)
+            lines("Matched attack techniques", b.techniques, Palette.ink)
             lines("Sandbox verdicts", b.verdicts + b.tags, nil)
         }
     }
@@ -403,14 +404,14 @@ private struct RemoveSheet: View {
             } else {
                 ProgressView("Looking for what it left…").frame(maxWidth: .infinity, minHeight: 280)
             }
-            if let problem { Text(problem).foregroundStyle(Palette.flare).fixedSize(horizontal: false, vertical: true) }
+            if let problem { Text(problem).foregroundStyle(Palette.rust).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 let chosen = items?.filter { ticked.contains($0.path) } ?? []
                 Text("\(chosen.count) ticked, \(chosen.reduce(0) { $0 + $1.size }.formatted(.byteCount(style: .file)))").foregroundStyle(.secondary)
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("Move to Trash", role: .destructive) { SettingsLock.shared.guarded("move an app to the Trash") { await remove(chosen) } }
-                    .buttonStyle(.glassProminent).tint(Palette.flare).disabled(chosen.isEmpty || working)
+                    .buttonStyle(.alarm).disabled(chosen.isEmpty || working)
             }
         }
         .padding(24)

@@ -10,15 +10,15 @@ struct QuarantineView: View {
         let q = model.quarantine
         Page(title: q.items.isEmpty ? "Quarantine is empty." : (q.items.count == 1 ? "One file is held." : "\(spelled(q.items.count)) files are held."),
              subtitle: "Held files are moved here with every permission removed, so they can't open or run.") {
-            if let problem { Text(problem).foregroundStyle(Palette.flare) }
+            if let problem { Text(problem).foregroundStyle(Palette.rust) }
             if !q.items.isEmpty {
                 Ledger {
                     ForEach(q.items) { item in
-                        LedgerRow(symbol: "archivebox.fill", tint: Palette.pink, title: (item.original as NSString).lastPathComponent,
+                        LedgerRow(symbol: "archivebox.fill", tone: .ink, title: (item.original as NSString).lastPathComponent,
                                   value: "\(item.detection)\nFrom \(item.original), \(item.date.relative)") {
                             HStack {
-                                Button("Restore") { SettingsLock.shared.guarded("restore a file from quarantine") { do { try q.restore(item) } catch { problem = error.localizedDescription } } }.buttonStyle(.glass)
-                                Button("Delete…") { deleting = item }.buttonStyle(.glass)
+                                Button("Restore") { SettingsLock.shared.guarded("restore a file from quarantine") { do { try q.restore(item) } catch { problem = error.localizedDescription } } }.buttonStyle(.outlined)
+                                Button("Delete…") { deleting = item }.buttonStyle(.outlined)
                             }
                         }
                     }
@@ -38,10 +38,8 @@ struct QuarantineView: View {
 
 struct DatabaseView: View {
     @Environment(AppModel.self) private var model
-    static let look: [String: (symbol: String, color: Color)] = [
-        "apple": ("apple.logo", Palette.blue), "community": ("person.3.fill", Palette.violet), "deadfall": ("scope", Palette.orange),
-        "bazaar": ("ladybug.fill", Palette.pink), "clamav": ("shield.lefthalf.filled", Palette.lichen), "yours": ("person.crop.circle.badge.plus", Palette.cyan),
-    ]
+    static let symbols = ["apple": "apple.logo", "community": "person.3.fill", "deadfall": "scope", "bazaar": "ladybug.fill",
+                          "clamav": "shield.lefthalf.filled", "yours": "person.crop.circle.badge.plus"]
     @State private var bazaarKey = Secrets.get("malwarebazaar") ?? ""
     @State private var vtKey = Secrets.get("virustotal") ?? ""
     @State private var hash = ""
@@ -56,10 +54,10 @@ struct DatabaseView: View {
                 ?? "Not updated yet.") {
             HStack {
                 Button(db.updating ? "Updating…" : "Update now") { Task { await db.updateAll() } }
-                    .buttonStyle(.glassProminent).disabled(db.updating)
+                    .buttonStyle(.inked).disabled(db.updating)
             }
             HStack(spacing: 18) {
-                IconTile(symbol: "cylinder.split.1x2.fill", hue: .shield, size: 44)
+                IconTile(symbol: "cylinder.split.1x2.fill", tone: .ink, size: 44)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("\(counted(model.scanner.memory.files, "file")) remembered in \(ByteCountFormatter.string(fromByteCount: Int64(model.scanner.memory.bytes), countStyle: .file))")
                         .font(.display(17, .semibold))
@@ -68,10 +66,10 @@ struct DatabaseView: View {
                 }
                 Spacer(minLength: 8)
                 Button("Recheck all") { Store.shared.forgetVerdicts(); note = "Every file gets a fresh rule scan next time. Fingerprints are kept." }
-                    .buttonStyle(.glass).help("Keep fingerprints, but run every file through the rules again on the next scan.")
+                    .buttonStyle(.outlined).help("Keep fingerprints, but run every file through the rules again on the next scan.")
             }
             .padding(18)
-            .glassEffect(.regular.tint(Hue.shield.a.opacity(0.08)), in: .rect(cornerRadius: 24))
+            .panel()
             if !db.log.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(db.log, id: \.self) { Text($0).font(.callout).foregroundStyle(.secondary) }
@@ -79,8 +77,7 @@ struct DatabaseView: View {
             }
             Ledger {
                 ForEach(db.sources) { s in
-                    let look = Self.look[s.id] ?? ("shield.fill", Palette.dusk)
-                    LedgerRow(symbol: look.symbol, tint: s.missing == nil ? look.color : Palette.dusk, title: s.title,
+                    LedgerRow(symbol: Self.symbols[s.id] ?? "shield.fill", tone: s.missing == nil ? .ink : .calm, title: s.title,
                               value: s.detail + (s.missing.map { "\n\($0)." } ?? "")) {
                         VStack(alignment: .trailing, spacing: 2) {
                             Text(s.count.grouped).font(.title3.monospacedDigit())
@@ -92,19 +89,19 @@ struct DatabaseView: View {
 
             SectionTitle(text: "Keys", detail: "Stored in your login keychain. Lookups send file fingerprints only. Uploading a file to VirusTotal is a separate button on the Analyze page, and it asks first.")
             Ledger {
-                LedgerRow(symbol: "key.fill", tint: Palette.pink, title: "MalwareBazaar Auth-Key",
+                LedgerRow(symbol: "key.fill", tone: .ink, title: "MalwareBazaar Auth-Key",
                           value: "Free. Unlocks fresh malware hashes and full history for macOS families.") {
                     HStack {
                         SecureField("Auth-Key", text: $bazaarKey).frame(width: 200)
-                        Button("Save") { SettingsLock.shared.guarded("save a key") { Secrets.set("malwarebazaar", bazaarKey); db.refresh(); note = "Saved. Update now to pull hashes." } }.buttonStyle(.glass)
+                        Button("Save") { SettingsLock.shared.guarded("save a key") { Secrets.set("malwarebazaar", bazaarKey); db.refresh(); note = "Saved. Update now to pull hashes." } }.buttonStyle(.outlined)
                         Link("Get one", destination: URL(string: "https://auth.abuse.ch/")!)
                     }
                 }
-                LedgerRow(symbol: "key.fill", tint: Palette.blue, title: "VirusTotal API key",
+                LedgerRow(symbol: "key.fill", tone: .ink, title: "VirusTotal API key",
                           value: "Free. Adds verdicts from Bitdefender, Norton, Kaspersky, ESET and 60 more to any file.") {
                     HStack {
                         SecureField("API key", text: $vtKey).frame(width: 200)
-                        Button("Save") { SettingsLock.shared.guarded("save a key") { Secrets.set("virustotal", vtKey); note = "Saved." } }.buttonStyle(.glass)
+                        Button("Save") { SettingsLock.shared.guarded("save a key") { Secrets.set("virustotal", vtKey); note = "Saved." } }.buttonStyle(.outlined)
                         Link("Get one", destination: URL(string: "https://www.virustotal.com/gui/join-us")!)
                     }
                 }
@@ -112,14 +109,14 @@ struct DatabaseView: View {
 
             SectionTitle(text: "Add your own", detail: "Your rules run alongside the rest on every scan.")
             HStack {
-                Button("Import YARA rules…") { SettingsLock.shared.guarded("import rules") { importing = true } }.buttonStyle(.glass)
+                Button("Import YARA rules…") { SettingsLock.shared.guarded("import rules") { importing = true } }.buttonStyle(.outlined)
                 Spacer()
             }
             HStack {
                 TextField("SHA-256 of a file you know is bad", text: $hash).textFieldStyle(.roundedBorder)
                 TextField("Name", text: $hashName).textFieldStyle(.roundedBorder).frame(width: 160)
                 Button("Add hash") { note = db.addHash(hash, name: hashName); if note == "Added." { hash = ""; hashName = "" } }
-                    .buttonStyle(.glass).disabled(hash.isEmpty)
+                    .buttonStyle(.outlined).disabled(hash.isEmpty)
             }
             if let note { Text(note).foregroundStyle(.secondary) }
         }

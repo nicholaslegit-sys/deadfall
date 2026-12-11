@@ -11,11 +11,14 @@ struct SettingsView: View {
                 Tab("Tripwire", systemImage: "scope") { TripwireSettings().disabled(locked) }
                 Tab("Guarded files", systemImage: "lock.doc.fill") { GuardedSettings().disabled(locked) }
                 Tab("Apps", systemImage: "square.grid.2x2") { AppsSettings().disabled(locked) }
-                Tab("General", systemImage: "gearshape") { GeneralSettings().disabled(locked) }
+                Tab("General", systemImage: "gearshape") { GeneralSettings(locked: locked) }
                 Tab("Privacy", systemImage: "hand.raised.fill") { PrivacySettings().disabled(locked) }
+                Tab("About", systemImage: "info.circle") { AboutSettings() }
             }
+            .scrollContentBackground(.hidden)
         }
         .frame(width: 660, height: 700)
+        .printed()
     }
 }
 
@@ -41,9 +44,9 @@ private struct LockBar: View {
                 Spacer()
                 if p.lock.locked {
                     Text("Settings are locked.").foregroundStyle(.secondary)
-                    Button("Unlock", systemImage: "lock.fill") { Task { _ = await p.lock.unlock("change its settings") } }.buttonStyle(.glassProminent)
+                    Button("Unlock", systemImage: "lock.fill") { Task { _ = await p.lock.unlock("change its settings") } }.buttonStyle(.inked)
                 } else if p.lock.on {
-                    Button("Lock", systemImage: "lock.open.fill") { p.lock.relock() }.buttonStyle(.glass)
+                    Button("Lock", systemImage: "lock.open.fill") { p.lock.relock() }.buttonStyle(.outlined)
                 }
             }
             Text("Settings, trusting an app, letting a frozen program continue, turning protection off and quitting Deadfall ask for your fingerprint first.")
@@ -61,16 +64,16 @@ private struct ApplyBanner: View {
         if p.needsApply {
             Section {
                 HStack(spacing: 12) {
-                    Image(systemName: "slider.horizontal.3").foregroundStyle(Palette.brass).font(.title2)
+                    Image(systemName: "slider.horizontal.3").foregroundStyle(Palette.ink).font(.title2)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Changes take effect when you apply them.").font(.headline)
                         Text("macOS asks for your password once.").foregroundStyle(.secondary)
                     }
                     Spacer()
                     if p.busy { ProgressView().controlSize(.small) }
-                    Button("Apply") { Task { await p.turnOn() } }.buttonStyle(.glassProminent).disabled(p.busy)
+                    Button("Apply") { Task { await p.turnOn() } }.buttonStyle(.inked).disabled(p.busy)
                 }
-                if let m = p.message { Text(m).foregroundStyle(Palette.flare) }
+                if let m = p.message { Text(m).foregroundStyle(Palette.rust) }
             }
         } else if p.state == .off {
             Section {
@@ -172,7 +175,7 @@ private struct TripwireSettings: View {
                 } header: {
                     if group == groups[0] {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Decoys").font(.title3.weight(.semibold))
+                            Text("Decoys").font(.display(19, .bold))
                             Text("Each belongs to \(Persona.current.name), a made-up person unique to this Mac, so stealers can't recognize Deadfall's bait by its contents.")
                                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                 .padding(.bottom, 6)
@@ -204,7 +207,7 @@ private struct TripwireSettings: View {
             : d.ours ? (p.tripwire.canaries[d.id] != nil ? "Set, with your canary key" : "Set")
             : "Placed when protection is on"
         return HStack(spacing: 12) {
-            Image(systemName: d.symbol).frame(width: 22).foregroundStyle(d.conflicts ? Palette.dusk : Palette.cyan)
+            Image(systemName: d.symbol).frame(width: 22).foregroundStyle(d.conflicts ? Palette.slateInk : Palette.ink)
             VStack(alignment: .leading, spacing: 2) {
                 Text(d.label)
                 Text(d.shown).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -324,7 +327,7 @@ private struct AppRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(app.name)
                 Text(app.pinned ? "Signed by developer \(app.team)" : "No developer signature: trusted by its location only")
-                    .font(.caption).foregroundStyle(app.pinned ? Color.secondary : Palette.brass)
+                    .font(.caption).foregroundStyle(app.pinned ? Color.secondary : Palette.ink)
             }
             Spacer()
             Button("Remove", action: remove).controlSize(.small)
@@ -342,7 +345,7 @@ private struct CanarySheet: View {
         let p = model.protection
         let problem = text.isEmpty ? nil : Tripwire.canaryProblem(text, for: decoy)
         VStack(alignment: .leading, spacing: 12) {
-            Text("Canary key for \(decoy.label)").font(.title2.weight(.semibold))
+            Text("Canary key for \(decoy.label)").font(.display(22)).offRegister(1.5).accessibilityAddTraits(.isHeader)
             Text("A canary key is a real-looking credential that does nothing except tell you when someone tries it. If a stealer takes your decoy and uses the key, you get an email, even if it slipped past Deadfall.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Link("Make a free one at canarytokens.org", destination: URL(string: "https://canarytokens.org/generate")!)
@@ -352,20 +355,22 @@ private struct CanarySheet: View {
                 .frame(height: 180)
                 .scrollContentBackground(.hidden)
                 .padding(6)
-                .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary))
-            if let problem { Text(problem).font(.callout).foregroundStyle(Palette.flare) }
+                .background(Palette.paperDeep, in: .rect(cornerRadius: 3))
+                .overlay { RoundedRectangle(cornerRadius: 3).strokeBorder(Palette.rule, lineWidth: 1) }
+            if let problem { Text(problem).font(.callout).foregroundStyle(Palette.rust) }
             HStack {
                 if p.tripwire.canaries[decoy.id] != nil {
                     Button("Use fake keys again") { save(nil) }
                 }
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") { save(text) }.keyboardShortcut(.defaultAction).buttonStyle(.glassProminent)
+                Button("Save") { save(text) }.keyboardShortcut(.defaultAction).buttonStyle(.inked)
                     .disabled(text.isEmpty || problem != nil)
             }
         }
         .padding(24)
         .frame(width: 560)
+        .printed()
         .onAppear { text = p.tripwire.canaries[decoy.id] ?? "" }
     }
 
@@ -391,7 +396,7 @@ private struct GuardedSettings: View {
                 ForEach(GuardedFile.builtIn) { g in row(g, p) }
             } header: {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Guarded files").font(.title3.weight(.semibold))
+                    Text("Guarded files").font(.display(19, .bold))
                     Text("Your real secrets. Only the app they belong to, and Apple's own services, may open them; anything else is frozen. Apple's copy and script tools, such as cp, osascript, curl and python, count as outsiders, because stealers use them.")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
@@ -415,7 +420,7 @@ private struct GuardedSettings: View {
         let apps = p.tripwire.guardApps[g.id] ?? []
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 12) {
-                Image(systemName: g.symbol).frame(width: 22).foregroundStyle(present ? Palette.lichen : Palette.dusk)
+                Image(systemName: g.symbol).frame(width: 22).foregroundStyle(present ? Palette.ink : Palette.slateInk)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(g.label.prefix(1).uppercased() + g.label.dropFirst())
                     Text(g.shown).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -471,28 +476,42 @@ private struct GuardedSettings: View {
 // MARK: - General
 
 private struct GeneralSettings: View {
+    let locked: Bool
     @Environment(AppModel.self) private var model
+    @AppStorage(Look.key) private var look = Look.system
     var body: some View {
         @Bindable var s = model.scanner
         @Bindable var pv = model.privacy
         let p = model.protection
         Form {
+            Section {
+                Picker("Appearance", selection: $look) {
+                    ForEach(Look.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: look) { _, new in Look.apply(new) }
+            } footer: {
+                Text("Light and dark are the same two-block print; System follows your Mac.").foregroundStyle(.secondary)
+            }
             Section("Scanning") {
                 Toggle("Quick scan and update threat intel every day", isOn: Binding(
                     get: { model.dailyScan && model.dailyUpdate }, set: { model.dailyScan = $0; model.dailyUpdate = $0 }))
                 Toggle("Include ClamAV in scans", isOn: $s.includeClamAV)
                 Toggle("Check new downloads automatically", isOn: Binding(get: { p.watchDownloads }, set: { p.watchDownloads = $0 }))
             }
+            .disabled(locked)
             Section("Alerts") {
                 Toggle("Alert me when something starts using the mic or camera, or an unsigned program watches the keyboard", isOn: $pv.alerts)
                 Toggle("Warn me when I copy a command that would install something if pasted into Terminal",
                        isOn: Binding(get: { model.clipboard.lureGuard }, set: { model.clipboard.lureGuard = $0 }))
             }
+            .disabled(locked)
             Section {
                 Toggle("Open Deadfall at login", isOn: Binding(get: { model.openAtLogin }, set: { v in Task { await model.setOpenAtLogin(v) } }))
             } footer: {
                 Text("So daily scans and mic and camera alerts keep running after a restart.").foregroundStyle(.secondary)
             }
+            .disabled(locked)
         }
         .formStyle(.grouped)
     }
@@ -622,7 +641,7 @@ private struct AppsSettings: View {
                                 token = ""; telegramBusy = false
                             }
                         }
-                        .buttonStyle(.glassProminent)
+                        .buttonStyle(.inked)
                         .disabled(telegramBusy || (Secrets.get("telegram") == nil && token.isEmpty))
                     }
                 }

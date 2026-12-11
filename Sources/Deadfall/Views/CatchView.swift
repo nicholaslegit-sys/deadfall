@@ -177,25 +177,25 @@ struct CatchView: View {
                     SeverityMark(severity: i.level)
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
-                            Text(status).font(.caption.weight(.bold)).padding(.horizontal, 9).padding(.vertical, 3)
-                                .background(Capsule().fill((i.frozen || i.action == "ended" ? Palette.flare : Palette.brass).opacity(0.85)))
+                            Stamp(status, tone: i.frozen || i.action == "ended" ? .alarm : .ink)
                             Text("\(i.date.formatted(date: .abbreviated, time: .shortened)), caught by \(Storyline.layer(i).lowercased())")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
-                        Text(i.title).font(.display(24)).fixedSize(horizontal: false, vertical: true)
+                        Text(i.title).font(.display(24)).tracking(-0.4).fixedSize(horizontal: false, vertical: true)
+                            .offRegister(1.5).accessibilityAddTraits(.isHeader)
                         Text(i.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     Spacer(minLength: 12)
                     VStack(alignment: .trailing, spacing: 6) {
                         if p.open.contains(where: { $0.id == i.id }) {
-                            Button("End it") { Task { await p.resolve(i, end: true) } }.buttonStyle(.glassProminent).tint(Palette.flare)
-                            Button("Let it continue") { Task { await p.resolve(i, end: false) } }.buttonStyle(.glass)
+                            Button("End it") { Task { await p.resolve(i, end: true) } }.buttonStyle(.alarm)
+                            Button("Let it continue") { Task { await p.resolve(i, end: false) } }.buttonStyle(.outlined)
                             if p.asksToRemember(i) {
                                 Text(Protection.rememberNote).font(.caption).foregroundStyle(.secondary)
                                     .multilineTextAlignment(.trailing).frame(maxWidth: 220, alignment: .trailing)
                             }
                         }
-                        Button("Done") { dismiss() }.buttonStyle(.glass).keyboardShortcut(.cancelAction)
+                        Button("Done") { dismiss() }.buttonStyle(.outlined).keyboardShortcut(.cancelAction)
                     }
                 }
 
@@ -210,7 +210,7 @@ struct CatchView: View {
                                 .toggleStyle(.checkbox)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer(minLength: 8)
-                            if let link = step.link { Button("Open \(link.title)") { go(link) }.buttonStyle(.glass) }
+                            if let link = step.link { Button("Open \(link.title)") { go(link) }.buttonStyle(.outlined) }
                         }
                         .padding(.vertical, 9)
                     }
@@ -220,8 +220,7 @@ struct CatchView: View {
         }
         .frame(width: 900)
         .frame(minHeight: 460, idealHeight: 700)          // scrolls in a short window
-        .background(LinearGradient(colors: [Palette.ink.mix(with: Palette.flare, by: 0.16), Palette.ink], startPoint: .top, endPoint: .bottom))
-        .preferredColorScheme(.dark)
+        .printed()
     }
 
     private func go(_ link: SidebarItem) {
@@ -265,35 +264,40 @@ struct StoryChain: View {
                     HStack(alignment: .top, spacing: 0) {
                         ForEach(pieces.indices, id: \.self) { k in
                             if k > 0 {
-                                Image(systemName: "arrow.right").font(.system(size: 13, weight: .bold)).foregroundStyle(Palette.cyan)
+                                Image(systemName: "arrow.right").font(.system(size: 13, weight: .heavy)).foregroundStyle(Palette.ink)
                                     .frame(width: 22, height: 52)
+                                    .printIn(2 * k + 1)
                             }
                             switch pieces[k] {
-                            case .node(let n): NodeView(node: n, caught: k == pieces.count - 1).caughtGuide(k == pieces.count - 1)
-                            case .more(let ns): MoreChip(nodes: ns)
+                            case .node(let n): NodeView(node: n, caught: k == pieces.count - 1).caughtGuide(k == pieces.count - 1).printIn(2 * k + 2)
+                            case .more(let ns): MoreChip(nodes: ns).printIn(2 * k + 2)
                             }
                         }
                     }
-                    Rectangle().fill(.white.opacity(0.25)).frame(width: 2, height: 18)
+                    Rectangle().fill(Palette.ink).frame(width: 2, height: 18)
                 }
                 HStack(spacing: 8) {
                     VStack(spacing: 6) {
                         Image(systemName: stopped ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
-                            .font(.system(size: 22, weight: .semibold)).foregroundStyle(.white)
+                            .font(.system(size: 22, weight: .semibold)).foregroundStyle((stopped ? Tone.ink : .alarm).glyph)
                             .frame(width: 52, height: 52)
-                            .background(Circle().fill((stopped ? Hue.good : Hue.warn).gradient))
+                            .background {
+                                CutCircle(seed: 3).fill(Palette.slate).offset(x: 3, y: 3)
+                                CutCircle(seed: 4).fill((stopped ? Tone.ink : .alarm).face)
+                            }
                         Text(stopped ? "Stopped here" : resolution == "resumed" ? "Frozen, then you let it go" : "Alerted")
                             .font(.caption.weight(.semibold)).multilineTextAlignment(.center)
                     }
                     .frame(width: 80)
                     .caughtGuide(true)
+                    .printIn(2 * pieces.count + 2)
                     HStack(spacing: 0) {
-                        DashLine().stroke(Palette.flare, style: StrokeStyle(lineWidth: 2, dash: [5, 4])).frame(height: 2)
-                        Image(systemName: "arrowtriangle.right.fill").font(.system(size: 9)).foregroundStyle(Palette.flare)
+                        DashLine().stroke(Palette.rust, style: StrokeStyle(lineWidth: 2, dash: [5, 4])).frame(height: 2)
+                        Image(systemName: "arrowtriangle.right.fill").font(.system(size: 9)).foregroundStyle(Palette.rust)
                     }
                     .frame(width: 44)
                     HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "shield.slash.fill").font(.system(size: 24)).foregroundStyle(Palette.flare)
+                        Image(systemName: "shield.slash.fill").font(.system(size: 24)).foregroundStyle(Palette.rust)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(stopped ? "If Deadfall hadn't stepped in" : "What it could do next").font(.headline)
                             Text(Storyline.outcome(i)).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -301,8 +305,9 @@ struct StoryChain: View {
                     }
                     .padding(12)
                     .frame(width: 260, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Palette.flare.opacity(0.14)))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Palette.flare.opacity(0.35), lineWidth: 1))
+                    .printIn(2 * pieces.count + 4)
+                    .background(Palette.paper, in: .rect(cornerRadius: 4))
+                    .overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(Palette.rust, style: StrokeStyle(lineWidth: 2, dash: [6, 4])) }
                 }
             }
             Text(Storyline.explanation(i, resolution: resolution)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -328,12 +333,10 @@ private struct NodeView: View {
         VStack(spacing: 6) {
             NodeIcon(exe: node.exe, gone: node.gone == true)
                 .frame(width: 52, height: 52)
-                .overlay(Circle().strokeBorder(caught ? Palette.flare : Palette.cyan.opacity(0.45), lineWidth: caught ? 3 : 1))
-                .shadow(color: caught ? Palette.flare.opacity(0.7) : .clear, radius: 8)
+                .overlay { Circle().strokeBorder(caught ? Palette.rust : Palette.ink, lineWidth: caught ? 3 : 2) }
             Text(node.name).font(.caption.weight(.semibold)).lineLimit(1).truncationMode(.middle)
             if caught {
-                Text("Caught here").font(.caption2.weight(.bold)).padding(.horizontal, 7).padding(.vertical, 2)
-                    .background(Capsule().fill(Palette.flare))
+                Stamp("Caught here", tone: .alarm)
             }
         }
         .frame(width: 80)
@@ -363,9 +366,9 @@ private struct NodeIcon: View {
 
     var body: some View {
         ZStack {
-            Circle().fill(Palette.ink.mix(with: Palette.blue, by: 0.35))
+            Circle().fill(Palette.paperDeep)
             if let image { Image(nsImage: image).resizable().frame(width: 34, height: 34) }
-            else { Image(systemName: symbol).font(.system(size: 20, weight: .semibold)).foregroundStyle(.white) }
+            else { Image(systemName: symbol).font(.system(size: 20, weight: .semibold)).foregroundStyle(Palette.ink) }
         }
     }
 }
@@ -418,10 +421,10 @@ private struct MoreChip: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            Text("+\(nodes.count)").font(.system(size: 15, weight: .bold, design: .rounded)).monospacedDigit()
+            Text("+\(nodes.count)").font(.system(size: 15, weight: .bold)).monospacedDigit()
                 .frame(width: 52, height: 52)
-                .background(Circle().fill(Palette.dusk.opacity(0.35)))
-                .overlay(Circle().strokeBorder(.white.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [3, 3])))
+                .background { Circle().fill(Palette.paperDeep) }
+                .overlay { Circle().strokeBorder(Palette.ink, style: StrokeStyle(lineWidth: 2, dash: [3, 3])) }
             Text("more").font(.caption).foregroundStyle(.secondary)
         }
         .frame(width: 80)

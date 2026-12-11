@@ -20,9 +20,9 @@ struct InspectorView: View {
                 if let app = Inspector.apparency {
                     Button("Open in Apparency") {
                         NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
-                    }.buttonStyle(.glass)
+                    }.buttonStyle(.outlined)
                 }
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.glassProminent)
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).buttonStyle(.inked)
             }
             .padding(16)
             Divider()
@@ -38,6 +38,7 @@ struct InspectorView: View {
                         }
                         .help(p.url.path)
                     }
+                    .scrollContentBackground(.hidden)
                     .frame(minWidth: 240, idealWidth: 290, maxWidth: 380)
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
@@ -55,6 +56,7 @@ struct InspectorView: View {
             }
         }
         .frame(minWidth: 940, minHeight: 640)
+        .printed()
         .task {
             let u = url
             let r = await Task.detached { Inspector.tree(u) }.value
@@ -82,20 +84,20 @@ struct InspectorView: View {
                 Text(p.url.path).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle).textSelection(.enabled)
             }
             Spacer()
-            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([p.url]) }.buttonStyle(.glass)
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([p.url]) }.buttonStyle(.outlined)
         }
 
         if !d.hijacks.isEmpty {
             SectionTitle(text: "Another program could slip code into it", detail: "Objective-See's dylib hijack check. macOS doesn't check who signed the libraries this part loads.")
-            Ledger { ForEach(d.hijacks, id: \.self) { LedgerRow(symbol: "exclamationmark.triangle.fill", tint: Palette.flare, title: $0, value: "") } }
+            Ledger { ForEach(d.hijacks, id: \.self) { LedgerRow(symbol: "exclamationmark.triangle.fill", tone: .alarm, title: $0, value: "") } }
         }
 
         SectionTitle(text: "Signature")
         Ledger {
-            LedgerRow(symbol: "signature", tint: c.signer.tint, title: c.signer.label, value: c.chain.joined(separator: " ← "))
-            if let package = d.package { LedgerRow(symbol: "shippingbox.fill", tint: Palette.blue, title: "Installer package", value: package) }
+            LedgerRow(symbol: "signature", tone: c.signer.tone, title: c.signer.label, value: c.chain.joined(separator: " ← "))
+            if let package = d.package { LedgerRow(symbol: "shippingbox.fill", tone: .ink, title: "Installer package", value: package) }
             if let g = d.gatekeeper {
-                LedgerRow(symbol: g.accepted ? "checkmark.seal.fill" : "xmark.seal.fill", tint: g.accepted ? Palette.lichen : Palette.flare,
+                LedgerRow(symbol: g.accepted ? "checkmark.seal.fill" : "xmark.seal.fill", tone: g.accepted ? .calm : .alarm,
                           title: g.accepted ? "Gatekeeper lets it open" : "Gatekeeper won't open it without your say-so",
                           value: [g.source, g.origin].compactMap { $0 }.joined(separator: "\n"))
             }
@@ -116,7 +118,7 @@ struct InspectorView: View {
             Ledger {
                 ForEach(Array(d.libraries.enumerated()), id: \.offset) { _, l in
                     HStack(spacing: 8) {
-                        Text((l.name as NSString).lastPathComponent).foregroundStyle(l.path == nil ? Palette.flare : .primary)
+                        Text((l.name as NSString).lastPathComponent).foregroundStyle(l.path == nil ? Palette.rust : Palette.ink)
                         if l.weak { Text("optional").font(.caption).foregroundStyle(.secondary) }
                         Spacer(minLength: 8)
                         Text(l.path ?? l.name).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
@@ -135,7 +137,7 @@ struct InspectorView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(key).font(.callout.monospaced()).textSelection(.enabled)
                         Text(describe(c.entitlements[key] ?? "")).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                        if let risk { Text(risk).font(.caption.weight(.semibold)).foregroundStyle(Palette.orange) }
+                        if let risk { Text(risk).font(.caption.weight(.semibold)).foregroundStyle(Palette.rust) }
                     }
                     .padding(.vertical, 5)
                 }
@@ -161,7 +163,7 @@ struct InspectorView: View {
 
     private func flag(_ on: Bool, _ what: String) -> some View {
         Label(what, systemImage: on ? "checkmark.circle.fill" : "xmark.circle")
-            .foregroundStyle(on ? Palette.lichen : Palette.dusk).padding(.vertical, 4)
+            .foregroundStyle(on ? Palette.ink : Palette.slateInk).padding(.vertical, 4)
     }
 
     private func describe(_ v: Any) -> String {
@@ -176,11 +178,11 @@ struct InspectorView: View {
 }
 
 extension Analysis.Signer {
-    var tint: Color {
+    var tone: Tone {
         switch self {
-        case .apple, .appStore, .developerID(true): Palette.lichen
-        case .developerID(false), .development: Palette.brass
-        default: Palette.flare
+        case .apple, .appStore, .developerID(true): .calm
+        case .developerID(false), .development: .ink
+        default: .alarm
         }
     }
 }

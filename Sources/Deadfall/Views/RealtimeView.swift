@@ -36,6 +36,7 @@ struct RealtimeView: View {
     @Environment(AppModel.self) private var model
     @State private var confirmingOff = false
     @State private var story: Incident?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let p = model.protection
@@ -43,24 +44,24 @@ struct RealtimeView: View {
             HStack(spacing: 10) {
                 switch p.state {
                 case .off:
-                    Button("Turn on real-time protection") { Task { await p.turnOn() } }.buttonStyle(.glassProminent)
+                    Button("Turn on real-time protection") { Task { await p.turnOn() } }.buttonStyle(.inked)
                 case .failed:
-                    Button("Restart the helper") { Task { await p.restartHelper() } }.buttonStyle(.glassProminent)
-                    Button("Turn off") { confirmingOff = true }.buttonStyle(.glass)
+                    Button("Restart the helper") { Task { await p.restartHelper() } }.buttonStyle(.inked)
+                    Button("Turn off") { confirmingOff = true }.buttonStyle(.outlined)
                 default:
-                    Button("Turn off") { confirmingOff = true }.buttonStyle(.glass)
+                    Button("Turn off") { confirmingOff = true }.buttonStyle(.outlined)
                 }
-                SettingsLink { Text("Tripwire settings…") }.buttonStyle(.glass)
+                SettingsLink { Text("Tripwire settings…") }.buttonStyle(.outlined)
                 if p.busy { ProgressView().controlSize(.small) }
             }
             .disabled(p.busy)
-            if let m = p.message { Text(m).foregroundStyle(Palette.flare) }
-            if let w = p.warning { Label(w, systemImage: "exclamationmark.shield.fill").foregroundStyle(Palette.brass) }
+            if let m = p.message { Text(m).foregroundStyle(Palette.rust) }
+            if let w = p.warning { Label(w, systemImage: "exclamationmark.shield.fill").foregroundStyle(Palette.ink) }
             if p.needsApply {
                 Ledger {
-                    LedgerRow(symbol: "slider.horizontal.3", tint: Palette.brass, title: "Your Tripwire settings changed.",
+                    LedgerRow(symbol: "slider.horizontal.3", tone: .ink, title: "Your Tripwire settings changed.",
                               value: "The helper keeps its old settings until you apply them. macOS asks for your password once.") {
-                        Button("Apply") { Task { await p.turnOn() } }.buttonStyle(.glassProminent).disabled(p.busy)
+                        Button("Apply") { Task { await p.turnOn() } }.buttonStyle(.inked).disabled(p.busy)
                     }
                 }
             }
@@ -106,13 +107,13 @@ struct RealtimeView: View {
     private var accessSteps: some View {
         VStack(alignment: .leading, spacing: 12) {
             Ledger {
-                LedgerRow(symbol: "1.circle", tint: Palette.brass, title: "Open Full Disk Access",
+                LedgerRow(symbol: "1.circle", tone: .ink, title: "Open Full Disk Access",
                           value: "Deadfall opens the right settings page and shows the helper in Finder.") {
-                    Button("Open") { model.protection.openFullDiskAccess() }.buttonStyle(.glassProminent)
+                    Button("Open") { model.protection.openFullDiskAccess() }.buttonStyle(.inked)
                 }
-                LedgerRow(symbol: "2.circle", tint: Palette.brass, title: "Add local.deadfall.daemon",
+                LedgerRow(symbol: "2.circle", tone: .ink, title: "Add local.deadfall.daemon",
                           value: "Drag it from the Finder window into the list, then switch it on.")
-                LedgerRow(symbol: "3.circle", tint: Palette.brass, title: "Wait a few seconds",
+                LedgerRow(symbol: "3.circle", tone: .ink, title: "Wait a few seconds",
                           value: "The helper retries every ten seconds and this page updates by itself.")
             }
         }
@@ -127,14 +128,16 @@ struct RealtimeView: View {
                 ClearCatchesButton()
             }
             LazyVStack(alignment: .leading, spacing: 0) {
-                Divider()
+                Rectangle().fill(Palette.ink).frame(height: 2)
                 ForEach(Self.listed(p.incidents, open: p.open)) { i in
                     IncidentRow(incident: i, resolution: p.resolutions[i.id], trusted: p.trusts(i),
                                 trust: { Task { await p.trust(i) } }, analyze: { model.analyzing = URL(fileURLWithPath: TrustedApp.owner(of: i.exe)); model.selection = .analyze },
                                 story: { story = i }, remember: p.asksToRemember(i) ? { Task { await p.remember(i) } } : nil) { end in Task { await p.resolve(i, end: end) } }
-                    Divider()
+                    Rectangle().fill(Palette.rule).frame(height: 1)
                 }
+                .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity))
             }
+            .animation(reduceMotion ? nil : .snappy, value: p.incidents.count)       // a new catch slides in on top
         }
     }
 
@@ -167,12 +170,12 @@ struct RealtimeView: View {
         SectionTitle(text: "Crypto miners", detail: "Your processes are checked every five seconds, even while the helper is off. One started with mining settings is flagged at once; an unsigned one that keeps your CPU busy for a minute is flagged too.")
         Ledger {
             if m.suspects.isEmpty {
-                LedgerRow(symbol: "cpu", tint: Palette.lichen, title: "Nothing is mining.", value: "") { EmptyView() }
+                LedgerRow(symbol: "cpu", tone: .calm, title: "Nothing is mining.", value: "") { EmptyView() }
             }
             ForEach(m.suspects) { s in
-                LedgerRow(symbol: "bitcoinsign.circle.fill", tint: Palette.flare, title: "\(s.name), \(String(format: "%.1f", s.cores)) cores",
+                LedgerRow(symbol: "bitcoinsign.circle.fill", tone: .alarm, title: "\(s.name), \(String(format: "%.1f", s.cores)) cores",
                           value: "\(s.reason) \(s.path)") {
-                    Button("End it", role: .destructive) { m.end(s) }.buttonStyle(.glassProminent).tint(Palette.flare)
+                    Button("End it", role: .destructive) { m.end(s) }.buttonStyle(.alarm)
                 }
             }
         }
@@ -185,28 +188,28 @@ struct RealtimeView: View {
             .toggleStyle(.switch)
         Ledger {
             if !c.allowed {
-                LedgerRow(symbol: "doc.on.clipboard", tint: Palette.brass, title: "Needs your OK to read the clipboard.",
+                LedgerRow(symbol: "doc.on.clipboard", tone: .ink, title: "Needs your OK to read the clipboard.",
                           value: "macOS asks before an app reads the clipboard. In System Settings, under Paste from Other Apps, set Deadfall to Allow.") {
-                    Button("Set up") { c.setUp() }.buttonStyle(.glassProminent)
+                    Button("Set up") { c.setUp() }.buttonStyle(.inked)
                 }
             } else if c.swaps.isEmpty {
-                LedgerRow(symbol: "doc.on.clipboard", tint: Palette.lichen, title: "No swapped addresses.", value: "") { EmptyView() }
+                LedgerRow(symbol: "doc.on.clipboard", tone: .calm, title: "No swapped addresses.", value: "") { EmptyView() }
             }
             ForEach(c.lures) { l in
-                LedgerRow(symbol: "terminal.fill", tint: Palette.flare, title: "Don't paste this into Terminal",
+                LedgerRow(symbol: "terminal.fill", tone: .alarm, title: "Don't paste this into Terminal",
                           value: "You copied it from \(l.app). It's a command that \(l.why)\n\(l.text.prefix(300))") {
                     HStack {
-                        Button("Make it harmless") { c.makeHarmless(l.id) }.buttonStyle(.glassProminent)
-                        Button("Keep it") { c.keep(l.id) }.buttonStyle(.glass)
+                        Button("Make it harmless") { c.makeHarmless(l.id) }.buttonStyle(.inked)
+                        Button("Keep it") { c.keep(l.id) }.buttonStyle(.outlined)
                     }
                 }
             }
             ForEach(c.swaps) { s in
-                LedgerRow(symbol: "arrow.left.arrow.right", tint: Palette.flare, title: "A copied \(s.kind) address was swapped",
+                LedgerRow(symbol: "arrow.left.arrow.right", tone: .alarm, title: "A copied \(s.kind) address was swapped",
                           value: (s.copied.map { "You copied \($0)\n" } ?? "It changed too fast to see what you copied.\n") + "It became \(s.replaced). Don't paste it.") {
                     HStack {
-                        if s.copied != nil { Button("Put mine back") { c.putBack(s) }.buttonStyle(.glassProminent) }
-                        Button("Dismiss") { c.dismiss(s) }.buttonStyle(.glass)
+                        if s.copied != nil { Button("Put mine back") { c.putBack(s) }.buttonStyle(.inked) }
+                        Button("Dismiss") { c.dismiss(s) }.buttonStyle(.outlined)
                     }
                 }
             }
@@ -218,13 +221,13 @@ struct RealtimeView: View {
         return VStack(alignment: .leading, spacing: 8) {
             SectionTitle(text: "Decoys", detail: "Fake but realistic files in apps you don't use. Nothing legitimate on this Mac opens them, so any reader is suspect. Choose them in Tripwire settings.")
             Ledger {
-                ForEach(Array(p.enabledDecoys.enumerated()), id: \.element.id) { i, d in
+                ForEach(p.enabledDecoys) { d in
                     let exists = FileManager.default.fileExists(atPath: d.path)
-                    LedgerRow(symbol: d.symbol, tint: d.conflicts ? Palette.flare : (exists ? Palette.rainbow[i % Palette.rainbow.count] : Palette.dusk), title: d.label,
+                    LedgerRow(symbol: d.symbol, tone: d.conflicts ? .alarm : (exists ? .ink : .calm), title: d.label,
                               value: d.conflicts ? "That app is installed now, so this decoy could catch it. Remove it."
                                      : d.shown) {
                         if d.conflicts && exists {
-                            Button("Remove") { d.remove() }.buttonStyle(.glass)
+                            Button("Remove") { d.remove() }.buttonStyle(.outlined)
                         } else {
                             Text(exists ? "Set" : "Not set").foregroundStyle(.secondary)
                         }
@@ -239,11 +242,9 @@ struct RealtimeView: View {
             SectionTitle(text: "What the helper watches", detail: "Frozen means the process and everything in its group is paused on the spot.")
             Ledger {
                 ForEach(Behaviors.all, id: \.title) { b in
-                    LedgerRow(symbol: b.freezes ? "snowflake" : "bell.fill", tint: b.freezes ? Palette.cyan : Palette.violet,
+                    LedgerRow(symbol: b.freezes ? "snowflake" : "bell.fill", tone: .ink,
                               title: b.title, value: b.detail) {
-                        Text(b.freezes ? "Freezes" : "Alerts").font(.caption.weight(.semibold))
-                            .padding(.horizontal, 10).padding(.vertical, 4)
-                            .background(Capsule().fill((b.freezes ? Palette.cyan : Palette.violet).opacity(0.22)))
+                        Stamp(b.freezes ? "Freezes" : "Alerts", tone: b.freezes ? .ink : .calm)
                     }
                 }
             }
@@ -285,27 +286,27 @@ struct IncidentRow: View {
             Spacer(minLength: 12)
             VStack(alignment: .trailing, spacing: 6) {
                 if i.frozen && resolution == nil {
-                    Button("End it") { respond(true) }.buttonStyle(.glassProminent).tint(Palette.flare)
-                    Button("Let it continue") { respond(false) }.buttonStyle(.glass)
+                    Button("End it") { respond(true) }.buttonStyle(.alarm)
+                    Button("Let it continue") { respond(false) }.buttonStyle(.outlined)
                     if remember != nil { Text(Protection.rememberNote).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing).frame(maxWidth: 220, alignment: .trailing) }
                 } else {
                     Text(label).foregroundStyle(.secondary)
                     // Ended at once, ended with no answer, or the password was cancelled: it can still be allowed.
                     if let remember {
-                        Button("Allow this app") { remember() }.buttonStyle(.glass)
+                        Button("Allow this app") { remember() }.buttonStyle(.outlined)
                             .help("Lets this exact build of \(appName(i.exe)) run without being paused. macOS asks for your password once.")
                     }
                 }
                 if let story {
-                    Button("How it happened") { story() }.buttonStyle(.glass).help("The programs that led to it, what it was about to do, and how to recover")
+                    Button("How it happened") { story() }.buttonStyle(.outlined).help("The programs that led to it, what it was about to do, and how to recover")
                 }
                 if trustable, let trust {
                     if trusted { Text("Trusted").font(.caption).foregroundStyle(.secondary) }
-                    else { Button("Trust this app") { trust() }.buttonStyle(.glass).help("Lets \(appName(i.exe)) read decoys and guarded files once you apply settings") }
+                    else { Button("Trust this app") { trust() }.buttonStyle(.outlined).help("Lets \(appName(i.exe)) read decoys and guarded files once you apply settings") }
                 }
                 // Apple's own tools are what stealers drive; looking inside them says nothing about who drove them.
                 if let analyze, !i.platform, !i.exe.isEmpty, FileManager.default.fileExists(atPath: TrustedApp.owner(of: i.exe)) {
-                    Button("Analyze") { analyze() }.buttonStyle(.glass).help("Look inside \(appName(i.exe)): who signed it, whether it was changed, what it installed")
+                    Button("Analyze") { analyze() }.buttonStyle(.outlined).help("Look inside \(appName(i.exe)): who signed it, whether it was changed, what it installed")
                 }
             }
         }
@@ -323,7 +324,7 @@ struct ClearCatchesButton: View {
     var body: some View {
         let p = model.protection
         Button("Clear all…") { asking = true }
-            .buttonStyle(.glass).disabled(p.incidents.isEmpty || p.busy)
+            .buttonStyle(.outlined).disabled(p.incidents.isEmpty || p.busy)
             .alert("Clear all \(p.incidents.count) catches?", isPresented: $asking) {
                 Button("Clear all", role: .destructive) { Task { await p.clearCatches() } }
                 Button("Cancel", role: .cancel) {}

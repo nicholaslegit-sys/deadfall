@@ -345,17 +345,18 @@ final class Cage {
 struct CageView: View {
     @Environment(AppModel.self) private var model
     @State private var choosing = false
+    @State private var dropping = false
 
     var body: some View {
         @Bindable var cage = model.cage
         Page(title: cage.caught > 0 ? "A caged app went for the trash." : "Open sketchy apps in a cage.",
              subtitle: "The app runs in a fake home stocked with trash passwords, cookies, keys and wallets. Your real files, keychain and drives are walled off.") {
             HStack(spacing: 22) {
-                Orb(hue: .cage, size: 120) { Image(systemName: "lock.app.dashed").font(.system(size: 44, weight: .bold)) }
+                Seal(tone: .ink, size: 120) { Image(systemName: "lock.app.dashed").font(.system(size: 44, weight: .bold)) }
                 VStack(alignment: .leading, spacing: 10) {
                     Text("Drop an app or a script here to open it caged.").font(.headline)
                     Button { choosing = true } label: { Label("Choose…", systemImage: "folder.fill") }
-                        .buttonStyle(.glassProminent).controlSize(.large)
+                        .buttonStyle(.inked).controlSize(.large)
                     Picker("Its internet", selection: $cage.internet.locked()) {
                         ForEach(Cage.Internet.allCases) { Text($0.title).tag($0) }
                     }
@@ -370,16 +371,16 @@ struct CageView: View {
                         }
                         .help("If INetSim runs in a VM or container, give its web service as host:port and it will answer plain web requests instead. Leave empty for Deadfall's own answers.")
                     }
-                    if let p = cage.problem { Text(p).foregroundStyle(Palette.brass) }
+                    if let p = cage.problem { Text(p).foregroundStyle(Palette.ink) }
                 }
                 Spacer(minLength: 0)
             }
             .padding(22)
-            .glassEffect(.regular.tint(Hue.cage.a.opacity(0.08)), in: .rect(cornerRadius: 28))
+            .panel(seed: 7, pressed: dropping)
             .dropDestination(for: URL.self) { urls, _ in
                 guard let url = urls.first else { return false }
                 cage.open(url); return true
-            }
+            } isTargeted: { dropping = $0 }
             .fileImporter(isPresented: $choosing, allowedContentTypes: [.applicationBundle, .item]) { result in
                 if case .success(let url) = result { cage.open(url) }
             }
@@ -397,26 +398,26 @@ struct CageView: View {
     }
 
     private var torTint: Color {
-        switch Tor.shared.state { case .ready: Palette.lichen; case .failed: Palette.brass; default: .secondary }
+        switch Tor.shared.state { case .ready: Palette.ink; case .failed: Palette.rust; default: .secondary }
     }
 
     private func row(_ s: Cage.Session) -> some View {
         HStack(alignment: .top, spacing: 14) {
             IconTile(symbol: s.alarming ? "exclamationmark" : s.running ? "lock.app.dashed" : "checkmark",
-                     hue: s.alarming ? .bad : s.running ? .cage : .good, size: 32)
+                     tone: s.alarming ? .alarm : s.running ? .ink : .calm, size: 32)
             VStack(alignment: .leading, spacing: 4) {
                 Text(s.name).font(.headline)
                 Text(s.target.path).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                 Text((s.running ? "Running in the cage" : "Ended") + ", " + s.internet.title.prefix(1).lowercased() + s.internet.title.dropFirst() + ".").font(.caption).foregroundStyle(.tertiary)
                 if !s.taken.isEmpty {
-                    Text("Went for: \(s.taken.joined(separator: ", ")). It got trash.").font(.callout).foregroundStyle(Palette.flare)
+                    Text("Went for: \(s.taken.joined(separator: ", ")). It got trash.").font(.callout).foregroundStyle(Palette.rust)
                 }
                 if !s.blocked.isEmpty {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("Tried and was stopped:").font(.callout)
                         ForEach(s.blocked.prefix(8), id: \.what) { b in
                             Text(b.count > 1 ? "\(b.what) (\(b.count) times)" : b.what).font(.caption)
-                                .foregroundStyle(b.serious ? Palette.flare : .secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
+                                .foregroundStyle(b.serious ? Palette.rust : .secondary).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
                         }
                         if s.blocked.count > 8 { Text("and \(s.blocked.count - 8) more").font(.caption).foregroundStyle(.tertiary) }
                     }
@@ -436,15 +437,15 @@ struct CageView: View {
             }
             Spacer(minLength: 12)
             VStack(alignment: .trailing, spacing: 8) {
-                if s.running { Button("Stop") { model.cage.stop(s) }.buttonStyle(.glass) }
+                if s.running { Button("Stop") { model.cage.stop(s) }.buttonStyle(.outlined) }
                 if s.alarming, FileManager.default.fileExists(atPath: s.target.path) {
                     Button("Quarantine app") {
                         let went = s.taken + s.blocked.filter(\.serious).map(\.what)
                         try? model.quarantine.add(Finding(path: s.target.path, name: "Went for \(went.joined(separator: ", ")) in the cage",
                                                           engine: "Cage", severity: .high))
-                    }.buttonStyle(.glassProminent).tint(Palette.flare)
+                    }.buttonStyle(.alarm)
                 }
-                if !s.running { Button("Dismiss") { model.cage.dismiss(s) }.buttonStyle(.glass) }
+                if !s.running { Button("Dismiss") { model.cage.dismiss(s) }.buttonStyle(.outlined) }
             }
         }
         .padding(.vertical, 12)
@@ -453,11 +454,11 @@ struct CageView: View {
     private func request(_ r: FakeInternet.Request) -> some View {
         HStack(spacing: 8) {
             Text(r.method).font(.caption.monospaced().weight(.semibold))
-                .foregroundStyle(r.sent.isEmpty ? Color.secondary : Palette.flare).frame(width: 64, alignment: .leading)
+                .foregroundStyle(r.sent.isEmpty ? Color.secondary : Palette.rust).frame(width: 64, alignment: .leading)
             Text(r.url).font(.caption.monospaced()).lineLimit(1).truncationMode(.middle).textSelection(.enabled)
             Spacer(minLength: 8)
             if !r.sent.isEmpty {
-                Text("sent " + r.sent.count.formatted(.byteCount(style: .file))).font(.caption).foregroundStyle(Palette.flare)
+                Text("sent " + r.sent.count.formatted(.byteCount(style: .file))).font(.caption).foregroundStyle(Palette.rust)
                 Button("Save…") { save(r) }.buttonStyle(.borderless).font(.caption)
                     .help("Save what the app tried to send, to look at it.")
             }
