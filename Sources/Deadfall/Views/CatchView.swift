@@ -262,7 +262,7 @@ private extension View {
 }
 
 /// The programs that led to a catch, left to right, the one caught marked. Under it, what Deadfall did, and a dashed
-/// arrow to what would have happened otherwise. Shown in the catch view and on the red alert window.
+/// arrow to what would have happened otherwise. Shown in the catch view.
 struct StoryChain: View {
     let incident: Incident
     var resolution: String? = nil

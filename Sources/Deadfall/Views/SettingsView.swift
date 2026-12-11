@@ -106,16 +106,6 @@ private struct TripwireSettings: View {
                             value: $p.tripwire.endAfterMinutes, in: 1...240)
                 }
                 HStack {
-                    Picker("Alarm", selection: $p.tripwire.alarm) {
-                        Text("Notification").tag(Tripwire.Alarm.notification)
-                        Text("Red alert window").tag(Tripwire.Alarm.fullScreen)
-                    }
-                    Button("Preview the alert") {
-                        if t.alarm == .fullScreen { Alarm.show(Alarm.sample, protection: p, preview: true) }
-                        else { notify(Alarm.sample.title, "A preview: this is how a catch looks.", caught: true, critical: true) }
-                    }
-                }
-                HStack {
                     Picker("Sound", selection: $p.tripwire.sound) {
                         Text("Deadfall").tag(String?.none)
                         Divider()
@@ -125,11 +115,10 @@ private struct TripwireSettings: View {
                     Button("Play sound", systemImage: "speaker.wave.2.fill") { Alarm.playSound(force: true) }.labelStyle(.iconOnly)
                         .help("The sound Deadfall plays when it catches something")
                 }
-                if t.alarm == .notification {
-                    Text(criticalAlertsAllowed ? "Critical catches, like something taking the bait, come as critical alerts that break through Focus and mute."
-                         : "Critical catches, like something taking the bait, still get the red alert window, so Focus can't hide them. macOS only lets notifications break through once Apple grants Deadfall critical alerts.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
+                Button("Preview the alert") { notify(Alarm.sample.title, "A preview: this is how a catch looks.", caught: true, critical: true) }
+                Text(criticalAlertsAllowed ? "Catches come as notifications. Critical ones, like something taking the bait, break through Focus and mute."
+                     : "Catches come as notifications, marked Critical when they are. Focus can hold them back; they wait in Deadfall either way.")
+                    .font(.caption).foregroundStyle(.secondary)
             } footer: {
                 Text(t.response == .alert ? "Nothing is frozen. You get an alert and decide yourself."
                      : t.response == .end ? "Ends the process and everything it started, without asking. Strongest, but a false alarm closes an app."

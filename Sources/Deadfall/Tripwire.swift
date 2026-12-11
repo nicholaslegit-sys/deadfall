@@ -92,7 +92,6 @@ struct Tripwire: Codable, Equatable {
             }
         }
     }
-    enum Alarm: String, Codable { case notification, fullScreen }
 
     var disabledDecoys: Set<String> = []
     var customDecoys: [Decoy] = []
@@ -103,7 +102,6 @@ struct Tripwire: Codable, Equatable {
     var response = Response.ask
     var endAfterMinutes = 10
     var learnUntil: Date?
-    var alarm = Alarm.notification
     var canaries: [String: String] = [:]
     /// The alarm sound: nil for Deadfall's own, or the name of one of macOS's (Sosumi, Basso…). Optional so older settings still load.
     var sound: String?
@@ -119,7 +117,7 @@ struct Tripwire: Codable, Equatable {
 
     /// What root's copy holds: all of it but the sound and the alarm style, which only change how a catch sounds
     /// and so don't need your password to change.
-    var rooted: Tripwire { var t = self; t.sound = nil; t.alarm = .notification; return t }
+    var rooted: Tripwire { var t = self; t.sound = nil; return t }
 
     /// The settings the helper was installed with, from root's copy. nil while protection is off,
     /// so a copy left from before never outranks what you changed since.
@@ -168,23 +166,10 @@ struct Tripwire: Codable, Equatable {
     }
 }
 
-// MARK: - The red alert window
-
-private final class AlarmPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    /// The title bar's close button is Decide later. Alarm forgets the window too, or no later catch could get one.
-    override func close() {
-        super.close()
-        Alarm.closed(self)
-    }
-}
+// MARK: - The alarm sound
 
 @MainActor
 enum Alarm {
-    private static var panel: NSPanel?
-    /// The catch the open alert is about.
-    private(set) static var showing: String?
-
     private static var playing: NSSound?
 
     /// macOS's own alert sounds, by name.
@@ -221,46 +206,7 @@ enum Alarm {
         playing?.play()
     }
 
-    /// A red window in the middle of the screen, above your other windows and on every desktop, until you choose. It never
-    /// covers the screen: you can move it, and closing it is Decide later. `preview` shows it without touching any process.
-    static func show(_ i: Incident, protection: Protection, preview: Bool = false) {
-        dismiss()
-        let host = NSHostingController(rootView: AlarmView(incident: i, preview: preview, remembers: protection.asksToRemember(i)) { end in
-            dismiss()
-            if let end, !preview { Task { await protection.resolve(i, end: end) } }
-        })
-        host.sizingOptions = .preferredContentSize           // grows when How it happened opens
-        let w = AlarmPanel(contentViewController: host)
-        w.styleMask = [.titled, .closable, .fullSizeContentView]
-        w.titlebarAppearsTransparent = true
-        w.titleVisibility = .hidden
-        w.title = "Deadfall froze something"
-        w.isMovableByWindowBackground = true
-        w.level = .floating
-        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        w.appearance = NSAppearance(named: .aqua)         // the alarm is always the light print
-        w.isReleasedWhenClosed = false
-        w.center()
-        w.makeKeyAndOrderFront(nil)
-        NSApp.activate()
-        playSound()
-        panel = w
-        showing = i.id
-    }
-
-    static func dismiss() {
-        panel?.orderOut(nil)
-        panel = nil
-        showing = nil
-    }
-
-    /// The window was closed by its own button. Only that window: an older one closing late mustn't clear a newer one.
-    fileprivate static func closed(_ w: NSPanel) {
-        guard panel === w else { return }
-        panel = nil
-        showing = nil
-    }
-
+    /// A made-up catch, for Preview the alert.
     static var sample: Incident {
         let exe = "/Users/you/Downloads/Installer.app/Contents/MacOS/Installer"
         return Incident(id: "preview", time: ISO8601DateFormatter().string(from: Date()), severity: "critical", rule: "decoy",
@@ -269,60 +215,5 @@ enum Alarm {
                         did: "opened a decoy that only something hunting for passwords would look for",
                         chain: [ChainNode(pid: 1, name: "launchd", exe: "/sbin/launchd", signer: "apple"),
                                 ChainNode(pid: 4242, name: "Installer", exe: exe, signer: "adhoc", from: "https://downloads.example/Installer.dmg")])
-    }
-}
-
-private struct AlarmView: View {
-    let incident: Incident
-    let preview: Bool
-    var remembers = false
-    let done: (Bool?) -> Void      // true end, false let it continue, nil decide later
-    @State private var story = false
-
-    var body: some View {
-        // A rust card, always the light print: paper type on rust is 4.9:1 in either mode.
-        ZStack {
-            Palette.rust
-            VStack(spacing: 16) {
-                if !story {
-                    Image(systemName: "exclamationmark.octagon.fill").font(.system(size: 52)).foregroundStyle(Palette.paper)
-                        .offRegister(4, Palette.ink).accessibilityHidden(true)
-                        .printIn(0)
-                }
-                Text(preview ? "This is what a trip looks like." : "Deadfall froze something.")
-                    .font(.system(size: 17, weight: .semibold))
-                Text(incident.title).font(.display(30)).tracking(-0.5).multilineTextAlignment(.center)
-                    .offRegister(3, Palette.ink).accessibilityAddTraits(.isHeader)
-                    .printIn(1)
-                Text(incident.detail).font(.body).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).printIn(2)
-                if !incident.exe.isEmpty {
-                    Text(incident.exe).font(.callout.monospaced()).fontDesign(.monospaced).textSelection(.enabled)
-                }
-                if story {
-                    StoryChain(incident: incident).padding(16)
-                        .foregroundStyle(Palette.ink, Palette.slateInk, Palette.slateInk)
-                        .panel(seed: 61)
-                } else {
-                    Button("How it happened") { story = true }.buttonStyle(.outlined)
-                }
-                HStack(spacing: 14) {
-                    Button("End it") { done(true) }.buttonStyle(.inked)
-                    Button("Let it continue") { done(false) }.buttonStyle(.outlined)
-                    Button("Decide later") { done(nil) }.buttonStyle(.outlined)
-                }
-                .controlSize(.large)
-                .padding(.top, 6)
-                .printIn(4)
-                Text(preview ? "Preview only. No process was touched."
-                     : "It stays paused, using no CPU and sending nothing, until you choose." + (remembers ? " " + Protection.rememberNote : ""))
-                    .font(.callout)
-            }
-            .foregroundStyle(Palette.paper)
-            .padding(.horizontal, 36)
-            .padding(.vertical, 32)
-        }
-        .frame(width: 620)
-        .ignoresSafeArea()
-        .environment(\.colorScheme, .light)
     }
 }

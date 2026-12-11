@@ -198,7 +198,7 @@ final class ThemeState {
 }
 
 /// Light print, dark print, or whichever the Mac is using. Set on the whole app, so every window, sheet and the menu bar
-/// panel follow it; the red alert window is always the light print.
+/// panel follow it.
 enum Look: String, CaseIterable, Identifiable {
     case system, light, dark
     var id: Self { self }

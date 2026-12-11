@@ -423,6 +423,9 @@ struct Engine {
             // Another browser importing your passwords and cookies: its own app, by its own developer. Not anything else that
             // developer signs, such as an editor whose extensions run inside it.
             if Self.stores.contains(where: { $0.teams.contains(p.teamID) && p.exe.hasPrefix($0.app + ".app/") }) { return nil }
+            // Local State lists the browser's profiles. On a Mac it holds no key (that's in your keychain), and apps that
+            // connect to your browser read it to find them. A signed app may; a script or an unsigned program may not.
+            if path.hasSuffix("/Local State") && !p.teamID.isEmpty { return nil }
             // Apple's background services and Safari itself, never Apple's command-line tools in /bin and /usr/bin:
             // dd, head or xxd copy a password database as well as cp does, and a script can use any of them.
             if p.platform && !Self.stealerTools.contains(p.name)
@@ -1968,6 +1971,12 @@ func selftest() -> Never {
                  && open("/Applications/Visual Studio Code.app/Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper", chrome,
                          team: "UBF8T346G9")?.rule == "browser-credentials",
                  "another browser may import Chrome's passwords; another app by that browser's developer may not")
+    let localState = "/Users/u/Library/Application Support/Google/Chrome/Local State"
+    precondition(open("/Applications/Notes Sync.app/Contents/MacOS/Notes Sync", localState, team: "NSYNC12345") == nil
+                 && open("/tmp/evil", localState)?.rule == "browser-credentials"
+                 && open("/usr/bin/sqlite3", localState, platform: true)?.rule == "browser-credentials"
+                 && open("/Applications/Notes Sync.app/Contents/MacOS/Notes Sync", chrome, team: "NSYNC12345")?.rule == "browser-credentials",
+                 "a signed app may read the browser's profile list, not its passwords; a script may read neither")
     precondition(open("/System/Library/ExtensionKit/Extensions/TextThumbnailExtension.appex/Contents/MacOS/TextThumbnailExtension",
                       "/Users/u/.aws/credentials", platform: true) == nil
                  && open("/System/Library/PrivateFrameworks/CloudDocs.framework/PlugIns/com.apple.CloudDocs.iCloudDriveFileProvider.appex/Contents/MacOS/com.apple.CloudDocs.iCloudDriveFileProvider",

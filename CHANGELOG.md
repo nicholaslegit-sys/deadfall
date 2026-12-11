@@ -27,7 +27,7 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 
 ![Improved](https://img.shields.io/badge/IMPROVED-4F6D7A?style=flat-square)
 
-- ▲ **A catch is a normal notification**, marked Critical when it is, with End it and Let it continue buttons. Nothing takes over your screen. The red alert window is still there if you choose it in Settings › Tripwire; it's one you can move, and one shows at a time.
+- ▲ **A catch is a normal notification**, marked Critical when it is, with End it and Let it continue buttons. Nothing takes over your screen.
 - ▲ A burst of events from one program no longer lags the Mac. Its family is frozen and its files locked once, not once per event.
 - ▲ The helper reads the event stream in one pass per line, not one search per watched file: about 60 times less work on every file opened, so a busy Mac no longer backs it up.
 - ▲ A burst from one program is one catch to answer, not one per event. The rest are listed with it as Already frozen.
@@ -40,7 +40,7 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 - ✔ Threat database and Analyze read the keychain once when they open, not on every redraw.
 - ✔ Turning protection on failed on a Mac that had never had a privileged helper, because the folder for one didn't exist yet. Deadfall now makes it.
 - ✔ An update turned protection back on after you'd turned it off.
-- ✔ Finder's previews, iCloud Drive uploads and another browser importing your passwords set off the tripwire.
+- ✔ Finder's previews, iCloud Drive uploads, another browser importing your passwords, and apps that read your browser's list of profiles set off the tripwire.
 - ✔ A frozen group whose first program had already exited, as curl does in `curl … | bash`, was never ended when you didn't answer.
 - ✔ Deadfall's own one-line installer set off its paste guard.
 - ✔ Deadfall can't be turned on from outside Applications, where it would catch itself reading your keychain.
@@ -51,7 +51,7 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 
 ![Removed](https://img.shields.io/badge/REMOVED-B23A2E?style=flat-square)
 
-- ✖ The full-screen alarm. The red alert window replaces it.
+- ✖ The full-screen alarm and the red alert window. A catch is only ever a notification.
 
 ![Security](https://img.shields.io/badge/SECURITY-B7791F?style=flat-square)
 

@@ -88,7 +88,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// The paste guard's buttons, a catch's buttons, and clicks on a disk image's alert, which open the Analyze page.
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo, action = response.actionIdentifier
-        let lure = (info["lure"] as? String).flatMap(UUID.init(uuidString:)), mount = info["mount"] != nil, caught = info["catch"] as? String
+        let lure = (info["lure"] as? String).flatMap(UUID.init(uuidString:)), mount = info["mount"] != nil, caught = info["catch"] as? String,
+            show = info["show"] != nil
         await MainActor.run {
             guard let model = AppModel.current else { return }
             if let id = caught {
@@ -108,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 }
             } else if mount {
                 model.selection = .analyze; NSApp.activate()
-            } else if info["show"] != nil {
+            } else if show {
                 model.selection = .realtime; NSApp.activate()
             }
         }
@@ -1138,10 +1139,10 @@ enum SelfTest {
 
         // Root's copy of the settings: what it keeps, and older settings without the lock still load
         var locked = Tripwire()
-        locked.lock = true; locked.sound = "Sosumi"; locked.alarm = .fullScreen
+        locked.lock = true; locked.sound = "Sosumi"
         locked.trusted = [TrustedApp(path: "/Applications/Backup.app", team: "ABCDE12345")]
         let copy = (try? JSONEncoder().encode(locked.rooted)).flatMap { try? JSONDecoder().decode(Tripwire.self, from: $0) }
-        check(copy == locked.rooted && copy?.lock == true && copy?.sound == nil && copy?.alarm == .notification && copy?.trusted == locked.trusted,
+        check(copy == locked.rooted && copy?.lock == true && copy?.sound == nil && copy?.trusted == locked.trusted,
               "root's copy keeps the lock and the trust list, not the sound")
         var old = (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(Tripwire()))) as? [String: Any] ?? [:]
         old["lock"] = nil

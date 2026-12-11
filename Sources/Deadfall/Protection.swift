@@ -458,7 +458,6 @@ final class Protection {
                 message = "Settings that weren't applied, or were changed outside Deadfall, were put back."
             }
             t.sound = saved.sound
-            t.alarm = saved.alarm
             tripwire = t
             if t != saved { t.save() }
         }
@@ -557,17 +556,11 @@ final class Protection {
         if fresh.contains(where: { $0.rule == "wallet-changed" }) { onWalletChange?() }
         let (alerts, extra) = Self.burst(fresh.count)
         for i in fresh.prefix(alerts) {
-            // A notification, marked Critical when it is. The red alert window only if you chose it, one at a time:
-            // a catch that comes while you're reading one never replaces it.
-            let critical = i.level == .critical, decide = i.frozen && resolutions[i.id] == nil
-            if decide && tripwire.alarm == .fullScreen && Alarm.showing == nil {
-                Alarm.show(i, protection: self)
-            } else {
-                let caught = i.frozen || i.action == "ended"
-                notify(i.title, i.frozen ? "Deadfall froze it. End it here, or open Deadfall to see what it did."
-                                : caught ? "Deadfall ended it. " + i.detail : i.detail,
-                       caught: caught, critical: critical, category: decide ? "catch" : "", info: ["catch": i.id])
-            }
+            // Always a notification, never a window over your work: marked Critical when it is.
+            let critical = i.level == .critical, decide = i.frozen && resolutions[i.id] == nil, caught = i.frozen || i.action == "ended"
+            notify(i.title, i.frozen ? "Deadfall froze it. End it here, or open Deadfall to see what it did."
+                            : caught ? "Deadfall ended it. " + i.detail : i.detail,
+                   caught: caught, critical: critical, category: decide ? "catch" : "", info: ["catch": i.id])
             Integrations.shared.report(.init(title: i.title, detail: i.detail, program: i.exe, rule: i.rule, severity: i.severity,
                                              action: i.action, date: i.date, story: Storyline.text(i)))
         }
@@ -858,7 +851,6 @@ final class Protection {
     func resolve(_ i: Incident, end: Bool) async {
         // Letting it go always asks, lock or not: it's what a program clicking buttons for malware would press.
         if !end { guard await lock.unlock("let a frozen program continue", always: true) else { return } }
-        if Alarm.showing == i.id { Alarm.dismiss() }             // decided in the window: its alert goes too
         let sig = end ? SIGKILL : SIGCONT
         var rc: Int32
         switch i.scope {
@@ -900,7 +892,6 @@ final class Protection {
     func settle(_ id: String, as how: String) {
         resolutions[id] = how
         UserDefaults.standard.set(resolutions, forKey: "resolutions")
-        if Alarm.showing == id { Alarm.dismiss() }          // settled, by the helper ending it too: its window's choice is gone
     }
 
     // MARK: Download watch
