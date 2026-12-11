@@ -14,6 +14,7 @@ struct DeadfallApp: App {
         if CommandLine.arguments.contains("--bench") { exit(SelfTest.bench()) }
         // The installer package's postinstall runs this as you, then runs what it prints as root.
         if CommandLine.arguments.contains("--install-script") {
+            if let i = CommandLine.arguments.firstIndex(of: "--app"), i + 1 < CommandLine.arguments.count { Protection.appPath = CommandLine.arguments[i + 1] }
             do { print(try Protection.installScript(Tripwire.inForce ?? .saved).joined(separator: "\n")); exit(0) }
             catch { FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)); exit(1) }
         }
@@ -68,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             UNNotificationAction(identifier: "harmless", title: "Make it harmless"), UNNotificationAction(identifier: "keep", title: "Keep it")],
             intentIdentifiers: [])])
         Integrations.shared.watchWakes()
+        Updates.shared.start()
     }
 
     /// With a delegate set, macOS drops every notification that arrives while Deadfall is the active app unless this
@@ -99,7 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     /// One Apple Event (`quit app "Deadfall"`) would close Deadfall cleanly, and nothing would notice. Only Deadfall's
     /// own Quit, the Dock, and logging out, restarting or shutting down may quit it. With the settings lock on,
-    /// quitting asks for your fingerprint too. // ponytail: a quit that claims a logout reason is believed from any
+    /// quitting asks for your fingerprint too. // Limit: a quit that claims a logout reason is believed from any
     /// program on the system volume; the helper keeps protecting either way.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if let e = NSAppleEventManager.shared().currentAppleEvent, e.eventID == AEEventID(kAEQuitApplication) {
@@ -800,17 +802,17 @@ enum SelfTest {
               && goneText.contains("curl loose, which continued with it. The file it was packing was given back") && caught.map { Storyline.loose($0, resolution: nil) } == "",
               "what it set loose and what was locked are said plainly (\(frozenText))")
         // The tamper check passes this very app against its own "release", catches a changed file, and still catches it once
-        // whoever changed it signs it again; a release that doesn't match its checksum vouches for nothing
+        // whoever changed it signs it again; a published hash that isn't one vouches for nothing. Its code hash is the one
+        // codesign prints, which is what the release workflow publishes.
         if Bundle.main.bundleURL.pathExtension == "app" {
             let fm = FileManager.default, tdir = fm.temporaryDirectory.appending(path: "deadfall-integrity-\(getpid())")
             try? fm.removeItem(at: tdir)
             defer { try? fm.removeItem(at: tdir) }
-            let rel = tdir.appending(path: "v9.9.9"), orig = tdir.appending(path: "src/Deadfall.app"), copy = tdir.appending(path: "copy/Deadfall.app")
-            for d in [rel, orig.deletingLastPathComponent(), copy.deletingLastPathComponent()] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
-            for d in [orig, copy] { sh("/usr/bin/ditto", [Bundle.main.bundlePath, d.path]) }
-            let zip = rel.appending(path: "Deadfall-9.9.9.zip"), sums = rel.appending(path: "SHA256SUMS.txt")
-            sh("/usr/bin/ditto", ["-c", "-k", "--keepParent", orig.path, zip.path])
-            try? "\(sha256(of: zip) ?? "")  Deadfall-9.9.9.zip\n".write(to: sums, atomically: true, encoding: .utf8)
+            let rel = tdir.appending(path: "v9.9.9"), copy = tdir.appending(path: "copy/Deadfall.app"), hash = rel.appending(path: "Deadfall-9.9.9.cdhash")
+            for d in [rel, copy.deletingLastPathComponent()] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
+            sh("/usr/bin/ditto", [Bundle.main.bundlePath, copy.path])
+            let printed = sh("/usr/bin/codesign", ["-dvvv", Bundle.main.bundlePath]).err.split(separator: "\n").first { $0.hasPrefix("CDHash=") }?.dropFirst(7)
+            try? "\(printed ?? "")\n".write(to: hash, atomically: true, encoding: .utf8)
             func release(_ app: URL) -> Integrity.Result {
                 let done = DispatchSemaphore(value: 0)
                 var r = Integrity.Result(ok: false, what: "")
@@ -823,11 +825,60 @@ enum SelfTest {
             let broken = Integrity.signature(copy)
             sh("/usr/bin/codesign", ["-s", "-", "-f", copy.path])
             let resigned = Integrity.signature(copy), notRelease = release(copy)
-            try? "\(String(repeating: "0", count: 64))  Deadfall-9.9.9.zip\n".write(to: sums, atomically: true, encoding: .utf8)
-            let badSum = release(orig)
-            check(untouched.ok && Integrity.signature(orig).ok && !broken.ok && resigned.ok && !notRelease.ok && !badSum.ok
+            try? "not a hash\n".write(to: hash, atomically: true, encoding: .utf8)
+            let garbage = release(URL(fileURLWithPath: Bundle.main.bundlePath))
+            check(untouched.ok && Integrity.signature(URL(fileURLWithPath: Bundle.main.bundlePath)).ok && !broken.ok && resigned.ok && !notRelease.ok && !garbage.ok
                   && !Integrity.writable(copy).isEmpty && Integrity.writable(URL(fileURLWithPath: "/System/Applications/Calculator.app")).isEmpty,
-                  "the tamper check passes the release and catches a changed file, signed again or not (\(untouched.what) | \(broken.what) | \(notRelease.what) | \(badSum.what))")
+                  "the tamper check passes the release and catches a changed file, signed again or not (\(untouched.what) | \(broken.what) | \(notRelease.what) | \(garbage.what))")
+        }
+        // The changelog as the app reads it: CHANGELOG.md, and a release's notes, in the shape changelog.mjs checks
+        let changelogSample = "# Changelog\n\n<!--\n![Added](x) - ✚ not this\n-->\n\n## Unreleased\n\n![Fixed](u)\n\n- ✔ Soon.\n\n## 1.10.0 · 2026-12-12\n\n![Added](u)\n\n- ✚ **New** thing.\n\n![Security](u)\n\n- ⚑ Safer.\n\n## 1.9.0 · 2026-12-01\n\n![Removed](u)\n\n- ✖ Gone.\n"
+        let parsed = Changelog.parse(changelogSample), released = parsed.filter { $0.version.first?.isNumber == true }
+        check(parsed.map(\.version) == ["Unreleased", "1.10.0", "1.9.0"] && parsed[1].changes == [.init(kind: .added, text: "**New** thing."), .init(kind: .security, text: "Safer.")]
+              && Changelog.parse("![Fixed](u)\n\n- ✔ A fix.\n").first == .init(version: "", changes: [.init(kind: .fixed, text: "A fix.")]),
+              "the changelog and a release's notes read as versions of kinds and changes (\(parsed))")
+        check(Updates.whatsNew(seen: "1.9.0", now: "1.10.0", in: released).map(\.version) == ["1.10.0"] && Updates.whatsNew(seen: nil, now: "1.9.0", in: released).map(\.version) == ["1.9.0"]
+              && Updates.whatsNew(seen: "1.10.0", now: "1.10.0", in: released).isEmpty && Updates.whatsNew(seen: "1.0.0", now: "1.10.0", in: released).count == 2
+              && Changelog.newer("1.10.0", than: "1.9.0") && !Changelog.newer("1.9.0", than: "1.9.0"), "what's new is what came after the version last opened")
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            check(!Changelog.bundled.isEmpty && Changelog.bundled.allSatisfy { !$0.changes.isEmpty }, "the app carries its changelog")
+        }
+        // An update: GitHub's newest release, then its package, refused unless it matches the release's checksums
+        do {
+            let fm = FileManager.default, udir = fm.temporaryDirectory.appending(path: "deadfall-updates-\(getpid())")
+            try? fm.removeItem(at: udir)
+            defer { try? fm.removeItem(at: udir) }
+            try? fm.createDirectory(at: udir.appending(path: "v9.9.9"), withIntermediateDirectories: true)
+            func latest(_ json: String) -> Updates.Latest? {
+                let f = udir.appending(path: "latest.json")
+                try? json.write(to: f, atomically: true, encoding: .utf8)
+                let done = DispatchSemaphore(value: 0)
+                var r: Updates.Latest?
+                Task.detached { r = try? await Updates.latest(from: f); done.signal() }
+                done.wait()
+                return r
+            }
+            let found = latest(#"{"tag_name":"v9.9.9","body":"![Added](u)\n\n- ✚ Hi.\n","assets":[]}"#)
+            check(found == .init(version: "9.9.9", changes: [.init(kind: .added, text: "Hi.")]) && latest(#"{"tag_name":"nightly","body":""}"#) == nil,
+                  "the newest release on GitHub, with its changes; one not named like a version is no update")
+            let pkg = udir.appending(path: "v9.9.9/Deadfall-9.9.9.pkg")
+            try? Data("package".utf8).write(to: pkg)
+            let pkgHash = sha256(of: pkg)
+            try? "\(pkgHash ?? "")  Deadfall-9.9.9.pkg\n".write(to: udir.appending(path: "v9.9.9/SHA256SUMS.txt"), atomically: true, encoding: .utf8)
+            func fetched() -> String? {
+                let done = DispatchSemaphore(value: 0)
+                var r: String?
+                Task.detached { r = try? await Updates.download("Deadfall-9.9.9.pkg", version: "9.9.9", from: udir).1; done.signal() }
+                done.wait()
+                return r
+            }
+            let good = fetched()
+            try? Data("packagf".utf8).write(to: pkg)
+            check(good != nil && good == pkgHash && fetched() == nil,
+                  "a package that matches its release's checksum downloads; a changed one doesn't")
+            let lines = Updates.installLines(pkg: "/tmp/it's.pkg", sha256: good ?? "")
+            check(sh("/bin/sh", ["-n", "-c", lines.joined(separator: "; ")]).ok && lines[1].contains(#"'/tmp/it'\''s.pkg'"#),
+                  "the install script parses and quotes the package's path")
         }
         let notesRead = Incident(id: "n", time: "", severity: "critical", rule: "guarded-file", title: "", detail: "", pid: 1, pgid: 1, scope: "", exe: "/tmp/x", team: "",
                              platform: false, target: Paths.home.path + "/Library/Group Containers/group.com.apple.notes/NoteStore.sqlite", action: "frozen")

@@ -77,6 +77,8 @@ It downloads the latest release, checks it against the release's checksums, inst
 
 Or download `Deadfall-<version>.pkg` from [the latest release](https://github.com/nicholaslegit-sys/deadfall/releases/latest) and open it. Release builds aren't notarized yet, so a package opened from your browser's downloads needs **Open Anyway** in System Settings › Privacy & Security. To check your download or build it yourself, see **[Install](docs/install.md)**.
 
+Deadfall asks once whether to look for a new version each day, and updates only when you press Update. What changed in each release is in **[CHANGELOG.md](CHANGELOG.md)**, and Deadfall shows it after it updates.
+
 ## Bug bounty
 
 Find a way past Deadfall, or a way to turn it against the Mac it's guarding, and your name goes on the fix: credit in the advisory, a CVE where one fits, and a place in the Hall of Fame. Scope, rules and safe harbor are in **[SECURITY.md](SECURITY.md)**. Report privately through a [security advisory](https://github.com/nicholaslegit-sys/deadfall/security/advisories/new), never as an issue.

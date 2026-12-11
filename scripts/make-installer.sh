@@ -17,8 +17,13 @@ ditto "$APP" "$WORK/root/Applications/Deadfall.app"
 pkgbuild --analyze --root "$WORK/root" "$WORK/component.plist" >/dev/null
 plutil -replace 0.BundleIsRelocatable -bool NO "$WORK/component.plist"
 # COPYFILE_DISABLE: no ._postinstall metadata file beside the script
+# The postinstall runs only this app's code as root's setup: its code hash travels with it.
+mkdir -p "$WORK/scripts"
+cp Resources/installer/scripts/postinstall "$WORK/scripts/"
+codesign -dvvv "$APP" 2>&1 | sed -n 's/^CDHash=//p' > "$WORK/scripts/app.cdhash"
+grep -Eq '^[0-9a-f]{40}$' "$WORK/scripts/app.cdhash" || { echo "Couldn't read the app's code hash." >&2; exit 1; }
 COPYFILE_DISABLE=1 pkgbuild --quiet --root "$WORK/root" --component-plist "$WORK/component.plist" --identifier local.deadfall.app \
-         --version "$VERSION" --install-location / --scripts Resources/installer/scripts "$WORK/Deadfall-app.pkg"
+         --version "$VERSION" --install-location / --scripts "$WORK/scripts" "$WORK/Deadfall-app.pkg"
 
 cp Resources/installer/welcome.html Resources/installer/conclusion.html "$WORK/resources/"
 # The icon, small, in the window's bottom-left corner. AppIcon.png has transparent margins, so it sits inset.

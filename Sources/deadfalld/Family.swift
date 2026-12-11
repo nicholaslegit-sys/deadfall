@@ -18,7 +18,7 @@ func startTime(_ v: Any?) -> Int64? {
 
 /// Who started whom, from eslogger's fork and exec events (a posix_spawn may show up only as an exec). Each link names
 /// the parent by pid and start time, so a pid handed out again later never stands in for the one recorded.
-// ponytail: every fork line is decoded in full, like exec's. A program forking nonstop costs the helper about what it
+// Limit: every fork line is decoded in full, like exec's. A program forking nonstop costs the helper about what it
 // costs itself; pulling the few fields out of the raw line would make that cheaper.
 struct Lineage {
     struct Link: Equatable { let parent: Int32; let parentStart: Int64; let start: Int64 }
@@ -50,7 +50,7 @@ struct Lineage {
         return p.pid
     }
 
-    // ponytail: two hours of history, so a double fork older than that isn't traced back. Keep more if that matters.
+    // Limit: two hours of history, so a double fork older than that isn't traced back. Keep more if that matters.
     mutating func prune(now: Double) {
         let cut = Int64((now - 7200) * 1_000_000)
         forkedBy = forkedBy.filter { $0.value.start >= cut }
@@ -216,7 +216,7 @@ func frozenMember(_ t: Proc) -> Bool {
 }
 
 /// After a restart, a catch still frozen gets its family and locked files back, so deciding about it still reaches them.
-// ponytail: a catch you decided about while the helper was restarting leaves its family frozen and its files locked.
+// Limit: a catch you decided about while the helper was restarting leaves its family frozen and its files locked.
 func restoreFamily(_ d: [String: Any], _ id: Int32) {
     let kin = (d["family"] as? [[String: Any]] ?? []).compactMap(Kin.init).filter { same($0) && stillFrozen($0.pid) }
     let held = (d["held"] as? [[String: Any]] ?? []).compactMap(Held.init)
@@ -308,7 +308,7 @@ func putBack(_ fd: Int32, _ h: Held) -> Bool {
 
 /// Makes a file root's, readable by no one else, and drops any access list or lock flag it had. Works on the opened
 /// file, so swapping the path afterwards changes nothing.
-// ponytail: a program that gives its file a second name first, or maps it into memory and closes it, keeps it.
+// Limit: a program that gives its file a second name first, or maps it into memory and closes it, keeps it.
 func lock(_ path: String, owners: Set<uid_t>, since: Double) -> Held? {
     let fd = openExactly(path)
     guard fd >= 0 else { return nil }
@@ -316,7 +316,7 @@ func lock(_ path: String, owners: Set<uid_t>, since: Double) -> Held? {
     var st = stat()
     guard fstat(fd, &st) == 0, madeByFamily(st, owners: owners, since: since) else { return nil }
     let h = Held(path: path, uid: st.st_uid, gid: st.st_gid, mode: st.st_mode & 0o7777, flags: st.st_flags, dev: st.st_dev, ino: st.st_ino)
-    // ponytail: an access list the program put on its own file is dropped, not given back.
+    // Limit: an access list the program put on its own file is dropped, not given back.
     let empty = acl_init(0)
     defer { acl_free(UnsafeMutableRawPointer(empty)) }
     guard fchflags(fd, 0) == 0, fchmod(fd, 0o600) == 0, fchown(fd, 0, 0) == 0, acl_set_fd_np(fd, empty, ACL_TYPE_EXTENDED) == 0 else {
@@ -344,7 +344,7 @@ func unlock(_ h: Held) -> Bool {
 
 /// Locks what the family made in a temporary folder and still has open, and nothing else has open: a zip being packed,
 /// or the one an uploader is about to send. Never the bait, and never what another program also has open.
-// ponytail: only files open at the catch, made in the ten minutes before it. Ones it wrote and closed earlier are left;
+// Limit: only files open at the catch, made in the ten minutes before it. Ones it wrote and closed earlier are left;
 // finding those means decoding every write on the Mac.
 func lockStaged(_ members: [Kin], except: @escaping (String) -> Bool) -> [Held] {
     let owners = Set(members.map(\.uid)), since = staging(members)
@@ -367,7 +367,7 @@ func staged(_ members: [Kin], except: (String) -> Bool) -> [String] {
         var st = stat()
         return stagingFolders.contains(where: path.hasPrefix) && !except(path) && lstat(path, &st) == 0 && madeByFamily(st, owners: owners, since: since)
     }
-    // ponytail: 32 files a catch, so a big app caught by mistake can't hold up the helper. Raise it if a stealer stages more.
+    // Limit: 32 files a catch, so a big app caught by mistake can't hold up the helper. Raise it if a stealer stages more.
     return fresh.prefix(32).filter { openers($0).isSubset(of: pids) }
 }
 
@@ -443,6 +443,11 @@ func familySelftest(_ e: Engine) {
     let a = loose()
     guard var ka = family(of: [me], live: liveProcesses(), lineage: Lineage()).first(where: { $0.pid == a }) else { preconditionFailure("a child in its own session is family") }
     precondition(ka.group == a && stop(&ka) && frozen(a), "a member is frozen")
+    let joiner = loose()                                            // running, in a group marked frozen, as setpgid would put it
+    frozenGroups[a] = ka.exe; frozenGroups[getpgid(joiner)] = ka.exe
+    precondition(repeatCatch(a) && !repeatCatch(joiner), "a stopped program's late events are a repeat; a running one in a frozen group is caught in full")
+    frozenGroups[a] = nil; frozenGroups[getpgid(joiner)] = nil
+    kill(joiner, SIGKILL); _ = reap(joiner)
     kinLock.withLock { families[id] = [ka] }
     precondition(catchOf(Proc(pid: id, exe: "")) == id, "a signal to the caught program finds its catch")
     var target = Proc(pid: a, exe: ka.exe)

@@ -1,35 +1,73 @@
 name: Release
 
-# Push a tag that matches Info.plist's version (git tag v0.9.0 && git push origin v0.9.0) and this builds the app
-# and the installer, writes checksums, attests where they were built, and publishes a GitHub release.
+# Releasing is one command and a push:
+#   node .github/scripts/changelog.mjs cut 1.2.3      (Unreleased becomes 1.2.3, and Info.plist says 1.2.3)
+#   git commit -am "Deadfall 1.2.3" && git push
+# When main's version has no release yet, this builds it with no write access, tests what it built the way a Mac gets it
+# (checksums, signatures, both self-tests, the one-line installer, installing over itself), and only then publishes it,
+# with that version's CHANGELOG section as its notes. Run it by hand to rehearse: everything, then the draft is deleted.
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: [Resources/Info.plist]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish it (off rehearses, deleting the draft at the end)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
-  release:
-    name: Build and publish
-    runs-on: macos-26
-    timeout-minutes: 30
-    permissions:
-      contents: write     # create the release
-      id-token: write     # sign the provenance attestation
-      attestations: write # store the attestation with the repository
+  plan:
+    name: Decide
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      mode: ${{ steps.plan.outputs.mode }}
+      notes: ${{ steps.plan.outputs.notes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Check the tag matches the app's version
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PUBLISH: ${{ github.event_name == 'push' || inputs.publish }}
         run: |
-          v=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Resources/Info.plist)
-          if [ "$GITHUB_REF_NAME" != "v$v" ]; then
-            echo "::error::Tag is $GITHUB_REF_NAME but Resources/Info.plist says $v."
-            exit 1
+          node .github/scripts/changelog.mjs check
+          v=$(sed -n '/CFBundleShortVersionString/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' Resources/Info.plist)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          released=$(gh release view "v$v" --json isDraft -q 'if .isDraft then "draft" else "yes" end' 2>/dev/null || echo no)
+          if [ "$PUBLISH" != true ]; then
+            notes=$v; node .github/scripts/changelog.mjs notes "$v" >/dev/null 2>&1 || notes=Unreleased
+            echo "Rehearsing $v with the $notes notes." && echo "mode=rehearse" >> "$GITHUB_OUTPUT" && echo "notes=$notes" >> "$GITHUB_OUTPUT"
+          elif [ "$released" = yes ]; then
+            echo "Deadfall $v is already released; nothing to do." && echo "mode=skip" >> "$GITHUB_OUTPUT"
+          else
+            node .github/scripts/changelog.mjs notes "$v" >/dev/null
+            echo "Releasing $v." && echo "mode=publish" >> "$GITHUB_OUTPUT" && echo "notes=$v" >> "$GITHUB_OUTPUT"
           fi
+
+  build:
+    name: Build
+    needs: plan
+    if: needs.plan.outputs.mode != 'skip'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install YARA
         run: brew install yara
@@ -40,27 +78,125 @@ jobs:
       - name: Build the installer
         run: ./scripts/make-installer.sh
 
-      - name: Zip the app and write checksums
+      - name: Zip, code hash, checksums and notes
+        env:
+          V: ${{ needs.plan.outputs.version }}
+          NOTES: ${{ needs.plan.outputs.notes }}
         run: |
-          v="${GITHUB_REF_NAME#v}"
-          ditto -c -k --keepParent build/Deadfall.app "build/Deadfall-$v.zip"
-          cd build && shasum -a 256 "Deadfall-$v.pkg" "Deadfall-$v.zip" > SHA256SUMS.txt
+          mkdir out
+          ditto -c -k --keepParent build/Deadfall.app "out/Deadfall-$V.zip"
+          cp "build/Deadfall-$V.pkg" out/
+          # The tamper check in Settings › About compares the installed app with this
+          codesign -dvvv build/Deadfall.app 2>&1 | sed -n 's/^CDHash=//p' > "out/Deadfall-$V.cdhash"
+          (cd out && shasum -a 256 "Deadfall-$V.pkg" "Deadfall-$V.zip" "Deadfall-$V.cdhash" > SHA256SUMS.txt)
+          node .github/scripts/changelog.mjs notes "$NOTES" > notes.md
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            out/
+            notes.md
+          retention-days: 7
+
+  test:
+    name: Test it as a Mac gets it
+    needs: [plan, build]
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      V: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+
+      # The app's self-test scans with YARA
+      - name: Install YARA
+        run: brew install yara
+
+      - name: Checksums, signatures and version
+        run: |
+          set -x
+          cd out && shasum -a 256 -c SHA256SUMS.txt
+          ditto -x -k "Deadfall-$V.zip" app
+          codesign --verify --deep --strict app/Deadfall.app
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' app/Deadfall.app/Contents/Info.plist)" = "$V"
+          test "$(codesign -dvvv app/Deadfall.app 2>&1 | sed -n 's/^CDHash=//p')" = "$(cat "Deadfall-$V.cdhash")"
+          for f in app/Deadfall.app app/Deadfall.app/Contents/Resources/deadfalld app/Deadfall.app/Contents/Resources/deadfall-drill; do
+            grep -q 'flags=.*runtime' <<< "$(codesign -dv "$f" 2>&1)" || { echo "::error::$f isn't signed with the hardened runtime."; exit 1; }
+          done
+          pkgutil --expand "Deadfall-$V.pkg" pkg
+          test "$(cat pkg/Deadfall-app.pkg/Scripts/app.cdhash)" = "$(cat "Deadfall-$V.cdhash")"
+
+      - name: Self-tests of the app as downloaded
+        run: |
+          out/app/Deadfall.app/Contents/Resources/deadfalld --selftest
+          out/app/Deadfall.app/Contents/MacOS/Deadfall --selftest
+
+      - name: Install with the one-line installer, then again over itself
+        run: |
+          for round in first again; do
+            DEADFALL_BASE="file://$PWD/out" NO_COLOR=1 bash install.sh < /dev/null
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/Deadfall.app/Contents/Info.plist)" = "$V"
+            test "$(stat -f %Su /Applications/Deadfall.app/Contents/MacOS/Deadfall)" = root
+            codesign --verify --deep --strict /Applications/Deadfall.app
+            test "$(codesign -dvvv /Applications/Deadfall.app 2>&1 | sed -n 's/^CDHash=//p')" = "$(cat "out/Deadfall-$V.cdhash")"
+            echo "Installed ($round). What its setup said:"; grep -h 'Deadfall:' /var/log/install.log | tail -3
+            if grep -q "isn't the one this package carried" /var/log/install.log; then
+              echo "::error::The package's setup refused the app it installed."; exit 1
+            fi
+            sudo pkill -x Deadfall || true      # the package opens it; root may close it, as the password fallback does
+            sleep 2
+          done
+
+  publish:
+    name: Publish
+    needs: [plan, build, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write     # create the release
+      id-token: write     # sign the provenance attestation
+      attestations: write # store the attestation with the repository
+    env:
+      V: ${{ needs.plan.outputs.version }}
+      MODE: ${{ needs.plan.outputs.mode }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
 
       # Lets anyone check a download came from this workflow: gh attestation verify <file> --repo <owner>/deadfall
       # Free on public repositories; private ones need GitHub Enterprise Cloud.
       - name: Attest build provenance
-        if: ${{ !github.event.repository.private }}
+        if: needs.plan.outputs.mode == 'publish' && !github.event.repository.private
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            build/Deadfall-*.pkg
-            build/Deadfall-*.zip
+            out/Deadfall-*.pkg
+            out/Deadfall-*.zip
 
-      - name: Publish the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+      # A draft first, checked, then published: publishing creates the tag on this commit.
+      - name: Draft, check, then publish or throw away
         run: |
-          v="${GITHUB_REF_NAME#v}"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "Deadfall $v" \
-            "build/Deadfall-$v.pkg" "build/Deadfall-$v.zip" build/SHA256SUMS.txt
+          tag="v$V"; [ "$MODE" = publish ] || tag="rehearsal-$GITHUB_RUN_ID"
+          gh release delete "$tag" --yes 2>/dev/null || true      # a draft left by a failed run
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Deadfall $V" --notes-file notes.md \
+            "out/Deadfall-$V.pkg" "out/Deadfall-$V.zip" "out/Deadfall-$V.cdhash" out/SHA256SUMS.txt
+          mkdir back && gh release download "$tag" --dir back
+          (cd back && shasum -a 256 -c SHA256SUMS.txt)
+          test "$(gh release view "$tag" --json body -q .body)" = "$(cat notes.md)"
+          if [ "$MODE" = publish ]; then
+            gh release edit "$tag" --draft=false --latest
+            echo "Published Deadfall $V."
+          else
+            gh release delete "$tag" --yes
+            echo "Rehearsal passed; the draft is deleted."
+          fi

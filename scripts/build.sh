@@ -20,6 +20,7 @@ cp "$BIN/deadfall-drill" "$APP/Contents/Resources/deadfall-drill"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 [ -f Resources/AppIcon.icns ] && cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 [ -f Resources/Tripped.caf ] && cp Resources/Tripped.caf "$APP/Contents/Resources/Tripped.caf"
+cp CHANGELOG.md "$APP/Contents/Resources/CHANGELOG.md"      # What's new, after an update and in Settings › About
 
 IDENTITY="${DEADFALL_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/Apple Development/{print $2; exit}')}"
 IDENTITY="${IDENTITY:--}"
@@ -27,7 +28,7 @@ IDENTITY="${IDENTITY:--}"
 # The helper's identifier is what the installer pins together with the team ID.
 codesign --force --options runtime --identifier local.deadfall.daemon --sign "$IDENTITY" "$APP/Contents/Resources/deadfalld"
 # The drill is ad-hoc signed on purpose: it should look like the unsigned code it imitates.
-codesign --force --sign - --identifier local.deadfall.drill "$APP/Contents/Resources/deadfall-drill"
+codesign --force --options runtime --sign - --identifier local.deadfall.drill "$APP/Contents/Resources/deadfall-drill"
 codesign --force --options runtime --sign "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
 # Neither may carry an entitlement that lets another program attach to it or load code into it.

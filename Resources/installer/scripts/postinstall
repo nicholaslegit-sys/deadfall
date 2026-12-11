@@ -10,7 +10,15 @@ if [ -z "$ID" ] || [ "$NAME" = root ] || [ "$NAME" = loginwindow ]; then
 fi
 as_user() { /bin/launchctl asuser "$ID" /usr/bin/sudo -u "$NAME" -H "$@"; }
 
-if SCRIPT=$(as_user "$APP/Contents/MacOS/Deadfall" --install-script); then
+# Root runs what Deadfall prints, so it must be this package's Deadfall. An admin's programs can swap apps in
+# /Applications, so run a copy from a folder only root can change, and only if its code hash is the one built in.
+WANT=$(/bin/cat "$(/usr/bin/dirname "$0")/app.cdhash")
+RUN=$(/usr/bin/mktemp -d /private/tmp/deadfall-setup.XXXXXX) || exit 0
+trap '/bin/rm -rf "$RUN"' EXIT
+/bin/chmod 755 "$RUN"
+if ! /usr/bin/ditto "$APP" "$RUN/Deadfall.app" || ! /usr/bin/codesign --verify --deep --strict -R="cdhash H\"$WANT\"" "$RUN/Deadfall.app"; then
+  echo "Deadfall: the app in /Applications isn't the one this package carried, so its setup didn't run."
+elif SCRIPT=$(as_user "$RUN/Deadfall.app/Contents/MacOS/Deadfall" --install-script --app "$APP"); then
   printf '%s\n' "$SCRIPT" | /bin/sh -e && echo "Deadfall: helper installed." || echo "Deadfall: the helper didn't install."
 else
   echo "Deadfall: couldn't prepare the helper."

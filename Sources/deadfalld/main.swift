@@ -19,7 +19,7 @@ let statusPath = supportDir + "/status.json"
 let rootSettingsPath = supportDir + "/settings.json"
 /// Written by root at the start of every script that installs, applies or removes the helper, and removed at its end.
 /// Only root can write in this folder. The script that writes it may change Deadfall's pieces for two minutes.
-// ponytail: root can forge the window, and root can always win in the end (unload the helper faster than it reacts).
+// Limit: root can forge the window, and root can always win in the end (unload the helper faster than it reacts).
 // The fix is an Endpoint Security client of Deadfall's own that can deny events, which needs Apple's entitlement.
 let markerPath = supportDir + "/.applying"
 let helperPath = "/Library/PrivilegedHelperTools/local.deadfall.daemon"
@@ -28,10 +28,10 @@ let watchedEvents = ["open", "close", "exec", "btm_launch_item_add", "xp_malware
                      "gatekeeper_user_override", "od_create_user", "screensharing_attach",
                      // Self-protection: who stops, pauses, renames, deletes or reconfigures Deadfall's own pieces.
                      // Not write: close with modified covers it, and write fires on every syscall.
-                     // ponytail: get_task, remote_thread_create and thread_set_state (reading or injecting into Deadfall) aren't
+                     // Limit: get_task, remote_thread_create and thread_set_state (reading or injecting into Deadfall) aren't
                      // watched; they're noisy (debuggers, crash reporters) and need their own allow list. The catch log could
                      // also be made append-only with chflags sappnd, so even root has to clear the flag first.
-                     // ponytail: writes through a shared mmap leave close's "modified" false and aren't seen; watching mmap
+                     // Limit: writes through a shared mmap leave close's "modified" false and aren't seen; watching mmap
                      // means every library load on the system.
                      "signal", "proc_suspend_resume", "rename", "unlink", "truncate", "setmode", "setowner", "setflags",
                      "setacl", "link", "clone", "tcc_modify", "btm_launch_item_remove",
@@ -227,6 +227,8 @@ struct Engine {
     /// Lookups on real files and processes; the self-test swaps in fixtures.
     var quarantined: (String) -> Bool = { isQuarantined($0) }
     var notarized: (String) -> Bool = isNotarized
+    /// Whether only root can change this path: root's, closed to others' writes, no access list.
+    var rootOnly: (String) -> Bool = { path in var st = stat(); return lstat(path, &st) == 0 && st.st_uid == 0 && st.st_mode & 0o022 == 0 && !hasACL(path) }
     var ancestry: (Int32) -> [Proc] = { ancestors($0) }
     var exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
     var signedBy: (String) -> String? = { signer($0) }
@@ -337,7 +339,9 @@ struct Engine {
 
     func onOpen(_ p: Proc, _ path: String) -> Verdict? {
         // Deadfall's own app reads the keychain for the keys you saved in it. Catching that froze the app every half minute.
-        guard !isTrustedIndexer(p), !ours(p), !cfg.trusted.contains(where: { $0.matches(p) }) else { return nil }
+        // Only the one in Applications that root keeps locked: a copy anywhere else, anything running as you could replace.
+        let ownLocked = ours(p) && (p.exe == selfExe || cfg.app.hasPrefix("/Applications/"))
+        guard !isTrustedIndexer(p), !ownLocked, !cfg.trusted.contains(where: { $0.matches(p) }) else { return nil }
         if cfg.decoys.contains(path) {
             return Verdict(rule: "decoy", severity: .critical, title: "\(p.name) took the bait",
                            detail: "It opened a decoy that nothing legitimate on this Mac uses. Infostealers sweep this exact location.",
@@ -452,7 +456,7 @@ struct Engine {
         // App Translocation that Apple never checked, waits for you. Anywhere else (dragged to Applications, saved to the
         // Desktop) only the ones with no developer count: an old unnotarized app you use daily shouldn't stop. A helper
         // the app itself starts from inside its bundle runs: you already let the app run.
-        // ponytail: not quarantined means made on this Mac (any build in Downloads) or fetched by a tool like curl; the
+        // Limit: not quarantined means made on this Mac (any build in Downloads) or fetched by a tool like curl; the
         // loader rule joins a fetch run right after it, a curl download you run later is yours.
         // An app whose main program is a script, or a script in a download, runs under one of Apple's interpreters: then the
         // script is the program, and the app around it says who signed it.
@@ -542,7 +546,7 @@ extension Engine {
     /// Typed by you at a prompt, in any terminal (Terminal, iTerm2, tmux, VS Code, ssh, a shell inside a shell): it has a
     /// terminal, and the shell above it (past sudo) gave it a job of its own, as a prompt does for every command. A script's
     /// commands share the script's group, so `script … login -f … zsh -c 'tmutil …'` doesn't pass. System Settings counts too.
-    // ponytail: a script that turns job control on (set -m) under a pty, or a .command file Terminal opens, looks typed; and a
+    // Limit: a script that turns job control on (set -m) under a pty, or a .command file Terminal opens, looks typed; and a
     // command pasted straight into Terminal is you as far as this can tell. The clipboard guard warns before that paste.
     static func typedByYou(_ t: Proc, _ up: [Proc]) -> Bool {
         if up.contains(where: { $0.platform && $0.exe.hasPrefix("/System/Applications/System Settings.app/") }) { return true }
@@ -559,7 +563,7 @@ extension Engine {
     }
 
     /// Files inside a Time Machine backup: HFS backup folders, and the disk images network backups live in.
-    // ponytail: APFS backup disks keep backups as snapshots, deleted with tmutil or diskutil apfs deleteSnapshot (watched above).
+    // Limit: APFS backup disks keep backups as snapshots, deleted with tmutil or diskutil apfs deleteSnapshot (watched above).
     // Erasing the whole backup disk (diskutil eraseDisk, eraseVolume, apfs deleteVolume) isn't: the command alone can't tell a
     // backup disk from a RAM disk a script sets up, and that needs a volume lookup. Renaming a network backup away then deleting
     // it, or rewriting its band files in place, isn't seen either: after the rename its machine ID is no longer at the old path.
@@ -592,7 +596,7 @@ extension Engine {
         // Joining separate processes by group only where you're at a terminal: a script run by launchd, cron or a menu bar
         // app keeps all its commands in one group, so a fetch and a later heredoc fed to osascript would look like a pipe.
         // An official installer's group runs what it fetches itself (rustup runs curl --help, Deno curls its version).
-        // ponytail: a script you run in Terminal that saves $(curl …) and feeds a heredoc to a shell within 2 s still looks
+        // Limit: a script you run in Terminal that saves $(curl …) and feeds a heredoc to a shell within 2 s still looks
         // like a pipe, and curl URL | (sleep 3; bash) is past the window; matching the pipe itself needs exec's fd list.
         let join = t.tty && !chains.isTrusted(t.group, now)
         var command: String?
@@ -630,7 +634,7 @@ extension Engine {
                 command = body
                 // bash -c "$(curl -fsSL URL)": the shell gets the script itself, after the curl its parent shell ran just before.
                 // Not make, which runs one recipe line's curl and a later long recipe line the same way.
-                // ponytail: the size, newline and 15 s gates are the sender's to choose (a one-line payload, a slow server);
+                // Limit: the size, newline and 15 s gates are the sender's to choose (a one-line payload, a slow server);
                 // eval "$(curl …)" and source <(curl …) typed at a prompt start no new shell at all. The paste guard covers those.
                 if body.count >= 512, body.contains("\n"), let f = chains.recentFetch(parent: t.ppid, now),
                    ancestry(t.ppid).first.map({ $0.platform && Self.shells.contains($0.name) }) == true {
@@ -647,7 +651,7 @@ extension Engine {
         }
         // A file curl or wget just wrote to a temporary folder ($TMPDIR too), ~/Library, ~/.cache or ~/.local, made runnable
         // and run in the same group, or by the same shell: at a prompt each command of `a && b && c` gets a group of its own.
-        // ponytail: `curl URL > /tmp/x` typed at a prompt isn't joined: the redirect never reaches curl's arguments.
+        // Limit: `curl URL > /tmp/x` typed at a prompt isn't joined: the redirect never reaches curl's arguments.
         let home = cfg.home.hasSuffix("/") ? cfg.home : cfg.home + "/"
         for path in [t.exe, script, interpreter ? Loader.operand(args) : nil].compactMap({ $0 }).map(Loader.real)
         where ["/private/tmp/", "/private/var/tmp/", "/private/var/folders/", "/Users/Shared/", home + "Library/", home + ".cache/", home + ".local/"].contains(where: path.hasPrefix) {
@@ -710,7 +714,7 @@ enum Loader {
     static func isOfficial(_ url: String) -> Bool {
         official.contains(url) || url.range(of: #"^https://raw\.githubusercontent\.com/nvm-sh/nvm/v[0-9]+\.[0-9]+\.[0-9]+/install\.sh$"#, options: .regularExpression) != nil
     }
-    // ponytail: perl, python3, `script -q /dev/null bash` and `env bash` aren't joined across processes (python3 - is how
+    // Limit: perl, python3, `script -q /dev/null bash` and `env bash` aren't joined across processes (python3 - is how
     // Poetry installs); the paste guard names perl and python, and sh -c text with them in it is scanned.
     static let interpreters: Set<String> = ["sh", "bash", "zsh", "dash", "ksh", "osascript"]
 
@@ -805,7 +809,7 @@ enum Loader {
         var fetches: [Fetch] = [], decoded = false, ran = false, written: Set<String> = []
         // bash -c "$(curl -fsSL URL)", bash <(curl -s URL), bash <<< "$(curl …)", eval "$(curl …)", source <(curl …):
         // the download is the script.
-        // ponytail: curl URL | (sleep 3; bash) isn't read here: the ; splits it before the pipe is seen.
+        // Limit: curl URL | (sleep 3; bash) isn't read here: the ; splits it before the pipe is seen.
         for c in captures(#"(?:sh|bash|zsh|eval|source|(?:^|[\s;&|(])\.)\s+(?:-c\s+)?(?:<<<\s*)?["']?(?:\$\(|<\()\s*((?:\S*/)?(?:curl|wget)\s[^)]*)\)"#, in: cmd) {
             let w = words(Substring(c))
             fetches.append(Fetch(Array(w.dropFirst()), cwd: cwd, wget: base(w[0]) == "wget"))
@@ -845,7 +849,7 @@ let setupTime: Date? = {
 /// sits on a disk image that came that way. A marked file whose status last changed before `since` was already on this Mac,
 /// an app you had before Deadfall: nothing can set a file's status-change time back. A disk image's files carry whatever
 /// times it was made with, so those always count.
-// ponytail: a download saved before Deadfall was set up and never opened runs unasked too; the scanner looks at those.
+// Limit: a download saved before Deadfall was set up and never opened runs unasked too; the scanner looks at those.
 func isQuarantined(_ path: String, since: Date? = setupTime) -> Bool {
     var fs = statfs(), st = stat()
     if statfs(path, &fs) == 0 && fs.f_flags & UInt32(MNT_QUARANTINE) != 0 { return true }
@@ -1011,7 +1015,7 @@ extension Engine {
               !(actor.euid == 0 && actor.platform && actor.exe.hasPrefix(Self.installer)),              // Apple's Installer, updating Deadfall
               !(what == .data && (ours(actor) || ours(procAt(actor.ppid))))                             // Deadfall, and yarac compiling its rules
         else { return nil }
-        // ponytail: Homebrew's yara and yarac are user-writable, so a trojaned yarac gets the same allowance as Deadfall.
+        // Limit: Homebrew's yara and yarac are user-writable, so a trojaned yarac gets the same allowance as Deadfall.
         // Root moving the app gets an alert: Finder asking for your password to move it does the same.
         return hit(actor, "\(actor.name) tried to tamper with Deadfall", "\(actor.exe) changed \(touched), part of Deadfall. Malware does this to switch off what would catch it.",
                    freeze: !(actor.euid == 0 && what == .app), target: touched)
@@ -1059,13 +1063,15 @@ extension Engine {
 
     /// Deadfall's own code: this helper, or the installed app while only root can change it. Not its team: on a Mac where
     /// codesign uses your signing key without asking, anything running as you can sign itself as Deadfall's.
-    /// ponytail: a copy you run from build/ isn't Deadfall here, so with protection on, it gets caught writing the data folder.
+    /// Limit: a copy you run from build/ isn't Deadfall here, so with protection on, it gets caught writing the data folder.
+    /// In Applications, every folder down to the program must be root's: otherwise an admin could rebuild Contents/MacOS
+    /// around another program of Deadfall's, like the drill, and run that as Deadfall.
     func ours(_ p: Proc) -> Bool {
         guard p.signingID.hasPrefix("local.deadfall."), !p.exe.isEmpty else { return false }
         if p.exe == selfExe { return true }
-        var st = stat()
-        return p.exe == appExe && (!cfg.app.hasPrefix("/Applications/")       // outside Applications it's yours to change anyway
-                                   || (lstat(appExe, &st) == 0 && st.st_uid == 0 && st.st_mode & 0o022 == 0))
+        return p.exe == appExe && p.signingID == "local.deadfall.app"
+            && (!cfg.app.hasPrefix("/Applications/")       // outside Applications it's yours to change anyway
+                || [cfg.app, cfg.app + "/Contents", cfg.app + "/Contents/MacOS", appExe].allSatisfy(rootOnly))
     }
 }
 
@@ -1276,7 +1282,7 @@ func surfaceApp(_ cfg: Config) {
     if cfg.app.isEmpty {
         args += ["-b", cfg.bundle]                              // installed before the helper knew the app's path
     } else if !cfg.app.hasPrefix("/Applications/") || appProblem(cfg) == nil {
-        // ponytail: a copy outside Applications is yours to change anyway, so it's opened unchecked, as before.
+        // Limit: a copy outside Applications is yours to change anyway, so it's opened unchecked, as before.
         args += ["-a", cfg.app]
     } else {
         if !warnedReplaced { recordAlert("Deadfall's app was replaced", "Don't type your password into it. Reinstall Deadfall from a copy you trust.", exe: cfg.app) }
@@ -1304,6 +1310,10 @@ func end(_ scope: String, _ id: Int32) {
     settle(id, SIGKILL)
 }
 
+/// An event a program made just before its group was frozen, read after: it's stopped already. One that joined a frozen
+/// group afterwards (setpgid) is still running, so it's caught in full.
+func repeatCatch(_ pid: Int32) -> Bool { stillFrozen(pid) && frozenGroups[getpgid(pid)] != nil }
+
 func stillFrozen(_ pid: Int32) -> Bool {
     var info = proc_bsdinfo()
     let size = Int32(MemoryLayout<proc_bsdinfo>.size)
@@ -1327,7 +1337,7 @@ func recordAlert(_ title: String, _ detail: String, exe: String = "") {
 
 func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
     var froze = false, id = p.pid, scope = "process"
-    let repeatHit = frozenGroups[getpgid(p.pid)] != nil
+    let repeatHit = repeatCatch(p.pid)
     if v.refreeze > 1 { killpg(v.refreeze, SIGSTOP) }
     if v.restop > 1 { kill(v.restop, SIGSTOP) }
     if v.rule == "tamper" {
@@ -1341,7 +1351,7 @@ func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
     var kin: [Kin] = [], held: [Held] = []
     // A repeat catch of a group already frozen (events it made just before the freeze, read after it) adds nothing: its
     // family is frozen and its files locked by the first. Doing it all again per event is what lagged the Mac in a burst.
-    // ponytail: so a theft caught only after a lesser catch of the same group locks nothing. Track locking per group if that matters.
+    // Limit: so a theft caught only after a lesser catch of the same group locks nothing. Track locking per group if that matters.
     if froze && scope != "scripts" && !repeatHit {
         let roots = scope == "group" ? liveProcesses().filter { $0.group == id } : [kinAt(id)].compactMap { $0 }
         kin = freezeFamily(roots)
@@ -1487,7 +1497,7 @@ enum Mask {
 }
 
 /// Arguments fit for the catch log: anything that looks like a secret becomes •••, and long ones are cut short.
-/// ponytail: shape-based, so a secret in a shape it doesn't know (a bare password as an argument) is kept. Every account
+/// Limit: shape-based, so a secret in a shape it doesn't know (a bare password as an argument) is kept. Every account
 /// on this Mac can read the log, so arguments stay out of what goes to Telegram and Obsidian.
 func masked(_ raw: [String]) -> [String] {
     // Only the first 160 are kept; masking 40 more first means a secret cut in half there is still caught. Counted in
@@ -1554,7 +1564,7 @@ func signerLabel(_ path: String) -> String {
     let key = "\(path)|\(st.st_ino)|\(st.st_ctimespec.tv_sec).\(st.st_ctimespec.tv_nsec)"
     if let s = signers[key] { return s }
     if signers.count > 512 { signers = [:] }
-    // ponytail: quick, so a program changed after signing still shows its signer's name here; catching that is the scanner's job.
+    // Limit: quick, so a program changed after signing still shows its signer's name here; catching that is the scanner's job.
     let s = signer(path, quick: true) ?? "unsigned"
     signers[key] = s
     return s
@@ -1740,7 +1750,7 @@ func run(_ cfg: Config) -> Never {
     let term = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
     term.setEventHandler {
         // Give the event loop a second to see who sent it: launchd turning protection off is obeyed, a caught tamperer isn't.
-        // ponytail: if events are backed up more than that, it quits anyway; KeepAlive starts it again and the app notices.
+        // Limit: if events are backed up more than that, it quits anyway; KeepAlive starts it again and the app notices.
         DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
             guard Date().timeIntervalSince(refusedStop) > 3 else { return }
             writeStatus("stopped", "Something stopped the helper."); es.terminate(); exit(0)
@@ -1755,7 +1765,7 @@ func run(_ cfg: Config) -> Never {
     while true {
         let n = getline(&buf, &cap, fp)
         if n < 0 { break }
-        // ponytail: runs between events, which never stop for long on a Mac; a timer would need the engine on its own queue.
+        // Limit: runs between events, which never stop for long on a Mac; a timer would need the engine on its own queue.
         if -recheck.timeIntervalSinceNow > 30 {
             recheck = Date()
             for v in engine.recheck(now: recheck) { respond(cfg, Proc(pid: 0, exe: ""), v) }
@@ -1843,16 +1853,27 @@ func selftest() -> Never {
     precondition(gopen("/Applications/Backup.app/Contents/MacOS/backupd", "/Users/u/.aws/credentials", team: "BACKUP1234") == nil, "a trusted backup app may read decoys")
     precondition(gopen("/Applications/Backup.app/Contents/MacOS/backupd", "/Users/u/.aws/credentials", team: "OTHER12345")?.rule == "decoy", "trust is pinned to the signer")
     precondition(gopen("/Applications/Backup.app/Contents/MacOS/backupd", keychain, team: "BACKUP1234") == nil)
-    let own = Engine(cfg: Config(["deadfalld", "--home", "/Users/u", "--app", "/Users/u/Apps/Deadfall.app",
+    var own = Engine(cfg: Config(["deadfalld", "--home", "/Users/u", "--app", "/Applications/Deadfall.app",
         "--guard", #"{"label":"login keychain","root":"/Users/u/Library/Keychains/","apps":[],"anySigned":true}"#]))
+    var userOwns: Set<String> = []
+    own.rootOnly = { !userOwns.contains($0) }
     func oopen(_ exe: String, _ signing: String) -> Verdict? {
         noted(own.evaluate(["process": ["audit_token": ["pid": 4242], "executable": ["path": exe], "signing_id": signing],
                             "event": ["open": ["fflag": 1, "file": ["path": keychain]]]])?.1)
     }
-    precondition(oopen("/Users/u/Apps/Deadfall.app/Contents/MacOS/Deadfall", "local.deadfall.app") == nil
+    let ownExe = "/Applications/Deadfall.app/Contents/MacOS/Deadfall"
+    precondition(oopen(ownExe, "local.deadfall.app") == nil
                  && oopen("/tmp/Deadfall.app/Contents/MacOS/Deadfall", "local.deadfall.app")?.rule == "guarded-file"
-                 && oopen("/Users/u/Apps/Deadfall.app/Contents/MacOS/Deadfall", "com.example.other")?.rule == "guarded-file",
+                 && oopen(ownExe, "com.example.other")?.rule == "guarded-file"
+                 && oopen(ownExe, "local.deadfall.drill")?.rule == "guarded-file",
                  "Deadfall's own app may read the keychain for its saved keys; a copy elsewhere, or another program at its path, may not")
+    userOwns = ["/Applications/Deadfall.app/Contents/MacOS"]
+    precondition(oopen(ownExe, "local.deadfall.app")?.rule == "guarded-file", "nor may Deadfall's app once a folder in it is yours to change")
+    let away = Engine(cfg: Config(["deadfalld", "--home", "/Users/u", "--app", "/Users/u/Apps/Deadfall.app",
+        "--guard", #"{"label":"login keychain","root":"/Users/u/Library/Keychains/","apps":[],"anySigned":true}"#]))
+    precondition(noted(away.evaluate(["process": ["audit_token": ["pid": 4242], "executable": ["path": "/Users/u/Apps/Deadfall.app/Contents/MacOS/Deadfall"],
+                                                  "signing_id": "local.deadfall.app"], "event": ["open": ["fflag": 1, "file": ["path": keychain]]]])?.1)?.rule == "guarded-file",
+                 "nor a Deadfall run from outside Applications, which anything running as you could replace")
     precondition(g.cfg.endAfter == 300 && responseMode(g.cfg, Date(timeIntervalSince1970: 1_900_000_000)) == "alert"
                  && responseMode(g.cfg, Date(timeIntervalSince1970: 2_100_000_000)) == "end", "learning mode, then the chosen response")
     precondition(responseMode(Config(["deadfalld", "--response", "bogus"])) == "freeze")

@@ -45,7 +45,26 @@ struct AboutSettings: View {
             }
 
             Section {
-                Text("Checks that this copy of Deadfall is the one that was released and that nothing has changed it since: its signature against every file inside it, who can change those files, and the helper installed as root. Then it compares it with the release GitHub built for this version, by code hash. That part downloads the release from GitHub, about 4 MB.")
+                @Bindable var updates = Updates.shared
+                Toggle(isOn: Binding(get: { updates.daily == true }, set: { updates.daily = $0 })) {
+                    Text("Check for a new version once a day")
+                    Text("Deadfall asks GitHub for its newest release. GitHub sees your Mac's internet address; nothing else is sent, and nothing installs until you press Update.")
+                }
+                HStack {
+                    if updates.busy { ProgressView().controlSize(.small) }
+                    if let s = updates.status { Text(s).font(.callout).foregroundStyle(.secondary) }
+                    Spacer()
+                    Button("What's new") { updates.show(.whatsNew(Array(Changelog.bundled.prefix(3)))) }
+                        .buttonStyle(.outlined).disabled(Changelog.bundled.isEmpty)
+                    Button("Check now") { Task { await updates.check(quietly: false) } }
+                        .buttonStyle(.inked).disabled(updates.busy)
+                }
+            } header: {
+                SectionTitle(text: "Updates")
+            }
+
+            Section {
+                Text("Checks that this copy of Deadfall is the one that was released and that nothing has changed it since: its signature against every file inside it, who can change those files, and the helper installed as root. Then it compares its code hash with the one published with this version's release on GitHub.")
                     .fixedSize(horizontal: false, vertical: true)
                 ForEach(integrity) { r in
                     Label(r.what, systemImage: r.ok ? "checkmark.seal.fill" : "xmark.octagon.fill")

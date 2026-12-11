@@ -4,7 +4,8 @@
 #   curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh | bash
 #
 # Downloads the latest release's installer package, checks it against that release's checksums, installs it (macOS's
-# sudo asks for your password; this script never sees it) and opens Deadfall.
+# sudo asks for your password; this script never sees it) and opens Deadfall. The download, the check and the install
+# all happen as root in a folder only root can open, so nothing running as you can swap the package in between.
 #   DEADFALL_VERSION=0.9.0   install that version instead of the latest
 #   DEADFALL_BASE=URL        fetch a release's files from there instead of GitHub (a mirror, or file:// for tests)
 #   NO_COLOR=1               no colour, no animation
@@ -15,7 +16,7 @@ set -euo pipefail
 
 REPO=nicholaslegit-sys/deadfall
 APP=/Applications/Deadfall.app
-TMP="" ANIM=""
+TMP="" ROOTDIR="" ANIM=""
 
 main() {
   trap cleanup EXIT
@@ -31,14 +32,6 @@ main() {
   elif [ -n "${DEADFALL_VERSION:-}" ]; then base=https://github.com/$REPO/releases/download/v${DEADFALL_VERSION#v}
   else base=https://github.com/$REPO/releases/latest/download; fi
 
-  step "Finding the release" fetch "$base/SHA256SUMS.txt" "$TMP/SHA256SUMS.txt"
-  PKG=$(awk '$2 ~ /^Deadfall-[0-9][0-9.]*\.pkg$/ { print $2; exit }' "$TMP/SHA256SUMS.txt")
-  [ -n "$PKG" ] || fail "That release has no installer package."
-  VERSION=${PKG#Deadfall-}
-  VERSION=${VERSION%.pkg}
-  step "Downloading Deadfall $VERSION" fetch "$base/$PKG" "$TMP/$PKG"
-  step "Checking it matches the release's checksum" verify
-
   if pgrep -xq Deadfall; then
     note "Deadfall is open. Quit it from its menu bar icon: it won't let other programs close it."
     step "Waiting for Deadfall to quit" wait_for_quit
@@ -49,7 +42,17 @@ main() {
     sudo -v -p "  Password: " || fail "No password, so nothing was installed."
     cursor off
   fi
-  step "Installing Deadfall $VERSION" as_root /usr/sbin/installer -pkg "$TMP/$PKG" -target /
+  ROOTDIR=$(as_root /usr/bin/mktemp -d /private/tmp/deadfall-install.XXXXXX) || fail "Couldn't make a folder to download into."
+
+  step "Finding the release" fetch "$base/SHA256SUMS.txt" SHA256SUMS.txt
+  # shellcheck disable=SC2016 # awk's own $2
+  PKG=$(as_root /usr/bin/awk '$2 ~ /^Deadfall-[0-9][0-9.]*\.pkg$/ { print $2; exit }' "$ROOTDIR/SHA256SUMS.txt")
+  [ -n "$PKG" ] || fail "That release has no installer package."
+  VERSION=${PKG#Deadfall-}
+  VERSION=${VERSION%.pkg}
+  step "Downloading Deadfall $VERSION" fetch "$base/$PKG" "$PKG"
+  step "Checking it matches the release's checksum" verify
+  step "Installing Deadfall $VERSION" as_root /usr/sbin/installer -pkg "$ROOTDIR/$PKG" -target /
   # The package opens it as you once it's in; this brings it to the front.
   if [ "$(id -u)" -ne 0 ]; then step "Opening Deadfall" open -a "$APP"; fi
   armed
@@ -57,9 +60,10 @@ main() {
 
 # MARK: - The steps
 
-fetch() { curl -fsSL --proto-redir '=https' --retry 2 -o "$2" "$1"; }
+# fetch URL NAME: downloads into the root-only folder, as root
+fetch() { as_root /usr/bin/curl -fsSL --proto-redir '=https' --retry 2 -o "$ROOTDIR/$2" "$1"; }
 
-verify() { (cd "$TMP" && awk -v f="$PKG" '$2 == f' SHA256SUMS.txt | shasum -a 256 -c -s); }
+verify() { as_root /bin/sh -c 'cd "$1" && /usr/bin/awk -v f="$2" '"'"'$2 == f'"'"' SHA256SUMS.txt | /usr/bin/shasum -a 256 -c -s' sh "$ROOTDIR" "$PKG"; }
 
 wait_for_quit() {   # up to ten minutes
   local i=0
@@ -102,6 +106,7 @@ fail() {
 cleanup() {
   cursor on
   [ -z "$TMP" ] || rm -rf "$TMP"
+  [ -z "$ROOTDIR" ] || as_root /bin/rm -rf "$ROOTDIR" 2>/dev/null || true
 }
 
 # step LABEL COMMAND...: runs the command with a spinner beside the label, its output kept for when it fails.

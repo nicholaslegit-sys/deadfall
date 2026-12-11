@@ -38,7 +38,9 @@ Settings › About › **Check for tampering** checks four things:
 - the app's signature still matches every file inside it, so nothing changed it after it was built;
 - only an administrator can change those files;
 - the helper installed as root is the one the app carries;
-- the app is identical to the release GitHub built for its version. It downloads that release, checks it against its `SHA256SUMS.txt`, and compares code hashes. The code hash covers the program, its `Info.plist` and the seal over every other file, so the same hash means the same files.
+- the app's code hash is the one published with its version's release on GitHub. The code hash covers the program, its `Info.plist` and the seal over every other file, so the same hash means the same files.
+
+The release workflow publishes that hash along with the files it built, so the check proves the app matches the release on GitHub, not who made the release. Once the repository is public, `gh attestation verify Deadfall-<version>.zip --repo nicholaslegit-sys/deadfall` proves a download was built by the release workflow from this repository's code.
 
 Something with your administrator password could change that check along with the app. This one doesn't rely on Deadfall at all, only on Apple's `codesign`:
 
@@ -52,6 +54,10 @@ v=0.9.0; d=$(mktemp -d) && cd "$d" \
 ```
 
 The two `CDHash` lines must match.
+
+## Updates
+
+Deadfall asks once, after its first run, whether to look for a new version every day. If you say yes, it asks GitHub for the newest release once a day. When there is one, it shows what changed. **Update** downloads the package and checks it against the release's `SHA256SUMS.txt`. macOS then asks for your password, and as root Deadfall copies the package into a folder only root can open, checks that copy against the same hash, and installs it. Deadfall then reopens as the new version and shows what's new. Turn the daily look on or off, or look now, in Settings › About.
 
 ## Build it yourself
 

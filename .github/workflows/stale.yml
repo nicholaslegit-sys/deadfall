@@ -1,0 +1,32 @@
+name: Stale
+
+# Questions and ideas with no word for 60 days are marked stale, then closed 14 days later unless someone replies.
+# Bug reports, missed detections, crashes and security issues are never closed this way.
+on:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  stale:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/stale@4391f3da665fdf50b6810c1a66712fb9ba21aa93 # v11.0.0
+        with:
+          days-before-stale: 60
+          days-before-close: 14
+          stale-issue-label: stale
+          stale-pr-label: stale
+          exempt-issue-labels: bug,detection,crash,security,pinned
+          exempt-pr-labels: security,pinned
+          close-issue-reason: not_planned
+          stale-issue-message: Nothing has happened here for 60 days, so this will close in 14 unless someone replies. Replying keeps it open.
+          stale-pr-message: Nothing has happened here for 60 days, so this will close in 14 unless someone replies or pushes. Either keeps it open.
+          close-issue-message: Closed after 74 quiet days. Reply or open a new issue if it still matters.
+          close-pr-message: Closed after 74 quiet days. Reopen it whenever you pick it up again.

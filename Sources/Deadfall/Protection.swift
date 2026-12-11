@@ -296,7 +296,7 @@ struct ChainNode: Codable, Hashable {
 /// What it protects against: someone at your unlocked Mac, and programs clicking Deadfall's buttons for you
 /// (they can't fake Touch ID, and the password fallback needs your password). What it doesn't: malware running as you
 /// rewriting UserDefaults directly. That's what root's copy of the settings is for (`Tripwire.inForce`), which also
-/// holds this switch, so `defaults write` can't turn it off. // ponytail: while protection is off there's no root copy,
+/// holds this switch, so `defaults write` can't turn it off. // Limit: while protection is off there's no root copy,
 /// so the switch lives in UserDefaults only.
 @Observable @MainActor
 final class SettingsLock {
@@ -354,7 +354,7 @@ final class SettingsLock {
     }
 
     /// Touch ID where this Mac has it set up, so only a registered finger opens it; otherwise the login password or an Apple Watch.
-    /// No usage string is needed in Info.plist for this on macOS. // ponytail: a newly added fingerprint counts too;
+    /// No usage string is needed in Info.plist for this on macOS. // Limit: a newly added fingerprint counts too;
     /// LAContext's domain state could notice that.
     nonisolated static func touchID(_ reason: String) async -> Bool {
         let c = LAContext()
@@ -395,7 +395,7 @@ final class Protection {
     var activeDecoys: [Decoy] { decoys.filter { $0.ours && !$0.conflicts && FileManager.default.fileExists(atPath: $0.path) } }
     /// Frozen catches still waiting on you. One whose process is still paused stays here whatever `resolutions` says:
     /// that lives in UserDefaults, which any program running as you can rewrite. It has to be the program caught, though,
-    /// not something you paused yourself that got its number later. // ponytail: a program you let go and that's caught
+    /// not something you paused yourself that got its number later. // Limit: a program you let go and that's caught
     /// again shows its old catch beside the new one.
     var open: [Incident] { incidents.filter { $0.frozen && (resolutions[$0.id] == nil || (isStopped($0.pid) && processPath($0.pid) == $0.exe)) } }
     /// The helper's arguments as installed, read from its LaunchDaemon plist.
@@ -408,9 +408,12 @@ final class Protection {
         let placed = enabledDecoys.filter(\.placeable).map(\.path)
         return installedArgs != Self.baseArgs + tripwire.helperArgs(decoys: placed) || inForce != tripwire.rooted
     }
+    /// Where Deadfall is installed. The installer package runs a checked copy from a folder only root can change and names
+    /// the real place with --app, so what it runs as root never comes from a folder an admin's programs could swap.
+    nonisolated(unsafe) static var appPath = Bundle.main.bundlePath
     nonisolated static var baseArgs: [String] {
         [Paths.daemonBinary, "--home", Paths.home.path, "--uid", String(getuid()), "--bundle", Bundle.main.bundleIdentifier ?? "local.deadfall.app",
-         "--app", Bundle.main.bundlePath]
+         "--app", appPath]
     }
 
     private var seen = Set<String>()
@@ -436,7 +439,7 @@ final class Protection {
             // The lock switched on here but not yet applied stays on: turning it on needs no password, only turning it off.
             if saved.lock == true { t.lock = true }
             if t != saved.rooted {
-                // ponytail: changes you never applied are dropped at relaunch too; they can't be told from malware's.
+                // Limit: changes you never applied are dropped at relaunch too; they can't be told from malware's.
                 message = "Settings that weren't applied, or were changed outside Deadfall, were put back."
             }
             t.sound = saved.sound
@@ -634,7 +637,7 @@ final class Protection {
               let appRequirement = helperRequirement(Bundle.main.bundleURL, identifier: Bundle.main.bundleIdentifier ?? "local.deadfall.app") else {
             throw Problem(errorDescription: "Couldn't read the helper's code signature. Rebuild with scripts/build.sh.")
         }
-        return installLines(app: Bundle.main.bundlePath, helper: helper.path, plist: plistData, settings: settings,
+        return installLines(app: appPath, helper: helper.path, plist: plistData, settings: settings,
                             requirement: requirement, appRequirement: appRequirement)
     }
 
@@ -653,7 +656,7 @@ final class Protection {
         if app.hasPrefix("/Applications/") {
             // Root owns the app from now on, so nothing running as you can patch it, or the helper copied out of it below.
             // Then it must still be the app you signed: an app changed before this point fails here.
-            // ponytail: on a Mac where codesign can use your signing key without asking, the signature proves little;
+            // Limit: on a Mac where codesign can use your signing key without asking, the signature proves little;
             // root ownership is what protects Deadfall.
             // An access list would let you write to it whatever its owner and mode say, so they all go.
             lines += ["chown -R root:wheel \(bundle)", "chmod -R -N \(bundle)", "chmod -R go-w \(bundle)",
@@ -866,7 +869,7 @@ final class Protection {
     c.categoryIdentifier = category
     c.userInfo = info
     if critical && criticalAlertsAllowed {
-        // ponytail: untested until Apple grants com.apple.developer.usernotifications.critical-alerts and the app is signed with it
+        // Limit: untested until Apple grants com.apple.developer.usernotifications.critical-alerts and the app is signed with it
         c.interruptionLevel = .critical
         c.sound = Alarm.mayChime() ? .criticalSoundNamed(UNNotificationSoundName(Alarm.soundFile(Tripwire.saved.sound)), withAudioVolume: 1) : nil
     } else if caught {

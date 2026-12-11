@@ -1,0 +1,50 @@
+name: Changelog
+
+# Every change people install gets a line in CHANGELOG.md: it becomes the release notes and the app's What's new.
+# On a pull request that changes the app or its installers without one, this fails and says how to add it. A
+# maintainer can label the pull request "no changelog" for changes nobody would notice.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  push:
+    branches: [main]
+    paths: [CHANGELOG.md, .github/scripts/changelog.mjs]
+
+permissions:
+  contents: read
+
+jobs:
+  format:
+    name: Format
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node .github/scripts/changelog.mjs --selftest
+      - run: node .github/scripts/changelog.mjs check
+
+  reminder:
+    name: Has a line
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      SKIP: ${{ contains(github.event.pull_request.labels.*.name, 'no changelog') }}
+    steps:
+      - run: |
+          files=$(gh pr diff "$PR" --name-only)
+          if [ "$SKIP" = true ]; then echo "Labelled no changelog."; exit 0; fi
+          if grep -qx CHANGELOG.md <<< "$files"; then echo "CHANGELOG.md has a line for it."; exit 0; fi
+          if grep -qE '^(Sources/|Resources/|install\.sh$|scripts/)' <<< "$files"; then
+            echo "::error title=Add a line to CHANGELOG.md::This changes what people install. Add a line under Unreleased in CHANGELOG.md, below its kind's badge and starting with its icon (the file's top comment shows each). It becomes the release notes and Deadfall's What's new."
+            exit 1
+          fi
+          echo "Nothing people install changed."

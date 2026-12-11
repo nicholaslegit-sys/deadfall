@@ -1,0 +1,30 @@
+name: Welcome
+
+# Greets someone's first issue or pull request. pull_request_target so it can comment on pull requests from forks;
+# it never checks out or runs their code.
+on:
+  issues:
+    types: [opened]
+  pull_request_target: # zizmor: ignore[dangerous-triggers] only posts a comment; never checks out or runs their code
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  welcome:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/first-interaction@1c4688942c71f71d4f5502a26ea67c331730fa4d # v3.1.0
+        with:
+          issue_message: |
+            Thanks for your first issue here, and welcome. Someone will read it soon.
+
+            If it's a security hole, please don't go into detail in public: report it privately as [SECURITY.md](https://github.com/nicholaslegit-sys/deadfall/blob/main/SECURITY.md) describes, which also puts you in line for the [Hall of Fame](https://github.com/nicholaslegit-sys/deadfall/blob/main/SECURITY.md#hall-of-fame).
+          pr_message: |
+            Thanks for your first pull request, and welcome. CI builds it and runs both self-tests.
+
+            If it changes what people install, add a line under **Unreleased** in [CHANGELOG.md](https://github.com/nicholaslegit-sys/deadfall/blob/main/CHANGELOG.md), below its kind's badge and starting with its icon (the file's top comment shows each). It becomes the release notes and Deadfall's What's new.
