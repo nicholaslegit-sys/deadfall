@@ -1476,7 +1476,7 @@ enum SelfTest {
         // Threat counts: nothing while off, each file once, and a report with only the nine kinds. A settings domain of
         // its own, so the test never touches yours.
         let suite = "deadfall-selftest-telemetry-\(getpid())"
-        let (off, deduped, tripped, dropped) = MainActor.assumeIsolated { () -> (Bool, [String: Int], [String: Int], Bool) in
+        let (off, deduped, tripped, dropped, drillFree) = MainActor.assumeIsolated { () -> (Bool, [String: Int], [String: Int], Bool, Bool) in
             let t = Telemetry(defaults: UserDefaults(suiteName: suite)!, collector: URL(string: "https://collector.invalid"))
             let a = Finding(path: "/tmp/a", name: "A", engine: "YARA-Forge", severity: .critical, sha256: String(repeating: "cd", count: 32))
             var b = a
@@ -1489,14 +1489,25 @@ enum SelfTest {
             t.caught("guarded-file", .critical, tripwire: "guarded"); t.caught("guarded-file", .critical, tripwire: "guarded")
             t.found([a, b, c]); t.found([b])
             let deduped = t.counts, tripped = t.tripped
+            // The fire drill, from the app or Terminal, and the EICAR test file: none of it counts.
+            t.caught("decoy", .critical, tripwire: "wallet", from: "/Applications/Deadfall.app/Contents/Resources/deadfall-drill\n/Users/x/.ssh/id_ed25519")
+            t.caught("ransomware", .critical, from: "/bin/dd\n/Users/x/Pictures/Deadfall Drill/7.jpg")
+            t.caught("startup-removed", .high, from: "/bin/zsh\n/Users/x/Library/LaunchAgents/local.deadfall.drill.plist")
+            t.found([Finding(path: "/Users/x/Downloads/deadfall-drill-update.sh", name: "D", engine: "YARA-Forge", severity: .critical, sha256: String(repeating: "ab", count: 32)),
+                     Finding(path: "/Users/x/Downloads/eicar.com", name: "EICAR", engine: "YARA-Forge", severity: .critical, sha256: Telemetry.eicar)])
+            let drill = Drill()
+            let window = !drill.quiet && { drill.stopped = Date().addingTimeInterval(-60); return drill.quiet }()
+                && { drill.stopped = Date().addingTimeInterval(-180); return !drill.quiet }()
+            let drillFree = t.counts == deduped && t.tripped == tripped && window
             t.shareCounts = false
-            return (off, deduped, tripped, t.counts.isEmpty && t.tripped.isEmpty && t.countsToSend == nil)
+            return (off, deduped, tripped, t.counts.isEmpty && t.tripped.isEmpty && t.countsToSend == nil, drillFree)
         }
         UserDefaults.standard.removePersistentDomain(forName: suite)
         check(off, "telemetry: with sharing off, nothing is counted, queued or built to send")
         check(deduped == ["stealer": 3, "malware": 2], "telemetry: the same file hash found twice counts once; medium and unknown rules count nothing (\(deduped))")
         check(tripped == ["wallet": 1, "guarded": 2], "telemetry: every tripwire trip counts, by the bait sprung (\(tripped))")
         check(dropped, "telemetry: switching sharing off drops what was waiting")
+        check(drillFree, "telemetry: the fire drill (its program or files, or within two minutes of a drill) and the EICAR test file never count")
         let sample = Telemetry.countsReport(["stealer": 70, "malware": 1, "miner": 0, "bogus": 3], app: "0.9.0")
             .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         check(sample.map { Set($0.keys) } == ["v", "app", "counts"] && sample?["v"] as? Int == 1 && sample?["app"] as? String == "0.9.0"

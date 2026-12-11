@@ -42,6 +42,9 @@ final class Drill {
     }
     var running = false
     var finished = false
+    var stopped: Date?
+    /// Running, or stopped under two minutes ago: the helper can report a step's catch after the drill has moved on.
+    var quiet: Bool { running || stopped.map { Date().timeIntervalSince($0) < 120 } ?? false }
     nonisolated static var binary: URL? { Bundle.main.url(forResource: "deadfall-drill", withExtension: nil) }
     /// Where deadfall-drill's escape step keeps its clock and loot: your own temporary folder.
     nonisolated static let escapeDir = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "deadfall-drill-escape").path
@@ -57,6 +60,7 @@ final class Drill {
                 steps[i].status = await perform(steps[i], m)
             }
             await cleanUp(m)
+            stopped = Date()
             running = false
             finished = true
             UserDefaults.standard.set(true, forKey: "drillRan")      // the welcome checklist ticks this off

@@ -552,7 +552,7 @@ final class Protection {
         let fresh = Self.unalerted(new, after: alertedThrough).filter { !seen.contains($0.id) && $0.level >= .medium && $0.action != "repeat" }
         seen.formUnion(new.map(\.id))
         if let newest = new.first { alertedThrough = newest.id }
-        for i in fresh { Telemetry.shared.caught(i.rule, i.level, tripwire: Telemetry.tripwire(i.rule, target: i.target, custom: tripwire.customDecoys)) }
+        for i in fresh { Telemetry.shared.caught(i.rule, i.level, tripwire: Telemetry.tripwire(i.rule, target: i.target, custom: tripwire.customDecoys), from: i.exe + "\n" + i.target) }
         if fresh.contains(where: { $0.rule == "wallet-changed" }) { onWalletChange?() }
         let (alerts, extra) = Self.burst(fresh.count)
         for i in fresh.prefix(alerts) {

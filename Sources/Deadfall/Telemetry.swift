@@ -111,10 +111,11 @@ final class Telemetry {
 
     /// Counts one catch toward the next report. Only while sharing is on, only high and critical ones, only rules with a
     /// kind, and a `once` key (a file's SHA-256) only the first time it's seen. The key is worked out only when it counts.
-    /// `tripwire`: the bait it sprang, from `tripwire(_:target:custom:)`.
-    func caught(_ rule: String, _ severity: Severity = .high, once key: @autoclosure () -> String? = nil, tripwire: String? = nil) {
+    /// `tripwire`: the bait it sprang, from `tripwire(_:target:custom:)`. `from`: the program and file involved, so the
+    /// fire drill's fakes never count (see `drill(_:)`).
+    func caught(_ rule: String, _ severity: Severity = .high, once key: @autoclosure () -> String? = nil, tripwire: String? = nil, from: String = "") {
         guard shareCounts, available, severity >= .high, let kind = Self.kinds[rule] ?? nil,
-              AppModel.current?.drill.running != true else { return }           // the fire drill's fakes aren't threats
+              !Self.drill(from), AppModel.current?.drill.quiet != true else { return }
         if let key = key() {
             guard !counted.contains(key) else { return }
             counted = Array((counted + [key]).suffix(5_000))     // Limit: past 5,000 the oldest is forgotten and could count again
@@ -124,10 +125,17 @@ final class Telemetry {
         if let tripwire, Self.tripwireKinds.contains(tripwire) { tripped[tripwire, default: 0] += 1 }
     }
 
-    /// Scan findings are malware, each file once however many scans find it.
+    /// Scan findings are malware, each file once however many scans find it. The EICAR file isn't: it only tests that
+    /// an antivirus is listening.
     func found(_ findings: [Finding]) {
-        for f in findings { if let sha = f.sha256 { caught("scan", f.severity, once: sha) } }
+        for f in findings where f.sha256 != Self.eicar { if let sha = f.sha256 { caught("scan", f.severity, once: sha, from: f.path) } }
     }
+
+    nonisolated static let eicar = "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f"
+
+    /// The fire drill's program or the files it makes, by name, even when it's run from Terminal. `Drill.quiet` covers the
+    /// rest of a drill run from the app.
+    nonisolated static func drill(_ s: String) -> Bool { ["deadfall-drill", "Deadfall Drill", "local.deadfall.drill"].contains { s.contains($0) } }
 
     /// The report that would go out now: nil while sharing is off or nothing was caught.
     var countsToSend: Data? { shareCounts && available ? Self.countsReport(counts, tripwires: tripped, app: Self.version) : nil }

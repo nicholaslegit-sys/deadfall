@@ -39,6 +39,7 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 
 ![Fixed](https://img.shields.io/badge/FIXED-2E5E99?style=flat-square)
 
+- ✔ A fire drill could still add to the threat map: catches the helper reported just after it ended, the drill run from Terminal, and the EICAR test file. None of them count now.
 - ✔ Deadfall caught itself reading your keychain for the keys you saved, froze, and woke 30 seconds later to say something had paused it, over and over. Opening Threat database looked like a crash. Deadfall's own app is no longer caught for this.
 - ✔ Threat database and Analyze read the keychain once when they open, not on every redraw.
 - ✔ An update could leave protection off: setup started the new helper while the old one was still stopping, and macOS refused it. Setup now waits for the old one to stop.
