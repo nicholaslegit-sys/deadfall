@@ -168,7 +168,7 @@ struct Tripwire: Codable, Equatable {
     }
 }
 
-// MARK: - Full-screen alarm
+// MARK: - The red alert window
 
 private final class AlarmPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -177,6 +177,8 @@ private final class AlarmPanel: NSPanel {
 @MainActor
 enum Alarm {
     private static var panel: NSPanel?
+    /// The catch the open alert is about.
+    private(set) static var showing: String?
 
     private static var playing: NSSound?
 
@@ -214,31 +216,37 @@ enum Alarm {
         playing?.play()
     }
 
-    /// Covers the screen in red until you choose. `preview` shows it without touching any process.
+    /// A red window in the middle of the screen, above your other windows and on every desktop, until you choose. It never
+    /// covers the screen: you can move it, and closing it is Decide later. `preview` shows it without touching any process.
     static func show(_ i: Incident, protection: Protection, preview: Bool = false) {
         dismiss()
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
-        let w = AlarmPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        w.level = .screenSaver
-        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        w.isOpaque = false
-        w.backgroundColor = .clear
-        w.appearance = NSAppearance(named: .aqua)         // the alarm is always the light print
-        w.isReleasedWhenClosed = false
-        w.contentView = NSHostingView(rootView: AlarmView(incident: i, preview: preview, remembers: protection.asksToRemember(i)) { end in
+        let host = NSHostingController(rootView: AlarmView(incident: i, preview: preview, remembers: protection.asksToRemember(i)) { end in
             dismiss()
             if let end, !preview { Task { await protection.resolve(i, end: end) } }
         })
-        w.setFrame(screen.frame, display: true)
+        host.sizingOptions = .preferredContentSize           // grows when How it happened opens
+        let w = AlarmPanel(contentViewController: host)
+        w.styleMask = [.titled, .closable, .fullSizeContentView]
+        w.titlebarAppearsTransparent = true
+        w.titleVisibility = .hidden
+        w.title = "Deadfall froze something"
+        w.isMovableByWindowBackground = true
+        w.level = .floating
+        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        w.appearance = NSAppearance(named: .aqua)         // the alarm is always the light print
+        w.isReleasedWhenClosed = false
+        w.center()
         w.makeKeyAndOrderFront(nil)
         NSApp.activate()
         playSound()
         panel = w
+        showing = i.id
     }
 
     static func dismiss() {
         panel?.orderOut(nil)
         panel = nil
+        showing = nil
     }
 
     static var sample: Incident {
@@ -260,26 +268,26 @@ private struct AlarmView: View {
     @State private var story = false
 
     var body: some View {
-        // A rust sheet pulled over the screen, always the light print: paper type on rust is 4.9:1 in either mode.
+        // A rust card, always the light print: paper type on rust is 4.9:1 in either mode.
         ZStack {
-            Palette.rust.opacity(0.97)
-            VStack(spacing: 22) {
+            Palette.rust
+            VStack(spacing: 16) {
                 if !story {
-                    Image(systemName: "exclamationmark.octagon.fill").font(.system(size: 88)).foregroundStyle(Palette.paper)
+                    Image(systemName: "exclamationmark.octagon.fill").font(.system(size: 52)).foregroundStyle(Palette.paper)
                         .offRegister(4, Palette.ink).accessibilityHidden(true)
                         .printIn(0)
                 }
                 Text(preview ? "This is what a trip looks like." : "Deadfall froze something.")
-                    .font(.system(size: 22, weight: .semibold))
-                Text(incident.title).font(.display(44)).tracking(-0.8).multilineTextAlignment(.center)
+                    .font(.system(size: 17, weight: .semibold))
+                Text(incident.title).font(.display(30)).tracking(-0.5).multilineTextAlignment(.center)
                     .offRegister(3, Palette.ink).accessibilityAddTraits(.isHeader)
                     .printIn(1)
-                Text(incident.detail).font(.title3).multilineTextAlignment(.center).frame(maxWidth: 720).printIn(2)
+                Text(incident.detail).font(.body).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true).printIn(2)
                 if !incident.exe.isEmpty {
                     Text(incident.exe).font(.callout.monospaced()).fontDesign(.monospaced).textSelection(.enabled)
                 }
                 if story {
-                    StoryChain(incident: incident).padding(20).frame(maxWidth: 900)
+                    StoryChain(incident: incident).padding(16)
                         .foregroundStyle(Palette.ink, Palette.slateInk, Palette.slateInk)
                         .panel(seed: 61)
                 } else {
@@ -290,16 +298,18 @@ private struct AlarmView: View {
                     Button("Let it continue") { done(false) }.buttonStyle(.outlined)
                     Button("Decide later") { done(nil) }.buttonStyle(.outlined)
                 }
-                .controlSize(.extraLarge)
-                .padding(.top, 10)
+                .controlSize(.large)
+                .padding(.top, 6)
                 .printIn(4)
                 Text(preview ? "Preview only. No process was touched."
                      : "It stays paused, using no CPU and sending nothing, until you choose." + (remembers ? " " + Protection.rememberNote : ""))
                     .font(.callout)
             }
             .foregroundStyle(Palette.paper)
-            .padding(60)
+            .padding(.horizontal, 36)
+            .padding(.vertical, 32)
         }
+        .frame(width: 620)
         .ignoresSafeArea()
         .environment(\.colorScheme, .light)
     }

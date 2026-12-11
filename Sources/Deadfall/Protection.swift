@@ -531,13 +531,12 @@ final class Protection {
         for i in fresh { Telemetry.shared.caught(i.rule, i.level, tripwire: Telemetry.tripwire(i.rule, target: i.target, custom: tripwire.customDecoys)) }
         if fresh.contains(where: { $0.rule == "wallet-changed" }) { onWalletChange?() }
         let (alerts, extra) = Self.burst(fresh.count)
-        var alarmed = false
         for i in fresh.prefix(alerts) {
-            // A critical catch must not hide behind Focus: without critical alerts, it gets the full-screen alarm.
+            // A critical catch must not hide behind Focus: without critical alerts, it gets the red alert window.
             let critical = i.level == .critical
-            if i.frozen && resolutions[i.id] == nil && (tripwire.alarm == .fullScreen || critical && !criticalAlertsAllowed) {
-                if !alarmed { Alarm.show(i, protection: self) }      // one at a time; the rest wait in the app
-                alarmed = true
+            // One alert window at a time: a catch that comes while you're reading one never replaces it, it's a notification.
+            if i.frozen && resolutions[i.id] == nil && (tripwire.alarm == .fullScreen || critical && !criticalAlertsAllowed) && Alarm.showing == nil {
+                Alarm.show(i, protection: self)
             } else {
                 let caught = i.frozen || i.action == "ended"
                 notify(i.title, i.frozen ? "Deadfall froze it. Open Deadfall to decide what happens next."
@@ -770,6 +769,7 @@ final class Protection {
     func resolve(_ i: Incident, end: Bool) async {
         // Letting it go always asks, lock or not: it's what a program clicking buttons for malware would press.
         if !end { guard await lock.unlock("let a frozen program continue", always: true) else { return } }
+        if Alarm.showing == i.id { Alarm.dismiss() }             // decided in the window: its alert goes too
         let sig = end ? SIGKILL : SIGCONT
         var rc: Int32
         switch i.scope {
@@ -857,7 +857,7 @@ final class Protection {
 @MainActor var criticalAlertsAllowed = false
 
 /// `caught` plays the alarm sound chosen in Tripwire settings, for something Deadfall froze or ended.
-/// `critical` sends it as a critical alert when macOS allows them; until then the caller shows the full-screen alarm instead.
+/// `critical` sends it as a critical alert when macOS allows them; until then the caller shows the red alert window instead.
 /// `category` and `info` let a click or a button on the notification come back to Deadfall (AppDelegate).
 @MainActor func notify(_ title: String, _ body: String, caught: Bool = false, critical: Bool = false, category: String = "", info: [String: String] = [:]) {
     let c = UNMutableNotificationContent()

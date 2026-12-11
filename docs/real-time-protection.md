@@ -30,7 +30,7 @@ Letting the catch continue gives the locked files back as they were, even if the
 
 ## How it happened
 
-Press How it happened on a catch, or on the full-screen alarm:
+Press How it happened on a catch, or on the red alert window:
 - The programs that led to it, from launchd to the one caught, drawn left to right. Click one for its path, how it was started, who signed it, when it started and where it was downloaded from. Long chains fold their middle into "+N".
 - The helper records this the moment it catches something, after the freeze. It never reads environment variables, and arguments that look like passwords, tokens or keys are saved as •••.
 - What it was about to do, said for that kind of catch, and a recovery checklist for it with links to Startup items, Quarantine and Scan. Deadfall remembers which steps you ticked for each catch.
@@ -53,8 +53,8 @@ The same helper also freezes and asks when:
 - **Canary keys:** paste a free canarytokens.org AWS key or kubeconfig as a decoy's content. You get an email if a thief tries it, even if it got past Deadfall.
 - **Decoy rewrites:** Deadfall writes each decoy beside its spot and renames it into place, so it never opens a decoy the helper watches.
 - **When something trips:** freeze and ask (the default), freeze then end it after N minutes with no answer, alert only, or end it at once.
-- **Alarm:** a notification, or a full-screen red alert. Either way, a catch plays the sound you pick: Deadfall's own (two soft bell strikes falling a tritone, played twice; gentle, but it doesn't sound like good news) or one of macOS's built-in alert sounds.
-- **Critical catches** (bait taken, a fake password prompt, ransomware) never hide behind Focus. If Apple grants Deadfall critical alerts (the `com.apple.developer.usernotifications.critical-alerts` entitlement), they arrive as critical alerts that break through Focus and mute. Until then they always get the full-screen alert, even when the alarm is set to a notification.
+- **Alarm:** a notification, or a red alert window. It sits in the middle of the screen above your other windows without covering them; move it, or close it to decide later. One shows at a time: catches that come while it is open arrive as notifications and wait in the app. Either way, a catch plays the sound you pick: Deadfall's own (two soft bell strikes falling a tritone, played twice; gentle, but it doesn't sound like good news) or one of macOS's built-in alert sounds.
+- **Critical catches** (bait taken, a fake password prompt, ransomware) never hide behind Focus. If Apple grants Deadfall critical alerts (the `com.apple.developer.usernotifications.critical-alerts` entitlement), they arrive as critical alerts that break through Focus and mute. Until then they always get the red alert window, even when the alarm is set to a notification.
 - **Learning mode:** alerts only for 24 hours. Alerts about decoys, guarded files and browser stores offer **Trust this app**.
 - **Trusted apps,** such as backup tools, may read decoys, browser stores and guarded files. Trust is pinned to the developer team that signed the app.
 - **Applying:** settings reach the root helper when you apply them, with one admin password prompt.

@@ -40,8 +40,10 @@ struct DatabaseView: View {
     @Environment(AppModel.self) private var model
     static let symbols = ["apple": "apple.logo", "community": "person.3.fill", "deadfall": "scope", "bazaar": "ladybug.fill",
                           "clamav": "shield.lefthalf.filled", "yours": "person.crop.circle.badge.plus"]
-    @State private var bazaarKey = Secrets.get("malwarebazaar") ?? ""
-    @State private var vtKey = Secrets.get("virustotal") ?? ""
+    // Read once when the page opens: a @State's starting value is worked out again on every redraw, and each read is a
+    // trip to the keychain.
+    @State private var bazaarKey = ""
+    @State private var vtKey = ""
     @State private var hash = ""
     @State private var hashName = ""
     @State private var note: String?
@@ -126,6 +128,10 @@ struct DatabaseView: View {
                 defer { if ok { url.stopAccessingSecurityScopedResource() } }
                 note = db.importRules(from: url)
             }
+        }
+        .task {
+            bazaarKey = Secrets.get("malwarebazaar") ?? ""
+            vtKey = Secrets.get("virustotal") ?? ""
         }
     }
 }

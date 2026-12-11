@@ -8,6 +8,8 @@ struct AboutSettings: View {
     @Environment(AppModel.self) private var model
     @State private var report: Diagnostics.Report?
     @State private var crashes: [URL] = []
+    @State private var integrity: [Integrity.Result] = []
+    @State private var checking = false
 
     private static let credits: [(name: String, does: String, url: String?)] = [
         ("YARA", "The pattern engine every rule runs in.", "https://virustotal.github.io/yara/"),
@@ -40,6 +42,33 @@ struct AboutSettings: View {
                         .help(Diagnostics.home.absoluteString)
                 }
                 .padding(.vertical, 4)
+            }
+
+            Section {
+                Text("Checks that this copy of Deadfall is the one that was released and that nothing has changed it since: its signature against every file inside it, who can change those files, and the helper installed as root. Then it compares it with the release GitHub built for this version, by code hash. That part downloads the release from GitHub, about 4 MB.")
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(integrity) { r in
+                    Label(r.what, systemImage: r.ok ? "checkmark.seal.fill" : "xmark.octagon.fill")
+                        .foregroundStyle(r.ok ? Color.primary : Palette.rust)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    if !integrity.isEmpty && !checking {
+                        Text(integrity.allSatisfy(\.ok) ? "Untouched." : "Something doesn't match. Reinstall Deadfall from its release.").font(.headline)
+                    }
+                    Spacer()
+                    Button(checking ? "Checking…" : "Check for tampering") {
+                        Task {
+                            checking = true
+                            integrity = await Task.detached { Integrity.local() }.value
+                            integrity.append(await Integrity.release())
+                            checking = false
+                        }
+                    }
+                    .buttonStyle(.inked).disabled(checking)
+                }
+            } header: {
+                SectionTitle(text: "Is this Deadfall untouched?")
             }
 
             Section {

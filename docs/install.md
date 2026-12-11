@@ -31,6 +31,28 @@ gh attestation verify Deadfall-*.pkg --repo nicholaslegit-sys/deadfall
 
 The second line proves the package came out of this repository's release workflow, from a tagged commit, and nobody touched it in between.
 
+## Check it hasn't been tampered with
+
+Settings › About › **Check for tampering** checks four things:
+
+- the app's signature still matches every file inside it, so nothing changed it after it was built;
+- only an administrator can change those files;
+- the helper installed as root is the one the app carries;
+- the app is identical to the release GitHub built for its version. It downloads that release, checks it against its `SHA256SUMS.txt`, and compares code hashes. The code hash covers the program, its `Info.plist` and the seal over every other file, so the same hash means the same files.
+
+Something with your administrator password could change that check along with the app. This one doesn't rely on Deadfall at all, only on Apple's `codesign`:
+
+```bash
+v=0.9.0; d=$(mktemp -d) && cd "$d" \
+  && curl -fsSLO "https://github.com/nicholaslegit-sys/deadfall/releases/download/v$v/Deadfall-$v.zip" \
+  && curl -fsSLO "https://github.com/nicholaslegit-sys/deadfall/releases/download/v$v/SHA256SUMS.txt" \
+  && grep " Deadfall-$v.zip" SHA256SUMS.txt | shasum -a 256 -c && ditto -xk "Deadfall-$v.zip" . \
+  && codesign --verify --deep --strict /Applications/Deadfall.app \
+  && codesign -dvvv Deadfall.app /Applications/Deadfall.app 2>&1 | grep '^CDHash='
+```
+
+The two `CDHash` lines must match.
+
 ## Build it yourself
 
 Requires macOS 26 and Xcode 26, plus `brew install yara` (ClamAV is optional).

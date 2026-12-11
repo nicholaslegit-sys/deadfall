@@ -799,6 +799,36 @@ enum SelfTest {
         check(frozenText.hasSuffix("It had already set curl loose, frozen along with it. Deadfall locked a file it had just made and was about to send, so only an administrator can open it: /tmp/out/loot.zip.")
               && goneText.contains("curl loose, which continued with it. The file it was packing was given back") && caught.map { Storyline.loose($0, resolution: nil) } == "",
               "what it set loose and what was locked are said plainly (\(frozenText))")
+        // The tamper check passes this very app against its own "release", catches a changed file, and still catches it once
+        // whoever changed it signs it again; a release that doesn't match its checksum vouches for nothing
+        if Bundle.main.bundleURL.pathExtension == "app" {
+            let fm = FileManager.default, tdir = fm.temporaryDirectory.appending(path: "deadfall-integrity-\(getpid())")
+            try? fm.removeItem(at: tdir)
+            defer { try? fm.removeItem(at: tdir) }
+            let rel = tdir.appending(path: "v9.9.9"), orig = tdir.appending(path: "src/Deadfall.app"), copy = tdir.appending(path: "copy/Deadfall.app")
+            for d in [rel, orig.deletingLastPathComponent(), copy.deletingLastPathComponent()] { try? fm.createDirectory(at: d, withIntermediateDirectories: true) }
+            for d in [orig, copy] { sh("/usr/bin/ditto", [Bundle.main.bundlePath, d.path]) }
+            let zip = rel.appending(path: "Deadfall-9.9.9.zip"), sums = rel.appending(path: "SHA256SUMS.txt")
+            sh("/usr/bin/ditto", ["-c", "-k", "--keepParent", orig.path, zip.path])
+            try? "\(sha256(of: zip) ?? "")  Deadfall-9.9.9.zip\n".write(to: sums, atomically: true, encoding: .utf8)
+            func release(_ app: URL) -> Integrity.Result {
+                let done = DispatchSemaphore(value: 0)
+                var r = Integrity.Result(ok: false, what: "")
+                Task.detached { r = await Integrity.release(version: "9.9.9", app: app, from: tdir); done.signal() }
+                done.wait()
+                return r
+            }
+            let untouched = release(copy)
+            if let fh = try? FileHandle(forWritingTo: copy.appending(path: "Contents/Resources/Tripped.caf")) { fh.seekToEndOfFile(); fh.write(Data([0])); try? fh.close() }
+            let broken = Integrity.signature(copy)
+            sh("/usr/bin/codesign", ["-s", "-", "-f", copy.path])
+            let resigned = Integrity.signature(copy), notRelease = release(copy)
+            try? "\(String(repeating: "0", count: 64))  Deadfall-9.9.9.zip\n".write(to: sums, atomically: true, encoding: .utf8)
+            let badSum = release(orig)
+            check(untouched.ok && Integrity.signature(orig).ok && !broken.ok && resigned.ok && !notRelease.ok && !badSum.ok
+                  && !Integrity.writable(copy).isEmpty && Integrity.writable(URL(fileURLWithPath: "/System/Applications/Calculator.app")).isEmpty,
+                  "the tamper check passes the release and catches a changed file, signed again or not (\(untouched.what) | \(broken.what) | \(notRelease.what) | \(badSum.what))")
+        }
         let notesRead = Incident(id: "n", time: "", severity: "critical", rule: "guarded-file", title: "", detail: "", pid: 1, pgid: 1, scope: "", exe: "/tmp/x", team: "",
                              platform: false, target: Paths.home.path + "/Library/Group Containers/group.com.apple.notes/NoteStore.sqlite", action: "frozen")
         check(Storyline.outcome(notesRead).contains("Notes database") && Storyline.layer(notesRead) == "Guarded file", "a guarded file's outcome names what it went for")

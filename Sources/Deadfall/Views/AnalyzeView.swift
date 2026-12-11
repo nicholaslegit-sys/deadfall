@@ -7,7 +7,7 @@ struct AnalyzeView: View {
     @State private var choosing = false
     @State private var dropping = false
     @State private var confirming = false
-    @State private var hasKey = Secrets.get("virustotal") != nil
+    @State private var hasKey = false                  // read once in .task, not on every redraw
     @State private var removing = false
     @State private var removed: String?
     @State private var inspecting: URL?
@@ -51,6 +51,7 @@ struct AnalyzeView: View {
             if let r = a.report { RemoveSheet(report: r) { removed = $0; model.analyzing = nil } }
         }
         .onChange(of: model.analyzing) { if $1 != nil { removed = nil } }
+        .task { hasKey = Secrets.get("virustotal") != nil }
     }
 
     /// An app gets the full analysis; any other file goes straight to the inspector, for its signature.

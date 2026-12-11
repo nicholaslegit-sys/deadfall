@@ -336,7 +336,8 @@ struct Engine {
     }
 
     func onOpen(_ p: Proc, _ path: String) -> Verdict? {
-        guard !isTrustedIndexer(p), !cfg.trusted.contains(where: { $0.matches(p) }) else { return nil }
+        // Deadfall's own app reads the keychain for the keys you saved in it. Catching that froze the app every half minute.
+        guard !isTrustedIndexer(p), !ours(p), !cfg.trusted.contains(where: { $0.matches(p) }) else { return nil }
         if cfg.decoys.contains(path) {
             return Verdict(rule: "decoy", severity: .critical, title: "\(p.name) took the bait",
                            detail: "It opened a decoy that nothing legitimate on this Mac uses. Infostealers sweep this exact location.",
@@ -1338,7 +1339,10 @@ func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
     if v.freeze && mode != "alert" { (froze, id, scope) = freeze(p, orGroup: v.rule == "tamper") }
     // What it set loose, and on a theft what it was packing: before anything slower, while the window is shortest.
     var kin: [Kin] = [], held: [Held] = []
-    if froze && scope != "scripts" {
+    // A repeat catch of a group already frozen (events it made just before the freeze, read after it) adds nothing: its
+    // family is frozen and its files locked by the first. Doing it all again per event is what lagged the Mac in a burst.
+    // ponytail: so a theft caught only after a lesser catch of the same group locks nothing. Track locking per group if that matters.
+    if froze && scope != "scripts" && !repeatHit {
         let roots = scope == "group" ? liveProcesses().filter { $0.group == id } : [kinAt(id)].compactMap { $0 }
         kin = freezeFamily(roots)
         if lockRules.contains(v.rule) {
@@ -1839,6 +1843,16 @@ func selftest() -> Never {
     precondition(gopen("/Applications/Backup.app/Contents/MacOS/backupd", "/Users/u/.aws/credentials", team: "BACKUP1234") == nil, "a trusted backup app may read decoys")
     precondition(gopen("/Applications/Backup.app/Contents/MacOS/backupd", "/Users/u/.aws/credentials", team: "OTHER12345")?.rule == "decoy", "trust is pinned to the signer")
     precondition(gopen("/Applications/Backup.app/Contents/MacOS/backupd", keychain, team: "BACKUP1234") == nil)
+    let own = Engine(cfg: Config(["deadfalld", "--home", "/Users/u", "--app", "/Users/u/Apps/Deadfall.app",
+        "--guard", #"{"label":"login keychain","root":"/Users/u/Library/Keychains/","apps":[],"anySigned":true}"#]))
+    func oopen(_ exe: String, _ signing: String) -> Verdict? {
+        noted(own.evaluate(["process": ["audit_token": ["pid": 4242], "executable": ["path": exe], "signing_id": signing],
+                            "event": ["open": ["fflag": 1, "file": ["path": keychain]]]])?.1)
+    }
+    precondition(oopen("/Users/u/Apps/Deadfall.app/Contents/MacOS/Deadfall", "local.deadfall.app") == nil
+                 && oopen("/tmp/Deadfall.app/Contents/MacOS/Deadfall", "local.deadfall.app")?.rule == "guarded-file"
+                 && oopen("/Users/u/Apps/Deadfall.app/Contents/MacOS/Deadfall", "com.example.other")?.rule == "guarded-file",
+                 "Deadfall's own app may read the keychain for its saved keys; a copy elsewhere, or another program at its path, may not")
     precondition(g.cfg.endAfter == 300 && responseMode(g.cfg, Date(timeIntervalSince1970: 1_900_000_000)) == "alert"
                  && responseMode(g.cfg, Date(timeIntervalSince1970: 2_100_000_000)) == "end", "learning mode, then the chosen response")
     precondition(responseMode(Config(["deadfalld", "--response", "bogus"])) == "freeze")

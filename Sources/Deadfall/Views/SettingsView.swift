@@ -108,9 +108,9 @@ private struct TripwireSettings: View {
                 HStack {
                     Picker("Alarm", selection: $p.tripwire.alarm) {
                         Text("Notification").tag(Tripwire.Alarm.notification)
-                        Text("Full-screen red alert").tag(Tripwire.Alarm.fullScreen)
+                        Text("Red alert window").tag(Tripwire.Alarm.fullScreen)
                     }
-                    Button("Preview full screen") { Alarm.show(Alarm.sample, protection: p, preview: true) }
+                    Button("Preview the alert") { Alarm.show(Alarm.sample, protection: p, preview: true) }
                 }
                 HStack {
                     Picker("Sound", selection: $p.tripwire.sound) {
@@ -124,7 +124,7 @@ private struct TripwireSettings: View {
                 }
                 if t.alarm == .notification {
                     Text(criticalAlertsAllowed ? "Critical catches, like something taking the bait, come as critical alerts that break through Focus and mute."
-                         : "Critical catches, like something taking the bait, still get the full-screen alert, so Focus can't hide them. macOS only lets notifications break through once Apple grants Deadfall critical alerts.")
+                         : "Critical catches, like something taking the bait, still get the red alert window, so Focus can't hide them. macOS only lets notifications break through once Apple grants Deadfall critical alerts.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             } footer: {

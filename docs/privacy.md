@@ -77,4 +77,6 @@ Switching off stops sending at once. What's already been sent is anonymous total
 
 Updates only download: threat lists from MalwareBazaar and YARA-Forge (through GitHub), and ClamAV's database if you use ClamAV. They send nothing about your Mac or your files.
 
+**Check for tampering** (Settings › About) downloads the release of the version you have from GitHub, only when you press it, to compare with the copy on your Mac. It sends nothing else.
+
 Everything else is a service you set up yourself. A VirusTotal lookup sends a file's hash, not the file; uploading the file is a separate button that warns you first. Telegram gets the catch alerts you asked for, and Tor carries what you send through it.

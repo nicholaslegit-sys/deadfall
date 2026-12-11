@@ -56,6 +56,7 @@ Settings › Ask for Touch ID to change settings. While it's on, every control t
 - The program that started the one caught is frozen only when it shares its process group. Otherwise it could be your shell or Terminal. How it happened shows it.
 - Files the family wrote and closed before the catch aren't locked, and neither are files it keeps outside the temporary folders or gives a second name. Programs it had launchd start for it (`launchctl`) aren't part of its family. Startup items flags those.
 - Malware running as root can still win in the end. It can write the marker itself, or unload the helper faster than Deadfall reacts. An Endpoint Security entitlement (a system extension that can deny events) is the real fix.
+- Deadfall never acts on its own app in /Applications while only root can change it (reading your keychain for the keys you saved in it, for one). A copy anywhere else, or another program put at its path, gets no such pass. Check for tampering in Settings › About, or the Terminal check in [Install](install.md#check-it-hasnt-been-tampered-with), tells you whether that app is still the release.
 - Builds signed with an Apple Development certificate aren't notarized. Developer ID signing and notarization would let Gatekeeper vouch for Deadfall too.
 - Reading another program's memory (`get_task`), injecting threads into it and posting fake clicks aren't watched yet. The lock's Touch ID check is what stops fake clicks on the buttons that matter.
 - The catch log could also be made append-only with `chflags sappnd`.
