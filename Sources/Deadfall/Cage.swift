@@ -90,7 +90,7 @@ final class Cage {
     init() {
         try? FileManager.default.removeItem(at: Paths.support.appending(path: "Cage"))     // before .noindex
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
-        // ponytail: a crash skips this; tor still exits by itself, but an idle `log stream` waits for logout.
+        // Limit: a crash skips this; tor still exits by itself, but an idle `log stream` waits for logout.
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.sessions.forEach { $0.watch?.terminate() }
@@ -276,7 +276,7 @@ final class Cage {
                 if let b = Cage.blocked(line) { found(b) }
             }
         }
-        // ponytail: blocks the caller up to 2 s so the app's first tries aren't missed; usually ~100 ms. Launch on that signal if it ever drags.
+        // Limit: blocks the caller up to 2 s so the app's first tries aren't missed; usually ~100 ms. Launch on that signal if it ever drags.
         _ = listening.wait(timeout: .now() + 2)
         return p
     }

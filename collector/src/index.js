@@ -6,7 +6,7 @@ const KINDS = ["stealer", "ransomware", "dropper", "miner", "clipper", "spyware"
 const TRIPS = ["browser", "wallet", "devkey", "messaging", "custom", "guarded"];
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
 const PRINTABLE = /^[\x20-\x7E]+$/;
-// ponytail: a flood of junk signatures can fill this and turn real new crashes away until it's pruned by hand.
+// Limit: a flood of junk signatures can fill this and turn real new crashes away until it's pruned by hand.
 const MAX_SIGNATURES = 2000;
 // A launch sends at most five crash reports; more than this from one connection in a day is someone else.
 const CRASHES_PER_DAY = 5;
@@ -78,7 +78,7 @@ async function makeSalt(env, d) {
   let v = await env.SALT.get(d);
   if (!v) {
     v = hex(crypto.getRandomValues(new Uint8Array(32)));
-    // ponytail: if the 23:01 run failed, isolates racing at midnight can pick different salts and count a Mac twice that day.
+    // Limit: if the 23:01 run failed, isolates racing at midnight can pick different salts and count a Mac twice that day.
     await env.SALT.put(d, v, { expiration: Date.parse(d + "T00:00:00Z") / 1000 + 86400 + 60 });
   }
   return v;

@@ -394,7 +394,7 @@ enum Footholds {
         ("Bitcoin Core", ["Bitcoin-Qt.app", "Bitcoin Core.app"]), ("Guarda", ["Guarda.app"]), ("Coinomi", ["Coinomi.app", "Coinomi Wallet.app"]),
     ]
     /// Each vendor's Apple developer team, only where it could be verified.
-    // ponytail: empty. No wallet was installed on the Mac this was built on, and no vendor publishes its team ID, so none
+    // Limit: empty. No wallet was installed on the Mac this was built on, and no vendor publishes its team ID, so none
     // could be checked. Add one only from a genuine, notarized copy (codesign -dv shows TeamIdentifier) or the vendor's own
     // documentation. Until then every wallet is held to the team it was first seen with.
     nonisolated static let vendorTeams: [String: String] = [:]

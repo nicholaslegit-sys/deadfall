@@ -117,7 +117,7 @@ final class Telemetry {
               AppModel.current?.drill.running != true else { return }           // the fire drill's fakes aren't threats
         if let key = key() {
             guard !counted.contains(key) else { return }
-            counted = Array((counted + [key]).suffix(5_000))     // ponytail: past 5,000 the oldest is forgotten and could count again
+            counted = Array((counted + [key]).suffix(5_000))     // Limit: past 5,000 the oldest is forgotten and could count again
             defaults.set(counted, forKey: "countedThreats")
         }
         counts[kind.rawValue, default: 0] += 1

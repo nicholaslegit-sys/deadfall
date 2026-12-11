@@ -132,7 +132,7 @@ enum Analysis {
     }
 
     /// The SMAuthorizedClients requirements in a helper's embedded Info.plists: which apps it takes orders from.
-    // ponytail: reads every embedded plist instead of parsing Mach-O load commands; a patched helper keeps its old plist too, so any weak one counts.
+    // Limit: reads every embedded plist instead of parsing Mach-O load commands; a patched helper keeps its old plist too, so any weak one counts.
     nonisolated static func authorizedClients(in data: Data) -> [String] {
         var out: [String] = [], from = data.startIndex
         let key = Data("<key>SMAuthorizedClients</key>".utf8), end = Data("</array>".utf8)

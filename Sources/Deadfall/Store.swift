@@ -234,7 +234,7 @@ final class Store: @unchecked Sendable {
         let t = Int64(now.timeIntervalSince1970)
         _ = batch("INSERT INTO net VALUES(?1,?2,?3,?4,?5,?6,?6,1) ON CONFLICT(key) DO UPDATE SET last=?6, opened=opened+?7",
                   rows.map { [$0.key, $0.process, $0.path, $0.what, $0.listening ? 1 : 0, t, new($0.key) ? 1 : 0] })
-        // ponytail: keeps the newest 5,000; a full log of every connection belongs in a real flow logger.
+        // Limit: keeps the newest 5,000; a full log of every connection belongs in a real flow logger.
         exec("DELETE FROM net WHERE key NOT IN (SELECT key FROM net ORDER BY last DESC LIMIT 5000)")
     }
     func netHistory(limit: Int) -> [NetSignal] {

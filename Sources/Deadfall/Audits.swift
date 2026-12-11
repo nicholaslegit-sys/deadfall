@@ -121,7 +121,7 @@ final class Audits {
     }
 
     /// Checks open ports and live connections every 15 seconds and adds anything new to the history.
-    // ponytail: polls lsof, so a connection that opens and closes between checks is missed. A Network Extension filter sees every one, but needs Apple's entitlement.
+    // Limit: polls lsof, so a connection that opens and closes between checks is missed. A Network Extension filter sees every one, but needs Apple's entitlement.
     func watchNetwork() {
         netTimer?.invalidate()
         netTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in Task { @MainActor in await self?.pollNetwork() } }
@@ -437,7 +437,7 @@ struct BrowserExtension: Identifiable {
 
 extension Audits {
     /// Chrome-family browsers' data folders under Application Support.
-    // ponytail: Chrome family only. Safari extensions come only through the App Store; add Firefox when someone uses it.
+    // Limit: Chrome family only. Safari extensions come only through the App Store; add Firefox when someone uses it.
     nonisolated static let chromium = [("Chrome", "Google/Chrome"), ("Brave", "BraveSoftware/Brave-Browser"), ("Edge", "Microsoft Edge"),
                                        ("Vivaldi", "Vivaldi"), ("Opera", "com.operasoftware.Opera"), ("Arc", "Arc/User Data"), ("Chromium", "Chromium")]
     nonisolated static let stores: Set<String> = ["clients2.google.com", "edge.microsoft.com", "extension-updates.opera.com"]

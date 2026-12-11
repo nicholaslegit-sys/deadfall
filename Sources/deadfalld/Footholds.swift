@@ -114,7 +114,7 @@ func changedPaths(_ event: [String: Any]) -> [String]? {
 /// A startup file's text: a regular file only, at most 256 KB from each end, bytes that aren't UTF-8 replaced rather than
 /// refused (zsh runs a file with one). Doesn't wait on a pipe. `owner`: only a file that user could read themselves, so a link
 /// to one of root's files reads nothing.
-// ponytail: a line buried more than 256 KB from both ends of a shell file isn't read. Raise `edge` if real ones get that big.
+// Limit: a line buried more than 256 KB from both ends of a shell file isn't read. Raise `edge` if real ones get that big.
 func readStartupFile(_ path: String, owner: uid_t? = nil) -> String? {
     let fd = Darwin.open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
     guard fd >= 0 else { return nil }
@@ -170,7 +170,7 @@ extension Engine {
 
     /// What your shell files source (`source` or `.`) from your home folder, written from $HOME, ${HOME} or ~: a regular file
     /// that stays inside your home. One level deep; a path built from any other variable can't be followed from here.
-    // ponytail: at most 16, and a file sourced only from a sourced file isn't read. Follow further if real setups need it.
+    // Limit: at most 16, and a file sourced only from a sourced file isn't read. Follow further if real setups need it.
     func findSourced() {
         let sourcing = try! Regex(#"(?:^|[;&|({]|\bthen|\bdo|\belse)\s*\\?(?:source|\.)\s+["']?(?:~|\$HOME|\$\{HOME\})/([^"'\s;&|)]+)"#)
         let own = Set(Self.shellFiles.map { homeDir + $0 })
@@ -216,7 +216,7 @@ extension Engine {
 
     /// Apple's own programs from the sealed system: Finder, Installer, the App Store, Software Update, Time Machine. Not the
     /// tools in /bin and /usr/bin a script drives, and not Apple's apps within ten minutes of osascript, which can drive them.
-    // ponytail: AppleScript sent from inside another program, without osascript, still passes as Finder. And Installer can't
+    // Limit: AppleScript sent from inside another program, without osascript, still passes as Finder. And Installer can't
     // tell a package you opened from one a script installed with a password it phished.
     func expected(_ p: Proc) -> Bool {
         p.platform && ["/System/", "/usr/libexec/", "/Library/Apple/"].contains(where: p.exe.hasPrefix)
@@ -299,7 +299,7 @@ extension Engine {
     func walletWrite(_ p: Proc, _ path: String, bundle: String, team: String?, now: Date) -> Verdict? {
         guard !expected(p), !p.exe.lowercased().hasPrefix(bundle.lowercased() + "/"), team == nil || p.teamID != team, once(p, bundle, now) else { return nil }
         let name = ((bundle as NSString).lastPathComponent as NSString).deletingPathExtension
-        // ponytail: a Homebrew cask upgrading a wallet moves it with mv and rm, so it alerts too. The app's wallet check says whether it's still genuine.
+        // Limit: a Homebrew cask upgrading a wallet moves it with mv and rm, so it alerts too. The app's wallet check says whether it's still genuine.
         return Verdict(rule: "wallet-changed", severity: .critical, title: "\(p.name) changed your \(name) app",
                        detail: "\(p.exe) changed \(path). A changed wallet app can steal your recovery phrase. Don't open \(name) until Deadfall's Overview says it checks out. If you just installed or updated it yourself, that check will say so.",
                        freeze: false, target: path)
@@ -432,7 +432,7 @@ extension Engine {
 
     /// Where an app named by a permission lives: its path, a process that is it, or an app with that bundle ID in Applications
     /// that is the code macOS recorded with the grant. Another app can claim the same ID.
-    // ponytail: looks in the Applications folders, Downloads and the Desktop, and one level of subfolders; an app run from
+    // Limit: looks in the Applications folders, Downloads and the Desktop, and one level of subfolders; an app run from
     // elsewhere, or nested inside another app, shows as not found. Spotlight (mdfind) would find those, off the event loop.
     func appPath(_ identity: String, byPath: Bool, hints: [Proc], service: String = "") -> String? {
         let fm = FileManager.default

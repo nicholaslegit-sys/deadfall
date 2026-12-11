@@ -121,7 +121,7 @@ enum VirusTotal {
     }
 
     /// Uploads a file (32 MB at most) and returns the id of VirusTotal's analysis.
-    // ponytail: no /files/upload_url for bigger files; add it (https only, www.virustotal.com only) if apps over 32 MB zipped matter.
+    // Limit: no /files/upload_url for bigger files; add it (https only, www.virustotal.com only) if apps over 32 MB zipped matter.
     static func upload(_ file: URL, waiting: @MainActor (Bool) -> Void = { _ in }) async throws -> String {
         let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
         guard size <= uploadLimit else { throw Failure.tooBig }

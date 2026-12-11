@@ -48,7 +48,7 @@ enum Engine {
                                         "Group Containers", "CoreSimulator", ".orbstack", "Mail", "Metadata",
                                         "Photos Library.photoslibrary", "Music", "Movies", ".cargo", ".rustup"]
     static let maxSize: Int64 = 200_000_000     // fingerprinted up to here
-    // ponytail: rules skip files over 32 MB (big frameworks, installers); hashes still cover them. Raise if a family needs it.
+    // Limit: rules skip files over 32 MB (big frameworks, installers); hashes still cover them. Raise if a family needs it.
     static let ruleMaxSize: Int64 = 32_000_000
     static let SF_DATALESS: UInt32 = 0x4000_0000    // iCloud placeholder: reading it would download the file
 
@@ -60,7 +60,7 @@ enum Engine {
         let ext = (name as NSString).pathExtension.lowercased()
         if ext == "plist" { return inLaunchFolder ? .yes : .no }
         if scriptExts.contains(ext) || packageExts.contains(ext) || binaryExts.contains(ext) { return .yes }
-        // ponytail: extensionless files are only checked when executable; a non-executable Mach-O can't run by itself.
+        // Limit: extensionless files are only checked when executable; a non-executable Mach-O can't run by itself.
         if (ext.isEmpty || ext.count > 6), mode & 0o111 != 0 { return .magic }
         return .no
     }

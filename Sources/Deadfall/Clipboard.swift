@@ -43,7 +43,7 @@ final class ClipboardGuard {
         if live { timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } } }
     }
 
-    // ponytail: a different address copied by hand within 2 s reads as a swap. Clippers swap well inside that.
+    // Limit: a different address copied by hand within 2 s reads as a swap. Clippers swap well inside that.
     func tick() {
         let c = board.changeCount, onTime = -checked.timeIntervalSinceNow < 0.3     // two changes only mean something if we looked 0.1 s ago
         checked = Date()

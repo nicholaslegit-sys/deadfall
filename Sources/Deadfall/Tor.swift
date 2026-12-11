@@ -121,7 +121,7 @@ final class Tor {
     }
 
     /// Tor Browser's tor and the libraries beside it, which it loads, all signed by the Tor Project (team MADPSAYN6T).
-    // ponytail: checked, then run; something that rewrites Tor Browser (it's yours to write) between the two wins. Copy into Deadfall's folder first if that matters.
+    // Limit: checked, then run; something that rewrites Tor Browser (it's yours to write) between the two wins. Copy into Deadfall's folder first if that matters.
     nonisolated static func trusted() -> Bool {
         let folder = bundle + "/MacOS/Tor/"
         var req: SecRequirement?

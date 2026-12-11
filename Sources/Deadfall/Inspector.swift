@@ -83,7 +83,7 @@ enum Inspector {
             guard m == 0xfeedfacf || m == 0xfeedface else { continue }
             let cpu = u32(s + 4), sub = u32(s + 8) & 0xff
             out.arches.append([0x100000c: sub == 2 ? "arm64e" : "arm64", 0x1000007: "x86_64", 7: "i386", 0x200000c: "arm64_32"][cpu] ?? "cpu \(cpu)")
-            guard out.arches.count == 1 else { continue }   // ponytail: libraries from the first slice only; slices rarely differ
+            guard out.arches.count == 1 else { continue }   // Limit: libraries from the first slice only; slices rarely differ
             var p = s + (m == 0xfeedfacf ? 32 : 28)
             for _ in 0..<min(u32(s + 16), 4096) {
                 let cmd = u32(p), size = u32(p + 4)

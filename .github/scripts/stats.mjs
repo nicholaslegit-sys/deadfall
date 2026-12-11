@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 const KINDS = ["stealer", "ransomware", "dropper", "miner", "clipper", "spyware", "persistence", "malware", "tamper"];
 const TRIPS = ["browser", "wallet", "devkey", "messaging", "custom", "guarded"];
-const MAX_NEW_ISSUES = 3; // ponytail: caps junk issues from forged reports at 3 a run; triage by the `crash` label.
+const MAX_NEW_ISSUES = 3; // Limit: caps junk issues from forged reports at 3 a run; triage by the `crash` label.
 
 const fail = (why) => { throw new Error(why); };
 const isCount = (n) => Number.isInteger(n) && n >= 0;

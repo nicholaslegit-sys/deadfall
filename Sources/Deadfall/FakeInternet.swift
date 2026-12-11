@@ -107,7 +107,7 @@ final class FakeInternet: @unchecked Sendable {
     struct Parsed { let method: String, target: String, headers: [String: String], body: Data, rest: Data }
 
     /// One HTTP request, once its headers and Content-Length body have arrived.
-    // ponytail: chunked uploads are logged without their body (and in Tor mode not sent); add a chunked decoder if samples use it.
+    // Limit: chunked uploads are logged without their body (and in Tor mode not sent); add a chunked decoder if samples use it.
     static func parse(_ buf: Data) -> Parsed? {
         guard let end = buf.range(of: Data("\r\n\r\n".utf8)) else { return nil }
         let lines = String(decoding: buf[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
