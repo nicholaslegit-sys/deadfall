@@ -238,10 +238,13 @@ enum Alarm {
     }
 
     static var sample: Incident {
-        Incident(id: "preview", time: ISO8601DateFormatter().string(from: Date()), severity: "critical", rule: "decoy",
-                 title: "Installer took the bait", detail: "It opened your AWS keys decoy, the way infostealers sweep for credentials. It's frozen.",
-                 pid: 4242, pgid: 4242, scope: "group", exe: "/Users/you/Downloads/Installer.app/Contents/MacOS/Installer",
-                 team: "", platform: false, target: Paths.home.path + "/.aws/credentials", action: "frozen")
+        let exe = "/Users/you/Downloads/Installer.app/Contents/MacOS/Installer"
+        return Incident(id: "preview", time: ISO8601DateFormatter().string(from: Date()), severity: "critical", rule: "decoy",
+                        title: "Installer took the bait", detail: "It opened your AWS keys decoy, the way infostealers sweep for credentials. It's frozen.",
+                        pid: 4242, pgid: 4242, scope: "group", exe: exe, team: "", platform: false, target: Paths.home.path + "/.aws/credentials", action: "frozen",
+                        did: "opened a decoy that only something hunting for passwords would look for",
+                        chain: [ChainNode(pid: 1, name: "launchd", exe: "/sbin/launchd", signer: "apple"),
+                                ChainNode(pid: 4242, name: "Installer", exe: exe, signer: "adhoc", from: "https://downloads.example/Installer.dmg")])
     }
 }
 

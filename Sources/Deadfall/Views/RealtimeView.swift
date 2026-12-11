@@ -245,7 +245,7 @@ struct IncidentRow: View {
                 Text(i.title).font(.headline)
                 Text(i.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if !i.exe.isEmpty {
-                    Text("\(i.exe), process \(i.pid)").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(i.pid > 0 ? "\(i.exe), process \(i.pid)" : i.exe).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 if !i.target.isEmpty && i.target != i.exe {
                     Text("Touched \(i.target)").font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)

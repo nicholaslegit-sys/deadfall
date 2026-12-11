@@ -18,7 +18,7 @@ A tripwire antivirus for macOS 26. It lays decoy password files, browser cookies
   - The programs that led to it, from launchd to the one caught, drawn left to right. Click one for its path, how it was started, who signed it, when it started and where it was downloaded from. Long chains fold their middle into "+N".
   - The helper records this the moment it catches something, after the freeze. It never reads environment variables, and arguments that look like passwords, tokens or keys are saved as •••.
   - What it was about to do, said for that kind of catch, and a recovery checklist for it with links to Startup items, Quarantine and Scan. Deadfall remembers which steps you ticked for each catch.
-  - Telegram and Obsidian reports carry the chain as text.
+  - Telegram and Obsidian reports carry the chain as text: names, signers and download addresses, never arguments.
 - **Tripwire settings (⌘,).**
   - **Decoys:** 16 of them, grouped as browsers, wallets (Exodus, Electrum, Atomic, Ledger Live, Trezor Suite, Bitcoin Core), developer keys (AWS, SSH, Kubernetes, GitHub CLI, Google Cloud) and messaging (Telegram). Each has its own switch. A decoy stays off when its real app is on the Mac.
   - **Believable bait:** each Mac gets its own made-up person, with a name, email and sites, and decoys are backdated. Their dates move weekly so they look in use.

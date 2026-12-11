@@ -70,9 +70,11 @@ final class Integrations {
     }
     var telegramReady: Bool { !telegramChat.isEmpty && Secrets.get("telegram") != nil }
 
-    /// A catch as a Telegram message, which holds 4,096 characters at most.
+    /// A catch as a Telegram message, which holds 4,096 characters at most, counted in UTF-16 units: one letter with
+    /// many accents is one Character but thousands of those, and a message over the limit isn't sent at all.
     nonisolated static func message(_ c: Catch) -> String {
-        "🪤 \(c.title)\n\(c.detail)" + (c.program.isEmpty ? "" : "\n\(c.program)") + (c.story.isEmpty ? "" : "\n\nHow it started:\n" + String(c.story.prefix(3000)))
+        let m = "🪤 \(c.title)\n\(c.detail)" + (c.program.isEmpty ? "" : "\n\(c.program)") + (c.story.isEmpty ? "" : "\n\nHow it started:\n" + c.story)
+        return m.utf16.count <= 4096 ? m : String(decoding: Array(m.utf16.prefix(4095)), as: UTF16.self) + "…"
     }
 
     nonisolated static func validToken(_ t: String) -> Bool { t.range(of: #"^\d{5,}:[A-Za-z0-9_-]{30,}$"#, options: .regularExpression) != nil }

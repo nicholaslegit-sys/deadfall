@@ -721,8 +721,18 @@ enum SelfTest {
               "a long chain shows its start and the catch, the middle behind +N (\(head.map(\.name)) +\(hidden.count) \(tail.map(\.name)))")
         let story = caught.map(Storyline.text) ?? ""
         check(story.hasPrefix("1. launchd, process 1. Signed by Apple.") && story.contains("6. Setup, process 710. Ad-hoc signed")
-              && story.contains("Downloaded from https://evil.example/Setup.dmg") && story.contains("7. osascript, process 720. Signed by Apple. Ran as: osascript -e") && story.contains("(caught here)\n")
-              && story.hasSuffix("What it did: showed a fake password prompt to capture your login password."), "the storyline reads as plain text (\(story))")
+              && story.contains("Downloaded from https://evil.example/Setup.dmg") && story.contains("7. osascript, process 720. Signed by Apple. (caught here)\n")
+              && !story.contains("install.sh") && !story.contains("display")
+              && story.hasSuffix("What it did: showed a fake password prompt to capture your login password."), "the storyline reads as plain text, without arguments (\(story))")
+        // Only whole lines of the log are read, so a catch the helper is still writing waits for the next check
+        let (found, used) = Protection.catches(in: Data((oldLine + "\n" + newLine + "\n" + #"{"id":"c","ti"#).utf8))
+        check(found.map(\.id) == ["a", "b"] && used == oldLine.utf8.count + newLine.utf8.count + 2 && Protection.catches(in: Data("{".utf8)).used == 0,
+              "new catches are read from where the last check stopped (\(found.map(\.id)), \(used) bytes)")
+        // Deadfall's own alerts show no chain, and the preview alarm shows one
+        let paused = Incident(id: "p", time: "", severity: "critical", rule: "tamper", title: "Something paused Deadfall's event stream", detail: "", pid: 0, pgid: 0,
+                              scope: "process", exe: "/usr/bin/eslogger", team: "", platform: true, target: "/usr/bin/eslogger", action: "alert")
+        let preview = MainActor.assumeIsolated { Storyline.chain(Alarm.sample).map(\.name) }      // --selftest runs on the main thread
+        check(Storyline.chain(paused).isEmpty && preview == ["launchd", "Installer"], "Deadfall's own alerts don't mark a victim as caught")
         check(caught.map { Storyline.explanation($0, resolution: nil) } == "osascript showed a fake password prompt to capture your login password. Deadfall froze it on the spot, before it could go further. macOS counts it as started by Terminal.",
               "one plain sentence says what it did and what Deadfall did")
         let notesRead = Incident(id: "n", time: "", severity: "critical", rule: "guarded-file", title: "", detail: "", pid: 1, pgid: 1, scope: "", exe: "/tmp/x", team: "",
@@ -754,6 +764,8 @@ enum SelfTest {
         check(toldNote.contains("## How it started\n\n1. launchd") && Integrations.message(told).contains("How it started:\n1. launchd")
               && !Integrations.message(c).contains("How it started") && !note.contains("How it started"),
               "Telegram and Obsidian get the storyline as plain text, and only when there is one")
+        told.story = "a" + String(repeating: "\u{301}", count: 10_000)
+        check(Integrations.message(told).utf16.count <= 4096 && Integrations.message(told).hasPrefix("🪤 Stealer"), "a Telegram message stays under its limit, however it's written")
         check(Integrations.validToken("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw") && !Integrations.validToken("123:abc")
               && !Integrations.validToken("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/../x"), "Telegram tokens are checked before use")
 

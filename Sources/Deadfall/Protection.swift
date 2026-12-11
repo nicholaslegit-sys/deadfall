@@ -497,15 +497,20 @@ final class Protection {
         if size < incidentsSize {
             notify("Deadfall's catch log was cut short by something other than Deadfall.", "Catches it recorded may be gone. Check Real-time protection for what's left.")
         }
-        incidentsSize = size
-        guard let text = try? String(contentsOf: Paths.incidents, encoding: .utf8) else { return }
-        let decoder = JSONDecoder()
-        let all = text.split(separator: "\n").compactMap { try? decoder.decode(Incident.self, from: Data($0.utf8)) }
+        // Only what was added since the last check: the log is never trimmed, and each catch carries its chain, so
+        // decoding all of it every time would stall the window. Cut short, it's read again from the start.
+        let from = size < incidentsSize ? 0 : max(incidentsSize, 0)
+        guard let h = try? FileHandle(forReadingFrom: Paths.incidents) else { return }
+        defer { try? h.close() }
+        guard (try? h.seek(toOffset: UInt64(from))) != nil else { return }
+        let (added, used) = Self.catches(in: (try? h.readToEnd()) ?? Data())
+        incidentsSize = from + used
         // The helper ended a frozen process nobody answered for: that's the earlier incident's outcome, not news.
-        for m in all where m.rule == "auto-end" && resolutions[m.target] == nil { settle(m.target, as: "auto-ended") }
-        incidents = all.filter { $0.rule != "auto-end" }.reversed()
-        let fresh = incidents.filter { !seen.contains($0.id) && $0.level >= .medium }
-        seen.formUnion(incidents.map(\.id))
+        for m in added where m.rule == "auto-end" && resolutions[m.target] == nil { settle(m.target, as: "auto-ended") }
+        let new = Array(added.filter { $0.rule != "auto-end" }.reversed())
+        incidents = from == 0 ? new : new + incidents
+        let fresh = new.filter { !seen.contains($0.id) && $0.level >= .medium }
+        seen.formUnion(new.map(\.id))
         let (alerts, extra) = Self.burst(fresh.count)
         var alarmed = false
         for i in fresh.prefix(alerts) {
@@ -528,6 +533,15 @@ final class Protection {
             Integrations.shared.report(.init(title: title, detail: "Grouped because they came all at once. Open Deadfall to see each one.",
                                              program: "", rule: "burst", severity: "high", action: "", date: .now))
         }
+    }
+
+    /// The catches in the whole lines of a stretch of the log, and how many bytes those lines take. A line the helper
+    /// is still writing is left for the next check.
+    nonisolated static func catches(in data: Data) -> (found: [Incident], used: Int) {
+        guard let end = data.lastIndex(of: 0x0A) else { return ([], 0) }
+        let decoder = JSONDecoder()
+        return (data[data.startIndex...end].split(separator: 0x0A).compactMap { try? decoder.decode(Incident.self, from: Data($0)) },
+                end - data.startIndex + 1)
     }
 
     /// How many catches from one check get their own alert, and how many are grouped into one.

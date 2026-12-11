@@ -84,9 +84,13 @@ enum Storyline {
         return rules[i.rule]?.outcome ?? "It could have gone on to do more harm."
     }
 
+    /// Deadfall's own alerts, such as something pausing its event stream: about Deadfall, not a program it caught.
+    static func own(_ i: Incident) -> Bool { i.rule == "tamper" && i.pid == 0 }
+
     /// The chain as recorded or, for a catch from before Deadfall kept one, the program caught on its own.
     static func chain(_ i: Incident) -> [ChainNode] {
         if let c = i.chain, !c.isEmpty { return c }
+        if own(i) { return [] }
         return [ChainNode(pid: i.pid, name: i.exe.isEmpty ? "Unknown program" : (i.exe as NSString).lastPathComponent, exe: i.exe,
                           signer: i.platform ? "apple" : i.team.isEmpty ? nil : i.team)]
     }
@@ -126,11 +130,11 @@ enum Storyline {
     }
 
     /// The chain as a numbered list, for Telegram and Obsidian. Empty for catches from before Deadfall kept one.
+    /// Names and paths only: arguments can hold a password masking missed, and these leave the Mac.
     static func text(_ i: Incident) -> String {
         guard let chain = i.chain, !chain.isEmpty else { return "" }
         var lines = chain.enumerated().map { k, n in
             var line = "\(k + 1). \(n.name), process \(n.pid). \(signer(n.signer))."
-            if let a = n.args, a.count > 1 { line += " Ran as: " + String(a.joined(separator: " ").prefix(160)) }
             if let f = n.from { line += " Downloaded from \(f)." }
             return line + (k == chain.count - 1 ? " (caught here)" : "")
         }
@@ -238,19 +242,21 @@ struct StoryChain: View {
         let stopped = resolution != "resumed" && (i.frozen || i.action == "ended" || resolution == "ended" || resolution == "auto-ended")
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .caught, spacing: 0) {
-                HStack(alignment: .top, spacing: 0) {
-                    ForEach(pieces.indices, id: \.self) { k in
-                        if k > 0 {
-                            Image(systemName: "arrow.right").font(.system(size: 13, weight: .bold)).foregroundStyle(Palette.cyan)
-                                .frame(width: 22, height: 52)
-                        }
-                        switch pieces[k] {
-                        case .node(let n): NodeView(node: n, caught: k == pieces.count - 1).caughtGuide(k == pieces.count - 1)
-                        case .more(let ns): MoreChip(nodes: ns)
+                if !pieces.isEmpty {
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(pieces.indices, id: \.self) { k in
+                            if k > 0 {
+                                Image(systemName: "arrow.right").font(.system(size: 13, weight: .bold)).foregroundStyle(Palette.cyan)
+                                    .frame(width: 22, height: 52)
+                            }
+                            switch pieces[k] {
+                            case .node(let n): NodeView(node: n, caught: k == pieces.count - 1).caughtGuide(k == pieces.count - 1)
+                            case .more(let ns): MoreChip(nodes: ns)
+                            }
                         }
                     }
+                    Rectangle().fill(.white.opacity(0.25)).frame(width: 2, height: 18)
                 }
-                Rectangle().fill(.white.opacity(0.25)).frame(width: 2, height: 18)
                 HStack(spacing: 8) {
                     VStack(spacing: 6) {
                         Image(systemName: stopped ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
@@ -280,7 +286,7 @@ struct StoryChain: View {
                 }
             }
             Text(Storyline.explanation(i, resolution: resolution)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if i.chain == nil {
+            if i.chain == nil && !Storyline.own(i) {
                 Text("This catch is from before Deadfall recorded what led to it, so only the program caught is shown.")
                     .font(.caption).foregroundStyle(.tertiary)
             }
@@ -347,11 +353,12 @@ private struct NodeIcon: View {
 /// A program's details: path, how it was started, who signed it, when, and where it came from.
 private struct NodeDetail: View {
     let node: ChainNode
-    let origin: String?
+    /// The address it says it came from at once, and the Mac's own download record once that's looked up off the main thread.
+    @State private var origin: String?
 
     init(node: ChainNode) {
         self.node = node
-        origin = node.quarantine.map { Analysis.origin($0, whereFrom: node.from) } ?? node.from.map { "From \($0)." }
+        _origin = State(initialValue: node.from.map { "From \($0)." })
     }
 
     var body: some View {
@@ -363,10 +370,17 @@ private struct NodeDetail: View {
             if let d = node.started.flatMap({ ISO8601DateFormatter().date(from: $0) }) { row("Running since", d.formatted(date: .abbreviated, time: .standard)) }
             row("Where it came from", origin ?? "Not downloaded, or no record of it.")
             if node.gone == true { Text("It had already exited when it was caught.").font(.caption).foregroundStyle(.secondary) }
+            Text("A program can change how it says it was started and where its file says it came from, so treat these as clues.")
+                .font(.caption).foregroundStyle(.tertiary).fixedSize(horizontal: false, vertical: true)
         }
         .textSelection(.enabled)
         .padding(14)
         .frame(width: 400, alignment: .leading)
+        .task {
+            guard let q = node.quarantine else { return }
+            let from = node.from
+            origin = await Task.detached { Analysis.origin(q, whereFrom: from) }.value      // runs sqlite3
+        }
     }
 
     private func row(_ k: String, _ v: String) -> some View {
