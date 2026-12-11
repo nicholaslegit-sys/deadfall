@@ -1,0 +1,48 @@
+name: Wiki
+
+# Copies docs/ into the repo's wiki. docs/ is the source, reviewed through pull requests; the wiki is overwritten
+# with it every time, so an edit made only in the wiki doesn't last.
+on:
+  push:
+    branches: [main]
+    paths: [docs/**, README.md, .github/scripts/wiki.mjs, .github/workflows/wiki.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: wiki
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Publish docs to the wiki
+    # On GitHub's free plan only public repos have a wiki, and its first page has to be made once by hand.
+    if: ${{ !github.event.repository.private && github.event.repository.has_wiki }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write     # pushing to the wiki
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the pages
+        run: node .github/scripts/wiki.mjs --selftest
+      - name: Build the pages
+        run: node .github/scripts/wiki.mjs "$RUNNER_TEMP/pages"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository }}.wiki
+          path: wiki
+          persist-credentials: true   # zizmor: ignore[artipacked] the push below needs it, and nothing here is uploaded
+      - name: Replace the wiki with the built pages
+        working-directory: wiki
+        run: |
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp "$RUNNER_TEMP"/pages/*.md .
+          git add -A
+          if git diff --cached --quiet; then echo "The wiki already matches docs/."; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Built from docs/ at $GITHUB_SHA"
+          git push -q origin HEAD
