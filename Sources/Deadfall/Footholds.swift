@@ -262,10 +262,12 @@ enum Footholds {
     nonisolated static func programConcerns(_ program: String) -> (Signature?, [String]) {
         guard program.hasPrefix("/") else { return (nil, []) }       // sfltool gives some helpers relative to their app
         guard FileManager.default.fileExists(atPath: program) else { return (nil, ["Program is missing"]) }
-        let sig = signature(of: URL(fileURLWithPath: program))
         var c: [String] = []
         if ["/tmp/", "/private/tmp/", "/Users/Shared/"].contains(where: program.hasPrefix) { c.append("Runs from a shared folder") }
         if program.contains("/.") { c.append("Program is hidden") }
+        // Its signature can't be read from here, which isn't the same as it having none.
+        guard access(program, R_OK) == 0 else { return (nil, c + ["Only root can read it"]) }
+        let sig = signature(of: URL(fileURLWithPath: program))
         if !sig.trusted { c.append(sig.label) }
         return (sig, c)
     }
@@ -531,6 +533,20 @@ extension Footholds {
               "the curl line in ~/.zshrc is flagged, an ordinary ~/.zprofile isn't (\(rc?.concerns ?? []))")
         check(found.first { $0.label == "~/.zlogin" }?.concerns.count == 1, "~/.zlogin is read, and a byte that isn't UTF-8 doesn't hide it")
         check(found.first { $0.kind == .quickLook && $0.label == "Odd.qlgenerator" }?.concerns.contains("Unsigned") == true, "an unsigned Quick Look plugin is flagged")
+
+        // Launch agents: a program only root can read isn't called unsigned, a plist launchd can't load isn't listed,
+        // and one whose program is gone is a quiet leftover
+        let agents = dir.appending(path: "LaunchAgents"), rootOnly = dir.appending(path: "root-only-helper")
+        try? fm.createDirectory(at: agents, withIntermediateDirectories: true)
+        try? Data([0xCF, 0xFA, 0xED, 0xFE]).write(to: rootOnly)
+        chmod(rootOnly.path, 0)             // as a root-owned 0700 helper looks to you
+        try? NSDictionary().write(to: agents.appending(path: "com.google.keystone.agent.plist"))
+        try? (["Label": "gone", "Program": dir.path + "/nothing-here"] as NSDictionary).write(to: agents.appending(path: "gone.plist"))
+        try? (["Label": "eddie", "ProgramArguments": [rootOnly.path]] as NSDictionary).write(to: agents.appending(path: "eddie.plist"))
+        let agentItems = Audits.listStartupItems(dirs: [(agents.path, "You")])
+        let eddie = agentItems.first { $0.plist.hasSuffix("eddie.plist") }, gone = agentItems.first { $0.plist.hasSuffix("gone.plist") }
+        check(agentItems.count == 2 && eddie?.concerns == ["Only root can read it"] && gone?.concerns.isEmpty == true && gone?.label.contains("left over") == true,
+              "launch agents: unreadable isn't unsigned, an empty plist isn't listed, a missing program is a leftover (\(agentItems.map { "\($0.label) \($0.concerns)" }))")
         check(forced(["ExtensionInstallForcelist": ["abc;https://x"], "HomepageLocation": "https://x"]) == ["Installs browser extensions you can't remove", "Sets your home page"]
               && forced(["SomethingElse": 1]).isEmpty, "browser policies that take choices away are named")
 

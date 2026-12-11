@@ -152,6 +152,7 @@ private struct TripwireSettings: View {
 
             decoys(p)
             trusted(p)
+            allowed(p)
         }
         .formStyle(.grouped)
         .sheet(item: $canaryFor) { d in CanarySheet(decoy: d) }
@@ -239,6 +240,30 @@ private struct TripwireSettings: View {
         let d = Decoy(id: "custom-" + UUID().uuidString, label: b.title + ": " + url.lastPathComponent, symbol: b.symbol,
                       group: "Your bait", relativePath: url.path, content: b.content)
         if d.create() { p.tripwire.customDecoys.append(d) } else { problem = "Deadfall couldn't write to that folder." }
+    }
+
+    /// Downloads you let run past the first-run check, by the catch that paused them.
+    @ViewBuilder private func allowed(_ p: Protection) -> some View {
+        if let approved = p.tripwire.approved, !approved.isEmpty {
+            Section {
+                ForEach(approved, id: \.self) { c in
+                    let caught = p.incidents.first { $0.cdhash == c }
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(caught.map { appName($0.exe) } ?? "A program no longer in the list of catches")
+                            Text(caught?.exe ?? "Code hash \(c.prefix(12))…").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        }
+                        Spacer()
+                        Button("Remove") { p.tripwire.approved?.removeAll { $0 == c } }.controlSize(.small)
+                    }
+                }
+            } header: {
+                Text("Downloads you let run")
+            } footer: {
+                Text("Each is that exact build. An update is a new build, so Deadfall asks again. Removed, it's paused again the next time it opens.")
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
     @ViewBuilder private func trusted(_ p: Protection) -> some View {

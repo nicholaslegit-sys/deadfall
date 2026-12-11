@@ -63,6 +63,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             intentIdentifiers: [])])
     }
 
+    /// With a delegate set, macOS drops every notification that arrives while Deadfall is the active app unless this
+    /// says to show it. A caught one's sound is played by Deadfall itself (`Alarm.playSound`), so it has none here.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        Self.presentation(notification.request.content)
+    }
+    nonisolated static func presentation(_ c: UNNotificationContent) -> UNNotificationPresentationOptions {
+        c.sound == nil ? [.banner, .list] : [.banner, .list, .sound]
+    }
+
     /// The paste guard's buttons, and clicks on a disk image's alert, which open the Analyze page.
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo, action = response.actionIdentifier
@@ -221,7 +230,7 @@ final class AppModel {
         case .hardening: audits.checks.filter { !$0.passing }.count
         case .startup: audits.startup.filter { !$0.concerns.isEmpty }.count
         case .browsers: audits.browserExtensions.filter { !$0.origin.isEmpty }.count
-        case .privacy: privacy.concerns
+        case .privacy: privacy.concerns + audits.grants.filter { $0.flag != nil }.count
         case .cage: cage.caught
         default: 0
         }
@@ -383,7 +392,7 @@ struct StatusCard: View {
             IconTile(symbol: !p.open.isEmpty ? "exclamationmark.shield.fill" : p.state == .on ? "checkmark.shield.fill" : "shield.slash.fill",
                      hue: hue, size: 30)
             VStack(alignment: .leading, spacing: 1) {
-                Text(!p.open.isEmpty ? "Bait taken" : p.state == .on ? "Protected" : "Protection off")
+                Text(p.open.first?.waiting(short: true) ?? (p.state == .on ? "Protected" : "Protection off"))
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                 Text(!p.open.isEmpty ? "Review now" : p.state == .on ? "Tripwire armed" : "Turn on")
                     .font(.system(size: 11.5, design: .rounded)).foregroundStyle(.secondary)
@@ -410,7 +419,7 @@ struct MenuBarPanel: View {
                 IconTile(symbol: !p.open.isEmpty ? "exclamationmark.shield.fill" : p.state == .on ? "checkmark.shield.fill" : "shield.slash.fill",
                          hue: hue, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(p.open.isEmpty ? (p.state == .on ? "Protected" : "Protection off") : "Something took the bait")
+                    Text(p.open.first?.waiting() ?? (p.state == .on ? "Protected" : "Protection off"))
                         .font(.display(17))
                     Text(p.open.first?.title ?? (p.state == .on ? "\(p.activeDecoys.count) snares set, nothing touched" : "Scans still work"))
                         .font(.callout).foregroundStyle(p.open.isEmpty ? Color.secondary : Palette.flare).lineLimit(2)
@@ -1187,6 +1196,58 @@ enum SelfTest {
               "approvals reach the helper and root's copy")
         let pausedJSON = #"{"id":"1","time":"2026-12-10T09:14:03Z","severity":"high","rule":"first-run","title":"t","detail":"d","pid":4242,"pgid":4242,"scope":"group","exe":"/Users/u/Downloads/tool","team":"","platform":false,"target":"","action":"frozen","cdhash":"\#(String(repeating: "ab", count: 20))"}"#
         check((try? JSONDecoder().decode(Incident.self, from: Data(pausedJSON.utf8)))?.cdhash == String(repeating: "ab", count: 20), "a paused download's code hash is read")
+        func catchOf(_ id: String, rule: String = "first-run", cdhash: String? = nil, action: String = "frozen") -> Incident {
+            Incident(id: id, time: "2026-12-10T09:14:03Z", severity: "high", rule: rule, title: "t", detail: "d", pid: 0, pgid: 0, scope: "process",
+                     exe: "/Users/u/Downloads/tool", team: "", platform: false, target: "", action: action, cdhash: cdhash)
+        }
+        let hash = String(repeating: "ab", count: 20)
+        check(catchOf("a", cdhash: hash).rememberable == hash && catchOf("b", cdhash: String(repeating: "0", count: 40)).rememberable == nil
+              && catchOf("c", cdhash: "").rememberable == nil && catchOf("d", rule: "decoy", cdhash: hash).rememberable == nil,
+              "only a signed download the first-run check paused can be remembered")
+        check(catchOf("a").waiting() == "A new download is waiting for you" && catchOf("b", rule: "decoy").waiting() == "Something took the bait"
+              && catchOf("c", rule: "loader").waiting(short: true) == "Frozen", "a frozen download isn't called bait")
+
+        // The catch log: what's new is read once, and a log that shrinks or goes missing is reported once, not every two seconds
+        let catchLog = dir.appending(path: "incidents.jsonl"), enc = JSONEncoder()
+        var twoLines = Data()
+        for i in [catchOf("old"), catchOf("new")] { twoLines += ((try? enc.encode(i)) ?? Data()) + Data([0x0A]) }
+        try? twoLines.write(to: catchLog)
+        let opened = Protection.readLog(catchLog, after: -1)
+        try? FileManager.default.removeItem(at: catchLog)
+        let cut = Protection.readLog(catchLog, after: opened?.next ?? 0)
+        check(opened?.added?.map(\.id) == ["old", "new"] && opened?.next == twoLines.count && opened?.shrank == false
+              && cut?.shrank == true && cut?.added == nil && Protection.readLog(catchLog, after: cut?.next ?? -1) == nil,
+              "the catch log is read past what was seen, and a missing log counts as cut short once")
+        check(Protection.unalerted([catchOf("c"), catchOf("b"), catchOf("a")], after: "b").map(\.id) == ["c"]
+              && Protection.unalerted([catchOf("c")], after: nil).count == 1 && Protection.unalerted([catchOf("c"), catchOf("b")], after: "gone").count == 2,
+              "a relaunch alerts only catches newer than the last one alerted")
+
+        // Clear all: a catch the helper writes while the log is being archived stays in the new log
+        let clearDir = dir.appending(path: "clear"), clearLog = clearDir.appending(path: "incidents.jsonl").path
+        try? FileManager.default.createDirectory(at: clearDir, withIntermediateDirectories: true)
+        try? Data("A\n".utf8).write(to: URL(fileURLWithPath: clearLog))
+        var clear = Protection.clearLines(log: shellQuote(clearLog), archive: shellQuote(clearDir.appending(path: "archive.jsonl").path),
+                                          marker: shellQuote(clearDir.appending(path: ".applying").path))
+        clear.insert("printf 'B\\n' >> \(shellQuote(clearLog))", at: 2)          // the helper appending right after the move
+        let cleared = sh("/bin/sh", ["-c", clear.joined(separator: "; ")])
+        check(cleared.ok && (try? String(contentsOfFile: clearLog, encoding: .utf8)) == "B\n"
+              && FileManager.default.fileExists(atPath: clearDir.appending(path: "archive.jsonl.gz").path),
+              "clearing the catches archives them and keeps one recorded meanwhile (\(cleared.err))")
+
+        // A frozen catch older than the newest 60 keeps its row, and its buttons
+        let many = (0..<70).map { catchOf("\($0)", action: "alert") }, waiting = catchOf("65")
+        let rows = RealtimeView.listed(many, open: [waiting])
+        check(rows.count == 61 && rows.last?.id == "65" && RealtimeView.listed(many, open: [many[3]]).count == 60,
+              "a catch still waiting on you is listed however old it is")
+
+        // Notifications show while Deadfall is the app in front; a caught one's sound is Deadfall's own
+        let silent = UNMutableNotificationContent(), loud = UNMutableNotificationContent()
+        loud.sound = .default
+        let answers = MainActor.assumeIsolated {
+            AppDelegate().responds(to: #selector(UNUserNotificationCenterDelegate.userNotificationCenter(_:willPresent:withCompletionHandler:)))
+        }
+        check(answers && AppDelegate.presentation(silent) == [.banner, .list] && AppDelegate.presentation(loud) == [.banner, .list, .sound],
+              "notifications aren't dropped while Deadfall is in front")
 
         // Disk images: which mount is one, what's on it
         let hdi = #"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>images</key><array><dict><key>image-path</key><string>/Users/u/Downloads/Evil.dmg</string><key>system-entities</key><array><dict><key>content-hint</key><string>GUID_partition_scheme</string><key>dev-entry</key><string>/dev/disk8</string></dict><dict><key>content-hint</key><string>Apple_HFS</string><key>dev-entry</key><string>/dev/disk8s1</string><key>mount-point</key><string>/Volumes/Evil Installer</string></dict></array></dict></array></dict></plist>"#

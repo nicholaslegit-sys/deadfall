@@ -302,9 +302,8 @@ final class Audits {
         return "The check stopped" + (err.isEmpty ? "." : ": \(err).") + " Make sure the backup disk is still connected, then try again."
     }
 
-    nonisolated static func listStartupItems() -> [StartupItem] {
-        let dirs = [(Paths.home.appending(path: "Library/LaunchAgents").path, "You"),
-                    ("/Library/LaunchAgents", "All users"), ("/Library/LaunchDaemons", "System")]
+    nonisolated static func listStartupItems(dirs: [(String, String)] = [(Paths.home.appending(path: "Library/LaunchAgents").path, "You"),
+                                                                         ("/Library/LaunchAgents", "All users"), ("/Library/LaunchDaemons", "System")]) -> [StartupItem] {
         let interpreters: Set<String> = ["bash", "sh", "zsh", "python", "python3", "perl", "ruby", "osascript", "node"]
         var out: [StartupItem] = []
         for (dir, scope) in dirs {
@@ -320,12 +319,12 @@ final class Audits {
                     concerns.append("Runs a \(name) script")
                     program = script
                 }
-                let sig: Signature = FileManager.default.fileExists(atPath: program) ? signature(of: URL(fileURLWithPath: program)) : .unsigned
-                if !FileManager.default.fileExists(atPath: program) { concerns.append("Program is missing") }
-                if ["/tmp/", "/private/tmp/", "/Users/Shared/"].contains(where: program.hasPrefix) { concerns.append("Runs from a shared folder") }
-                if program.contains("/.") { concerns.append("Program is hidden") }
-                if !sig.trusted && FileManager.default.fileExists(atPath: program) { concerns.append(sig.label) }
-                out.append(StartupItem(label: p["Label"] as? String ?? file, plist: path, program: program,
+                guard !program.isEmpty || p["Label"] != nil else { continue }       // launchd can't load it: an empty leftover
+                let (sig, found) = Footholds.programConcerns(program)
+                // With its program gone it can't run: a leftover, as with a login item whose app was deleted.
+                let gone = found == ["Program is missing"]
+                concerns += gone ? [] : found
+                out.append(StartupItem(label: (p["Label"] as? String ?? file) + (gone ? " (left over, its program is gone)" : ""), plist: path, program: program,
                                        scope: scope, signature: sig, concerns: concerns))
             }
         }

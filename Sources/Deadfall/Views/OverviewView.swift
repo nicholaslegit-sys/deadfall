@@ -50,7 +50,7 @@ struct OverviewView: View {
 
     private var headline: String {
         let p = model.protection
-        if !p.open.isEmpty { return "Something took the bait." }
+        if let i = p.open.first { return i.waiting() + "." }
         switch p.state {
         case .on: return "Your Mac is protected."
         case .needsAccess: return "The snares are set, but blind."
@@ -106,7 +106,7 @@ struct OverviewView: View {
                 Text("Tripwire").font(.display(17, .semibold))
                 Spacer()
                 if tripped != nil { ClearCatchesButton().controlSize(.small) }
-                Text(mode == .armed ? "Armed" : mode == .packed ? "Packed away" : tripped != nil ? "Tripped" : "Blind")
+                Text(mode == .armed ? "Armed" : mode == .packed ? "Packed away" : tripped.map { $0.tookBait ? "Tripped" : "Frozen" } ?? "Blind")
                     .font(.caption.weight(.semibold)).padding(.horizontal, 10).padding(.vertical, 4)
                     .background(Capsule().fill((mode == .armed ? Palette.lichen : tripped != nil ? Palette.flare : Palette.dusk).opacity(0.25)))
             }
@@ -187,9 +187,10 @@ struct OverviewView: View {
         }
         let pv = model.privacy
         let listening = pv.recording.map(\.name) + (pv.cameras.isEmpty ? [] : ["a camera"])
-        StatTile(symbol: "eye.fill", hue: pv.concerns > 0 ? .warn : .privacy,
-                 value: pv.concerns > 0 ? "\(pv.concerns) unsigned" : listening.isEmpty ? "Quiet" : "In use", title: "Mic, camera & keys",
-                 detail: listening.isEmpty ? "Nothing is recording. \(counted(pv.keyboard.count, "program")) can see key presses."
+        let flagged = a.grants.filter { $0.flag != nil }.count
+        StatTile(symbol: "eye.fill", hue: pv.concerns + flagged > 0 ? .warn : .privacy,
+                 value: pv.concerns > 0 ? "\(pv.concerns) unsigned" : flagged > 0 ? "\(flagged) to check" : listening.isEmpty ? "Quiet" : "In use", title: "Mic, camera & keys",
+                 detail: listening.isEmpty ? (flagged > 0 ? (flagged == 1 ? "One permission needs a look." : "\(flagged) permissions need a look.") : "Nothing is recording. \(counted(pv.keyboard.count, "program")) can see key presses.")
                                            : "In use by \(listening.joined(separator: ", ")).") {
             open(.privacy)
         }

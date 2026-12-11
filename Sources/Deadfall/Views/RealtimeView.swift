@@ -128,14 +128,20 @@ struct RealtimeView: View {
             }
             LazyVStack(alignment: .leading, spacing: 0) {
                 Divider()
-                ForEach(p.incidents.prefix(60)) { i in
+                ForEach(Self.listed(p.incidents, open: p.open)) { i in
                     IncidentRow(incident: i, resolution: p.resolutions[i.id], trusted: p.trusts(i),
                                 trust: { Task { await p.trust(i) } }, analyze: { model.analyzing = URL(fileURLWithPath: TrustedApp.owner(of: i.exe)); model.selection = .analyze },
-                                story: { story = i }) { end in Task { await p.resolve(i, end: end) } }
+                                story: { story = i }, remember: p.asksToRemember(i) ? { Task { await p.remember(i) } } : nil) { end in Task { await p.resolve(i, end: end) } }
                     Divider()
                 }
             }
         }
+    }
+
+    /// The newest 60 catches, then any older one still waiting on you, so its buttons never fall off the list.
+    static func listed(_ all: [Incident], open: [Incident], cap: Int = 60) -> [Incident] {
+        let shown = all.prefix(cap)
+        return Array(shown) + open.filter { o in !shown.contains { $0.id == o.id } }
     }
 
     @ViewBuilder private var downloads: some View {
@@ -252,6 +258,8 @@ struct IncidentRow: View {
     var trust: (() -> Void)? = nil
     var analyze: (() -> Void)? = nil
     var story: (() -> Void)? = nil
+    /// Set while allowing it would ask for your password: a download the helper doesn't know yet.
+    var remember: (() -> Void)? = nil
     let respond: (Bool) -> Void
 
     /// Rules about reading files, where a false alarm is an app with a good reason; never Apple's tools, which stealers drive.
@@ -279,8 +287,14 @@ struct IncidentRow: View {
                 if i.frozen && resolution == nil {
                     Button("End it") { respond(true) }.buttonStyle(.glassProminent).tint(Palette.flare)
                     Button("Let it continue") { respond(false) }.buttonStyle(.glass)
+                    if remember != nil { Text(Protection.rememberNote).font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.trailing).frame(maxWidth: 220, alignment: .trailing) }
                 } else {
                     Text(label).foregroundStyle(.secondary)
+                    // Ended at once, ended with no answer, or the password was cancelled: it can still be allowed.
+                    if let remember {
+                        Button("Allow this app") { remember() }.buttonStyle(.glass)
+                            .help("Lets this exact build of \(appName(i.exe)) run without being paused. macOS asks for your password once.")
+                    }
                 }
                 if let story {
                     Button("How it happened") { story() }.buttonStyle(.glass).help("The programs that led to it, what it was about to do, and how to recover")

@@ -244,6 +244,15 @@ struct Incident: Identifiable, Codable, Hashable {
     var date: Date { ISO8601DateFormatter().date(from: time) ?? .distantPast }
     var level: Severity { Severity(daemon: severity) }
     var frozen: Bool { action == "frozen" }
+    /// The code hash allowing it would remember: only a first-run catch has one, and unsigned code's is empty or all zeros.
+    var rememberable: String? { rule == "first-run" ? cdhash.flatMap { $0.contains { $0 != "0" } ? $0 : nil } : nil }
+    /// Whether it went for bait: a decoy, a guarded file or a browser's passwords. Most freezes are other things.
+    var tookBait: Bool { ["decoy", "guarded-file", "browser-credentials"].contains(rule) }
+    /// What to call it while it waits on you, long or short.
+    func waiting(short: Bool = false) -> String {
+        rule == "first-run" ? (short ? "Download waiting" : "A new download is waiting for you")
+            : tookBait ? (short ? "Bait taken" : "Something took the bait") : (short ? "Frozen" : "Deadfall froze something")
+    }
 
     /// What came of it, in a word or two.
     func status(_ resolution: String?) -> String {
@@ -400,7 +409,13 @@ final class Protection {
     }
 
     private var seen = Set<String>()
+    /// The newest catch already alerted, kept across launches so a relaunch doesn't alert old catches again.
+    @ObservationIgnored private var alertedThrough = UserDefaults.standard.string(forKey: "alertedThrough") {
+        didSet { UserDefaults.standard.set(alertedThrough, forKey: "alertedThrough") }
+    }
     private var incidentsSize = -1
+    /// Clear all is shortening the log right now: that isn't something else cutting it.
+    @ObservationIgnored private var clearing = false
     private var wasOn = false
     private var timer: Timer?
     /// When the Mac last woke: the helper's heartbeat can't have beaten while it slept.
@@ -426,7 +441,6 @@ final class Protection {
         }
         lock.on = tripwire.lock == true
         poll()
-        seen = Set(incidents.map(\.id))
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.poll() }
         }
@@ -495,26 +509,20 @@ final class Protection {
         installedArgs = (NSDictionary(contentsOfFile: Paths.daemonPlist)?["ProgramArguments"] as? [String]) ?? []
         inForce = Tripwire.inForce
 
-        let size = (try? fm.attributesOfItem(atPath: Paths.incidents.path)[.size] as? Int) ?? 0
-        guard size != incidentsSize else { return }
+        guard let log = Self.readLog(Paths.incidents, after: incidentsSize) else { return }
+        incidentsSize = log.next
         // Only root can write it, and the helper only appends: shorter means root malware covering its tracks.
-        if size < incidentsSize {
+        if log.shrank && !clearing {
             notify("Deadfall's catch log was cut short by something other than Deadfall.", "Catches it recorded may be gone. Check Real-time protection for what's left.")
         }
-        // Only what was added since the last check: the log is never trimmed, and each catch carries its chain, so
-        // decoding all of it every time would stall the window. Cut short, it's read again from the start.
-        let from = size < incidentsSize ? 0 : max(incidentsSize, 0)
-        guard let h = try? FileHandle(forReadingFrom: Paths.incidents) else { return }
-        defer { try? h.close() }
-        guard (try? h.seek(toOffset: UInt64(from))) != nil else { return }
-        let (added, used) = Self.catches(in: (try? h.readToEnd()) ?? Data())
-        incidentsSize = from + used
+        guard let added = log.added else { return }         // can't be read right now: what's listed stays
         // The helper ended a frozen process nobody answered for: that's the earlier incident's outcome, not news.
         for m in added where m.rule == "auto-end" && resolutions[m.target] == nil { settle(m.target, as: "auto-ended") }
         let new = Array(added.filter { $0.rule != "auto-end" }.reversed())
-        incidents = from == 0 ? new : new + incidents
-        let fresh = new.filter { !seen.contains($0.id) && $0.level >= .medium }
+        incidents = log.from == 0 ? new : new + incidents
+        let fresh = Self.unalerted(new, after: alertedThrough).filter { !seen.contains($0.id) && $0.level >= .medium }
         seen.formUnion(new.map(\.id))
+        if let newest = new.first { alertedThrough = newest.id }
         if fresh.contains(where: { $0.rule == "wallet-changed" }) { onWalletChange?() }
         let (alerts, extra) = Self.burst(fresh.count)
         var alarmed = false
@@ -539,6 +547,25 @@ final class Protection {
                                              program: "", rule: "burst", severity: "high", action: "", date: .now))
         }
     }
+
+    /// The catch log past its first `last` bytes: the catches, where this read started and the next one starts, and whether
+    /// the log got shorter since. Only what was added is read: the log is never trimmed, and each catch carries its chain,
+    /// so decoding all of it every time would stall the window. Shorter, it's read again from the start. A log that can't
+    /// be opened gives no catches but still moves `next`, so a shrink is reported once, not every two seconds.
+    nonisolated static func readLog(_ url: URL, after last: Int) -> (added: [Incident]?, from: Int, next: Int, shrank: Bool)? {
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+        guard size != last else { return nil }
+        let shrank = size < last, from = shrank ? 0 : max(last, 0)
+        guard let h = try? FileHandle(forReadingFrom: url) else { return (nil, from, from, shrank) }
+        defer { try? h.close() }
+        guard (try? h.seek(toOffset: UInt64(from))) != nil else { return (nil, from, from, shrank) }
+        let (added, used) = catches(in: (try? h.readToEnd()) ?? Data())
+        return (added, from, from + used, shrank)
+    }
+
+    /// The catches in `new`, newest first, that came after the newest one already alerted: the log only grows, so
+    /// everything older had its alert, in this launch or an earlier one.
+    nonisolated static func unalerted(_ new: [Incident], after last: String?) -> [Incident] { Array(new.prefix { $0.id != last }) }
 
     /// The catches in the whole lines of a stretch of the log, and how many bytes those lines take. A line the helper
     /// is still writing is left for the next check.
@@ -702,17 +729,27 @@ final class Protection {
         let stamp = ISO8601DateFormatter().string(from: .now).replacingOccurrences(of: ":", with: "-")
         let marker = shellQuote(Paths.applying.path), log = shellQuote(Paths.incidents.path)
         let archive = shellQuote(Paths.systemSupport.appending(path: "incidents-\(stamp).jsonl").path)
-        let r = await runAsAdmin([": > \(marker)", "/bin/mv \(log) \(archive)", "/usr/bin/gzip -f \(archive)",
-                                  ": > \(log)", "/bin/chmod 644 \(log)", "/bin/rm -f \(marker)"])
+        clearing = true
+        let r = await runAsAdmin(Self.clearLines(log: log, archive: archive, marker: marker))
+        clearing = false
         guard r.ok else {
             if !r.err.contains("-128") { message = "The list wasn't cleared: \(r.err)" }      // -128: you cancelled the password
             return
         }
+        // Caught while the password dialog was open, so it went into the archive; it's still frozen, so it stays listed.
+        let still = open.filter { Self.stopped($0.pid) }
         resolutions = [:]
         UserDefaults.standard.set(resolutions, forKey: "resolutions")
         incidentsSize = -1          // it shrank because you asked, not because something cut it
         message = nil
         poll()
+        incidents += still.filter { s in !incidents.contains { $0.id == s.id } }
+    }
+
+    /// Clear all's root script, paths already quoted. A catch the helper records while it runs lands in a new log,
+    /// which `touch` keeps: emptying the log there would lose that catch, with its program still frozen.
+    nonisolated static func clearLines(log: String, archive: String, marker: String) -> [String] {
+        [": > \(marker)", "/bin/mv \(log) \(archive)", "/usr/bin/gzip -f \(archive)", "/usr/bin/touch \(log)", "/bin/chmod 644 \(log)", "/bin/rm -f \(marker)"]
     }
 
     /// Whether a process is paused (SIGSTOP) right now.
@@ -727,10 +764,6 @@ final class Protection {
     func resolve(_ i: Incident, end: Bool) async {
         // Letting it go always asks, lock or not: it's what a program clicking buttons for malware would press.
         if !end { guard await lock.unlock("let a frozen program continue", always: true) else { return } }
-        // A downloaded program you let run is remembered by its code hash, so it runs freely once you apply settings.
-        if !end, i.rule == "first-run", let c = i.cdhash, c.contains(where: { $0 != "0" }), !(tripwire.approved ?? []).contains(c) {   // unsigned: all zeros
-            tripwire.approved = (tripwire.approved ?? []) + [c]
-        }
         let sig = end ? SIGKILL : SIGCONT
         var rc: Int32
         switch i.scope {
@@ -746,6 +779,27 @@ final class Protection {
             _ = await runAsAdmin(["kill -\(end ? 9 : 19) \(target)"])
         }
         settle(i.id, as: err == ESRCH ? "gone" : (end ? "ended" : "resumed"))
+        if !end { await remember(i) }
+    }
+
+    nonisolated static let rememberNote = "Letting it continue asks for your password once, so Deadfall remembers this app."
+
+    /// Whether allowing this catch would ask for your password: a download the first-run check stopped, whose build
+    /// the helper doesn't know yet.
+    func asksToRemember(_ i: Incident) -> Bool {
+        guard let c = i.rememberable, state != .off else { return false }
+        return !(inForce?.approved ?? []).contains(c)
+    }
+
+    /// Lets a download the first-run check stopped run from now on: that exact build, by its code hash. The helper only
+    /// learns it when settings are applied, so they're applied right away, with one password, not left for later.
+    func remember(_ i: Incident) async {
+        guard asksToRemember(i), let c = i.rememberable else { return }
+        if !(tripwire.approved ?? []).contains(c) { tripwire.approved = (tripwire.approved ?? []) + [c] }
+        await turnOn()
+        if message == "Cancelled." {
+            message = "\(appName(i.exe)) will be paused again the next time it opens, until you apply your settings."
+        }
     }
 
     func settle(_ id: String, as how: String) {

@@ -190,6 +190,10 @@ struct CatchView: View {
                         if p.open.contains(where: { $0.id == i.id }) {
                             Button("End it") { Task { await p.resolve(i, end: true) } }.buttonStyle(.glassProminent).tint(Palette.flare)
                             Button("Let it continue") { Task { await p.resolve(i, end: false) } }.buttonStyle(.glass)
+                            if p.asksToRemember(i) {
+                                Text(Protection.rememberNote).font(.caption).foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.trailing).frame(maxWidth: 220, alignment: .trailing)
+                            }
                         }
                         Button("Done") { dismiss() }.buttonStyle(.glass).keyboardShortcut(.cancelAction)
                     }
@@ -278,7 +282,8 @@ struct StoryChain: View {
                             .font(.system(size: 22, weight: .semibold)).foregroundStyle(.white)
                             .frame(width: 52, height: 52)
                             .background(Circle().fill((stopped ? Hue.good : Hue.warn).gradient))
-                        Text(stopped ? "Stopped here" : "Alerted").font(.caption.weight(.semibold))
+                        Text(stopped ? "Stopped here" : resolution == "resumed" ? "Frozen, then you let it go" : "Alerted")
+                            .font(.caption.weight(.semibold)).multilineTextAlignment(.center)
                     }
                     .frame(width: 80)
                     .caughtGuide(true)

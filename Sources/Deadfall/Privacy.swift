@@ -140,7 +140,9 @@ struct PrivacyView: View {
     var body: some View {
         @Bindable var p = model.privacy
         let live = !p.recording.isEmpty || !p.cameras.isEmpty
-        Page(title: p.concerns > 0 ? "Something unsigned is listening." : live ? "Your mic or camera is in use." : "Nothing is listening.",
+        let flagged = model.audits.grants.filter { $0.flag != nil }.count
+        Page(title: p.concerns > 0 ? "Something unsigned is listening." : live ? "Your mic or camera is in use."
+                    : flagged > 0 ? "Nothing is listening, but \(flagged == 1 ? "a permission needs" : "\(flagged) permissions need") a look." : "Nothing is listening.",
              subtitle: "Who is using your microphone and camera, and which programs can see every key you press. Checked every three seconds.") {
             Toggle("Alert me when something starts using the mic or camera, or an unsigned program watches the keyboard", isOn: $p.alerts.locked())
                 .toggleStyle(.switch).controlSize(.small)

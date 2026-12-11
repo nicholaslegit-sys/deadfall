@@ -224,7 +224,7 @@ enum Alarm {
         w.isOpaque = false
         w.backgroundColor = .clear
         w.isReleasedWhenClosed = false
-        w.contentView = NSHostingView(rootView: AlarmView(incident: i, preview: preview) { end in
+        w.contentView = NSHostingView(rootView: AlarmView(incident: i, preview: preview, remembers: protection.asksToRemember(i)) { end in
             dismiss()
             if let end, !preview { Task { await protection.resolve(i, end: end) } }
         })
@@ -254,6 +254,7 @@ enum Alarm {
 private struct AlarmView: View {
     let incident: Incident
     let preview: Bool
+    var remembers = false
     let done: (Bool?) -> Void      // true end, false let it continue, nil decide later
     @State private var story = false
 
@@ -283,7 +284,8 @@ private struct AlarmView: View {
                 }
                 .controlSize(.extraLarge)
                 .padding(.top, 10)
-                Text(preview ? "Preview only. No process was touched." : "It stays paused, using no CPU and sending nothing, until you choose.")
+                Text(preview ? "Preview only. No process was touched."
+                     : "It stays paused, using no CPU and sending nothing, until you choose." + (remembers ? " " + Protection.rememberNote : ""))
                     .font(.callout).foregroundStyle(.white.opacity(0.6))
             }
             .padding(60)

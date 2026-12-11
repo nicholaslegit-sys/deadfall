@@ -2,7 +2,7 @@ import AppKit
 
 /// Clipper malware waits for you to copy a crypto address, then swaps in the attacker's so your payment goes to them.
 /// This checks the clipboard's change counter ten times a second (free, no prompt) and reads the text only after it
-/// changes. It keeps nothing but the last crypto address it saw.
+/// changes. It keeps only the last crypto address it saw, and a copied command it warned you about until you dismiss it.
 @Observable @MainActor
 final class ClipboardGuard {
     struct Swap: Identifiable {
