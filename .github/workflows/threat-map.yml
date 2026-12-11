@@ -1,0 +1,85 @@
+name: Threat map
+
+# Hourly: pull the opt-in threat counts from the collector, publish the map and the README badge to GitHub Pages,
+# and open an issue for each new kind of crash. Does nothing until the COLLECTOR_URL repository variable is set.
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  push:
+    branches: [main]
+    paths: ['site/**', '.github/scripts/stats.mjs', '.github/workflows/threat-map.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: threat-map
+  cancel-in-progress: false
+
+jobs:
+  update:
+    name: Pull the numbers
+    if: vars.COLLECTOR_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read   # check out site/ and the script
+      issues: write    # open an issue per new crash signature
+      pages: read      # see whether Pages is set up to deploy from Actions
+    outputs:
+      deploy: ${{ steps.pages.outputs.deploy }}
+    env:
+      COLLECTOR_URL: ${{ vars.COLLECTOR_URL }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the script
+        run: node .github/scripts/stats.mjs --selftest
+
+      - name: Open issues for new crashes
+        run: node .github/scripts/stats.mjs issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      # Pages needs a public repository on the free plan. Until it is set up, only the crash issues run.
+      - name: Is Pages ready?
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh api "repos/$GH_REPO/pages" --jq .build_type 2>/dev/null)" = workflow ]; then
+            echo "deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::GitHub Pages isn't set to deploy from GitHub Actions yet, so the map isn't published."
+            echo "deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build the map with fresh numbers
+        if: steps.pages.outputs.deploy == 'true'
+        run: node .github/scripts/stats.mjs site _site
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: steps.pages.outputs.deploy == 'true'
+        with:
+          path: _site
+
+  deploy:
+    name: Publish to Pages
+    needs: update
+    if: needs.update.outputs.deploy == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write     # publish the site
+      id-token: write  # prove to Pages that this workflow made the artifact
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

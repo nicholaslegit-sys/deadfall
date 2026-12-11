@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deadfall threat map</title>
+<meta name="description" content="Threats caught and tripwires sprung by Deadfall on Macs that share their counts, by country and kind, per day.">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#EDEAE2">
+<link rel="icon" href="assets/icon.png">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<svg class="defs" aria-hidden="true" focusable="false">
+  <!-- The app icon's own carving: turbulence pushes every edge a few units off true. -->
+  <filter id="cut" x="-5%" y="-5%" width="110%" height="110%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.045" numOctaves="2" seed="7" result="n"/>
+    <feDisplacementMap in="SourceGraphic" in2="n" scale="5" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+  <filter id="cut-fine" x="-10%" y="-10%" width="120%" height="120%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.11" numOctaves="2" seed="3" result="n"/>
+    <feDisplacementMap in="SourceGraphic" in2="n" scale="2.2" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+</svg>
+
+<header class="masthead">
+  <a class="brand" href="./">
+    <img src="assets/icon.png" alt="" width="44" height="44">
+    <span class="brand-name">Deadfall</span>
+    <span class="brand-sub">Threat map</span>
+  </a>
+  <nav class="links" aria-label="Deadfall">
+    <a href="https://github.com/nicholaslegit-sys/deadfall">Source</a>
+    <a class="get" href="https://github.com/nicholaslegit-sys/deadfall/releases/latest">Get Deadfall</a>
+  </nav>
+</header>
+
+<main>
+  <div class="controls">
+    <fieldset class="windows">
+      <legend class="vh">Time window</legend>
+      <label><input type="radio" name="win" value="today"><span>Today</span></label>
+      <label><input type="radio" name="win" value="7d"><span>7 days</span></label>
+      <label><input type="radio" name="win" value="30d"><span>30 days</span></label>
+      <label><input type="radio" name="win" value="all"><span>All time</span></label>
+    </fieldset>
+    <p class="updated" id="updated"></p>
+  </div>
+
+  <noscript><p class="notice">This map needs JavaScript. The raw counts are in <a href="data/stats.json">data/stats.json</a>.</p></noscript>
+  <p class="notice" id="notice" hidden></p>
+
+  <div class="sheet">
+    <div class="rail">
+      <section class="hero" aria-labelledby="hero-line">
+        <h1 id="hero-line"><span class="hero-n" id="hero-n">0</span> <span class="hero-l" id="hero-l">threats caught today</span></h1>
+        <p class="hero-sub">by Macs that share their counts</p>
+        <p class="trip-fig" id="trip-fig"><span class="trip-n" id="trip-n">0</span> <span class="trip-l" id="trip-l">tripwires sprung</span> <span class="trip-sub" id="trip-sub">each one also counted as a stealer</span></p>
+      </section>
+
+      <section class="kinds" aria-labelledby="kinds-h">
+        <h2 id="kinds-h">By kind</h2>
+        <ul class="kind-list" id="kind-list"></ul>
+        <p class="kind-note" id="kind-note"></p>
+      </section>
+
+      <section class="kinds trips" aria-labelledby="trips-h">
+        <h2 id="trips-h">Tripwires sprung</h2>
+        <p class="trips-lede">How the bait was taken. Each one is also counted as a stealer.</p>
+        <ul class="kind-list" id="trip-list"></ul>
+        <p class="kind-note" id="trip-note" hidden></p>
+      </section>
+    </div>
+
+    <div class="main">
+      <section class="map" aria-labelledby="map-h">
+        <h2 class="vh" id="map-h">Map of catches by country</h2>
+        <div class="plate" id="plate">
+          <p class="demo-stamp" id="demo-stamp" hidden>Demo data</p>
+          <svg id="map" role="group" aria-describedby="map-help"></svg>
+          <div class="tip" id="tip" hidden></div>
+          <div class="tag" id="map-empty" hidden></div>
+        </div>
+        <p class="vh" id="map-help">Each mark is one country, sized by its count; a rust centre is the part that sprang a tripwire. Use the arrow keys to move between countries and Enter to pin one. The table further down lists every country.</p>
+        <div class="plate-foot">
+          <div class="replay">
+            <button type="button" class="replay-btn" id="replay-btn" hidden></button>
+            <p class="replay-label"><span id="replay-label"></span> <span class="ticker" id="ticker" aria-hidden="true"></span></p>
+          </div>
+          <div class="key" id="key" aria-hidden="true"></div>
+        </div>
+        <aside class="pin" id="pin" aria-live="polite" hidden></aside>
+      </section>
+
+      <section class="days" aria-labelledby="days-h">
+        <div class="days-head">
+          <h2 id="days-h">Per day</h2>
+          <p id="days-sub"></p>
+          <p class="legend" id="days-legend" aria-hidden="true"></p>
+        </div>
+        <div class="days-chart">
+          <svg id="days" tabindex="0" role="img"></svg>
+          <div class="tip" id="days-tip" hidden></div>
+        </div>
+        <details class="days-table">
+          <summary>Daily counts as a table</summary>
+          <table>
+            <thead><tr><th scope="col">Day (UTC)</th><th scope="col" class="num" id="days-col">Caught</th><th scope="col" class="num" id="days-col2">Tripwires</th></tr></thead>
+            <tbody id="days-rows"></tbody>
+          </table>
+        </details>
+      </section>
+
+      <section class="countries" aria-labelledby="countries-h">
+        <h2 id="countries-h">By country</h2>
+        <table class="country-table">
+          <caption id="countries-cap" class="vh"></caption>
+          <thead><tr><th scope="col">Country</th><th scope="col" class="num" id="countries-col">Caught</th><th scope="col" class="num" id="countries-col2">Tripwires</th><th scope="col" class="mostly">Mostly</th></tr></thead>
+          <tbody id="country-rows"></tbody>
+        </table>
+        <p class="table-empty" id="countries-empty" hidden></p>
+        <button type="button" class="more" id="countries-more" hidden></button>
+      </section>
+    </div>
+  </div>
+
+  <section class="about" aria-labelledby="about-h">
+    <div class="about-text">
+      <h2 id="about-h">What's counted</h2>
+      <p>Deadfall sends counts only if you turn on <strong>Share threat counts</strong> in Settings › Privacy. It starts off. A Mac with it on sends at most one short report a day, and only when it has caught something: how many threats of each kind, how many tripwires sprang, and nothing else. No file names, no times, nothing that identifies the Mac.</p>
+      <p>The collector notes which country the report came from, adds it to that country's tally for the day, and drops the report. Daily totals by country are all that's kept, so they're all this map can show. A mark sits in the middle of its country because the country is as close as it gets.</p>
+      <p>Deadfall lays decoys where stealers go looking, and can guard your real secret files too. A tripwire springs when something takes the bait. Each one sprung is also counted as a stealer, so tripwires show how the bait was taken, not extra catches.</p>
+      <p>A catch counts when Deadfall rates it high or critical, and the same file found twice counts once. Days run midnight to midnight UTC. <em>Unknown country</em> means the country couldn't be read, and <em>Tor exit</em> means the report came through Tor; both are in the table, not on the map.</p>
+      <p><a href="https://github.com/nicholaslegit-sys/deadfall/blob/main/docs/privacy.md">Read exactly what's sent and kept</a></p>
+    </div>
+    <div class="about-defs">
+      <h3>The kinds</h3>
+      <dl class="kind-defs" id="kind-defs"></dl>
+      <h3>The tripwires</h3>
+      <dl class="kind-defs" id="trip-defs"></dl>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <img src="assets/icon.png" alt="" width="28" height="28">
+  <p>Deadfall is a free, open-source antivirus for macOS. No account, no Pro tier.</p>
+  <p class="foot-links">
+    <a href="https://github.com/nicholaslegit-sys/deadfall/releases/latest">Get Deadfall</a>
+    <a href="https://github.com/nicholaslegit-sys/deadfall">Source</a>
+    <a href="https://github.com/nicholaslegit-sys/deadfall/blob/main/docs/privacy.md">Privacy</a>
+  </p>
+</footer>
+</body>
+</html>

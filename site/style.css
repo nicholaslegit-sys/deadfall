@@ -1,0 +1,336 @@
+/* Deadfall threat map. Two blocks, slate and ink, printed on paper.
+   Rust is the snap of the trap: in the data it marks tripwires sprung, and nothing else. */
+:root {
+  --paper: #EDEAE2;
+  --paper-deep: #E1DCCF;
+  --ink: #1B1B1F;
+  --slate: #7A95A3;      /* the colour block: marks and fills, never small text */
+  --slate-ink: #4A5D68;  /* slate cut deep enough for text: 5.7:1 on paper */
+  --slate-pale: #AFBEC5; /* context marks that recede; their values are in the tables */
+  --rust: #B23A2E;       /* tripwires; 4.9:1 on paper */
+  --rust-pale: #DDB2AB;  /* tripwires outside the chosen window */
+  --off: 3px;            /* how far the second block sits off register */
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background-color: var(--paper);
+  background-image: var(--grain, none);
+  color: var(--ink);
+  font: 400 16px/1.5 var(--sans);
+  font-kerning: normal;
+}
+.defs { position: absolute; width: 0; height: 0; overflow: hidden; }
+.vh { position: absolute !important; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+a { color: inherit; text-decoration-thickness: 1.5px; text-underline-offset: 0.18em; }
+a:hover { color: var(--slate-ink); }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+button { font: inherit; color: inherit; }
+
+h1, h2, h3 { margin: 0; }
+h2 { font-size: 1.1875rem; font-weight: 750; letter-spacing: -0.01em; line-height: 1.25; }
+h3 { font-size: 1rem; font-weight: 700; }
+
+.masthead, main, .foot {
+  width: min(100% - 2 * clamp(16px, 4vw, 48px), 1320px);
+  margin-inline: auto;
+}
+
+/* --- Masthead --------------------------------------------------------- */
+.masthead {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding-block: 20px 8px;
+}
+.brand { display: flex; align-items: center; gap: 10px; text-decoration: none; }
+.brand:hover { color: inherit; }
+.brand img { display: block; width: 44px; height: 44px; margin: -4px 0; }
+.brand-name { font-weight: 800; font-size: 1.3125rem; letter-spacing: -0.02em; }
+.brand-sub { color: var(--slate-ink); font-weight: 500; font-size: 1.0625rem; }
+.links { display: flex; align-items: center; gap: 20px; font-weight: 600; font-size: 0.9375rem; }
+.get {
+  display: inline-block; padding: 8px 14px; border-radius: 3px;
+  background: var(--ink); color: var(--paper); text-decoration: none;
+  box-shadow: var(--off) var(--off) 0 var(--slate);
+  transition: transform .08s, box-shadow .08s;
+}
+.get:hover { color: var(--paper); transform: translate(1px, 1px); box-shadow: 2px 2px 0 var(--slate); }
+.get:active { transform: translate(var(--off), var(--off)); box-shadow: 0 0 0 var(--slate); }
+
+/* --- Controls --------------------------------------------------------- */
+.controls {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 10px 24px; padding-block: 24px 28px;
+}
+.windows {
+  display: inline-flex; margin: 0; padding: 0; border: 2px solid var(--ink); border-radius: 4px;
+  box-shadow: var(--off) var(--off) 0 var(--slate); background: var(--paper);
+}
+.windows label { position: relative; display: block; }
+.windows label + label { border-left: 2px solid var(--ink); }
+.windows input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.windows span { display: block; padding: 7px 16px; font-weight: 600; font-size: 0.9375rem; white-space: nowrap; }
+.windows input:checked + span { background: var(--ink); color: var(--paper); }
+.windows input:not(:checked):hover + span { background: var(--paper-deep); }
+.windows input:focus-visible + span { outline: 2px solid var(--ink); outline-offset: -5px; }
+.windows input:checked:focus-visible + span { outline-color: var(--paper); }
+.updated { margin: 0; color: var(--slate-ink); font-size: 0.875rem; }
+
+.notice {
+  margin: -8px 0 24px; padding: 10px 14px; border-left: 4px solid var(--ink);
+  background: var(--paper-deep); max-width: 70ch;
+}
+
+/* --- Sheet: a rail of totals and filters, the print beside it -------- */
+.sheet { display: flex; flex-direction: column; gap: 36px; }
+.rail, .main { display: contents; }
+.hero { order: 1; }
+.map { order: 2; min-width: 0; }
+.kinds { order: 3; }
+.trips { order: 4; }
+.days { order: 5; min-width: 0; }
+.countries { order: 6; min-width: 0; }
+
+.hero h1 { font-weight: 600; font-size: 1.1875rem; line-height: 1.3; }
+.hero-n, .trip-n {
+  display: block; width: max-content;
+  font-weight: 800; letter-spacing: -0.04em;
+  filter: url(#cut);
+}
+.hero-n {
+  font-size: clamp(4.5rem, 7.4vw + 1rem, 8.5rem); line-height: 0.9;
+  padding: 0 0.06em 0.06em 0;
+  text-shadow: 0.035em 0.03em 0 var(--slate);
+}
+.hero-n.is-trip { text-shadow: 0.035em 0.03em 0 var(--rust); }
+.hero-l { display: block; margin-top: 10px; }
+.hero-sub { margin: 2px 0 0; color: var(--slate-ink); }
+
+/* The second figure: ink with the rust block pressed under it. */
+.trip-fig { margin: 22px 0 0; font-weight: 600; font-size: 1.0625rem; line-height: 1.3; }
+.trip-n {
+  font-size: 3rem; line-height: 0.95; padding: 0 0.08em 0.06em 0;
+  text-shadow: 0.05em 0.045em 0 var(--rust);
+}
+.trip-l { display: block; margin-top: 6px; }
+.trip-sub { display: block; margin-top: 2px; color: var(--slate-ink); font-weight: 400; font-size: 1rem; }
+
+/* --- The plate: one carved block in slate, catches pressed over it in ink. */
+.plate { position: relative; }
+#map { display: block; width: 100%; height: auto; touch-action: manipulation; }
+#map .sea { fill: var(--slate); }
+#map .gouges { fill: var(--paper); opacity: .78; pointer-events: none; }
+#map .land { fill: var(--paper); stroke: var(--slate); stroke-width: .8px; vector-effect: non-scaling-stroke; cursor: pointer; transition: fill .15s; }
+#map .land.hot { fill: var(--paper-deep); }
+#map .land.pinned { fill: #D9D2C3; }
+#map .stamp { cursor: pointer; }
+#map .stamp:focus { outline: none; }
+#map .stamp .ghost { fill: var(--slate); }
+#map .stamp .ink { fill: var(--ink); stroke: var(--paper); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+#map .stamp .core { fill: var(--rust); stroke: var(--paper); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+#map .stamp.is-trip .ink { fill: var(--rust); }
+#map .stamp .halo { fill: none; stroke: var(--ink); stroke-width: 2px; vector-effect: non-scaling-stroke; visibility: hidden; }
+#map .stamp.hot .halo, #map .stamp.pinned .halo { visibility: visible; }
+#map .stamp:focus-visible .halo { visibility: visible; stroke-width: 3px; }
+
+.tip {
+  position: absolute; z-index: 3; pointer-events: none;
+  min-width: 150px; max-width: 250px; padding: 8px 11px 9px;
+  background: var(--paper); border: 2px solid var(--ink); border-radius: 3px;
+  box-shadow: var(--off) var(--off) 0 var(--slate);
+  font-size: 0.8125rem; line-height: 1.4;
+}
+.tip b { display: block; font-size: 1.0625rem; font-weight: 750; }
+.tip .tip-name { display: block; color: var(--slate-ink); font-weight: 600; }
+.tip .tip-line { display: block; margin-top: 3px; }
+.tip .tip-trip::before {
+  content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%;
+  background: var(--rust);
+}
+
+.tag, .pin {
+  background: var(--paper); border: 2px solid var(--ink); border-radius: 4px;
+  box-shadow: 4px 4px 0 var(--slate);
+}
+.tag {
+  position: absolute; left: 2.5%; bottom: 6%; max-width: min(320px, 60%);
+  margin: 0; padding: 12px 14px; font-size: 0.9375rem;
+}
+.tag strong { display: block; font-size: 1.0625rem; }
+
+/* Pinned country: a strip under the print, so it never covers what it describes. */
+.pin {
+  position: relative; margin-top: 16px; padding: 14px 44px 14px 16px;
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px 32px; align-items: start;
+}
+.pin h3 { font-size: 1.0625rem; }
+.pin-n { margin: 2px 0 0; font-size: 2.25rem; font-weight: 800; letter-spacing: -0.03em; line-height: 1.05; }
+.pin-l { margin: 0; color: var(--slate-ink); font-size: 0.875rem; }
+.pin-lists { display: grid; gap: 12px; min-width: 0; }
+.pin h4 { margin: 0 0 4px; font-size: 0.8125rem; font-weight: 600; color: var(--slate-ink); }
+.pin-close {
+  position: absolute; right: 6px; top: 6px; width: 32px; height: 32px;
+  border: 0; background: none; border-radius: 3px; cursor: pointer; font-size: 1.375rem; line-height: 1;
+}
+.pin-close:hover { background: var(--paper-deep); }
+.pin ul {
+  list-style: none; margin: 0; padding: 0; font-size: 0.875rem;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); gap: 4px 20px;
+}
+.pin li { display: grid; grid-template-columns: 1fr auto; column-gap: 10px; padding: 2px 0; }
+.pin li .bar { grid-column: 1 / -1; }
+.pin li.dim { opacity: .55; }
+.pin .none { margin: 0; font-size: 0.875rem; }
+
+.plate-foot {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px 24px; margin-top: 10px; font-size: 0.875rem; color: var(--slate-ink);
+}
+.replay { display: flex; align-items: center; gap: 12px; min-height: 32px; }
+.replay-label { margin: 0; }
+#replay-label { color: var(--ink); font-weight: 600; }
+.ticker { font-variant-numeric: tabular-nums; }
+.replay-btn, .more, .kind-clear {
+  flex: none; padding: 4px 12px; border: 2px solid var(--ink); border-radius: 3px;
+  background: var(--paper); font-weight: 600; font-size: 0.875rem; cursor: pointer;
+}
+.replay-btn:hover, .more:hover, .kind-clear:hover { background: var(--paper-deep); }
+.key { display: flex; align-items: center; gap: 14px; }
+.key svg { display: block; overflow: visible; }
+.key .k-ink { fill: var(--ink); }
+.key .k-core { fill: var(--rust); stroke: var(--paper); stroke-width: 1px; }
+.key-item { display: flex; align-items: center; gap: 6px; }
+
+/* --- Kinds and tripwires: the legends are the filters. One colour per list,
+       ranked; the chosen row is inked solid. */
+.kinds h2 { margin-bottom: 8px; }
+.trips-lede { margin: -4px 0 8px; color: var(--slate-ink); font-size: 0.875rem; max-width: 46ch; }
+.kind-list { list-style: none; margin: 0 0 0 -10px; padding: 0; }
+.kind {
+  display: grid; grid-template-columns: 1fr auto; column-gap: 12px; align-items: baseline;
+  width: 100%; padding: 6px 10px 7px; border: 0; border-radius: 3px;
+  background: none; text-align: left; cursor: pointer;
+}
+.kind:hover { background: var(--paper-deep); }
+.kind-name { font-weight: 600; }
+.kind-v { font-variant-numeric: tabular-nums; }
+.kind .bar { grid-column: 1 / -1; margin-top: 4px; }
+.kind[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+.kind[aria-pressed="true"] .bar i { background: var(--paper); }
+.kind-all .kind-name { font-weight: 750; }
+.kind-note { margin: 12px 0 0; max-width: 46ch; color: var(--slate-ink); font-size: 0.875rem; }
+.kind-note b { color: var(--ink); }
+.kind-clear { display: block; margin-top: 10px; }
+
+.bar { display: block; height: 5px; }
+.bar i { display: block; height: 100%; min-width: 2px; background: var(--ink); border-radius: 0 2px 2px 0; }
+.bar.trip i { background: var(--rust); }
+.bar.zero i { display: none; }
+
+/* --- Per day ---------------------------------------------------------- */
+.days-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+.days-head p { margin: 0; color: var(--slate-ink); font-size: 0.9375rem; }
+.days-head .legend { display: flex; gap: 14px; font-size: 0.875rem; color: var(--ink); }
+.legend i { display: inline-block; width: 8px; height: 12px; margin-right: 5px; vertical-align: -1px; background: var(--ink); }
+.legend i.t { background: var(--rust); }
+.days-chart { position: relative; margin-top: 14px; }
+#days { display: block; width: 100%; height: 190px; overflow: visible; }
+#days:focus-visible { outline-offset: 6px; }
+#days .grid { stroke: #CFC9BB; stroke-width: 1; shape-rendering: crispEdges; }
+#days .axis-t { fill: var(--slate-ink); font-size: 12px; font-variant-numeric: tabular-nums; }
+#days .in { fill: var(--ink); }
+#days .out { fill: var(--slate-pale); }
+#days .in-t { fill: var(--rust); }
+#days .out-t { fill: var(--rust-pale); }
+#days .cursor { stroke: var(--ink); stroke-width: 1.5; shape-rendering: crispEdges; }
+#days .empty-t { fill: var(--slate-ink); font-size: 14px; }
+.days-table { margin-top: 14px; font-size: 0.9375rem; }
+.days-table summary { cursor: pointer; color: var(--slate-ink); font-weight: 600; width: max-content; }
+.days-table table { margin-top: 10px; }
+
+/* --- Countries -------------------------------------------------------- */
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 7px 16px 7px 0; vertical-align: baseline; }
+thead th { font-size: 0.8125rem; font-weight: 600; color: var(--slate-ink); border-bottom: 2px solid var(--ink); }
+tbody tr + tr td, tbody tr + tr th { border-top: 1px solid #D3CDC0; }
+th.num, td.num { text-align: right; }
+.country-table { width: 100%; margin-top: 10px; }
+.country-table td:last-child { color: var(--slate-ink); padding-right: 0; }
+.country-table .c-btn {
+  padding: 0; border: 0; background: none; cursor: pointer; text-align: left;
+  font-weight: 600; text-decoration: underline; text-decoration-color: var(--slate);
+  text-decoration-thickness: 1.5px; text-underline-offset: 0.2em;
+}
+.country-table .c-btn:hover { text-decoration-color: var(--ink); }
+.country-table .c-plain { font-weight: 600; }
+.table-empty { margin: 12px 0 0; color: var(--slate-ink); }
+.more { margin-top: 12px; }
+
+/* --- What's counted --------------------------------------------------- */
+.about { display: grid; gap: 32px 64px; margin-top: 72px; }
+.about-text { max-width: 66ch; }
+.about-text p { margin: 10px 0 0; }
+.about-defs h3 + .kind-defs { margin-top: 8px; }
+.about-defs .kind-defs + h3 { margin-top: 24px; }
+.kind-defs { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: 8px 18px; font-size: 0.9375rem; }
+.kind-defs dt { font-weight: 700; }
+.kind-defs dd { margin: 0; }
+
+.foot {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
+  margin-top: 72px; padding-block: 22px 40px; border-top: 2px solid var(--ink);
+  color: var(--slate-ink); font-size: 0.875rem;
+}
+.foot img { display: block; }
+.foot p { margin: 0; }
+.foot-links { display: flex; gap: 16px; margin-left: auto !important; font-weight: 600; color: var(--ink); }
+
+/* Pressed onto the corner of the print, the way a proof gets marked. */
+.demo-stamp {
+  position: absolute; z-index: 2; right: -6px; top: -16px; margin: 0;
+  padding: 3px 11px 4px; border: 3px solid var(--rust); border-radius: 4px;
+  background: var(--paper); color: var(--rust);
+  font-weight: 800; font-size: 1.0625rem; letter-spacing: 0.01em;
+  transform: rotate(-5deg); filter: url(#cut-fine); pointer-events: none;
+}
+
+/* --- Wide screens ----------------------------------------------------- */
+@media (min-width: 640px) {
+  .pin { grid-template-columns: minmax(130px, max-content) minmax(0, 1fr); }
+}
+@media (min-width: 960px) {
+  .sheet { display: grid; grid-template-columns: minmax(260px, 300px) minmax(0, 1fr); gap: 56px; align-items: start; }
+  .rail, .main { display: flex; flex-direction: column; gap: 36px; min-width: 0; }
+  .main { gap: 44px; }
+  .about { grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); }
+}
+
+/* --- Narrow screens --------------------------------------------------- */
+@media (max-width: 559px) {
+  .masthead { padding-top: 14px; }
+  .brand-sub, .links a:not(.get) { display: none; }
+  .controls { padding-block: 18px 20px; }
+  .windows { display: flex; width: 100%; }
+  .windows label { flex: 1; text-align: center; }
+  .windows span { padding-inline: 4px; }
+  .tag { position: static; max-width: none; margin-top: 12px; }
+  .demo-stamp { top: -24px; right: -4px; font-size: 0.875rem; padding: 2px 8px 3px; border-width: 2.5px; }
+  .kind-defs { grid-template-columns: 1fr; gap: 2px; }
+  .kind-defs dd { margin-bottom: 8px; }
+  .country-table .mostly { display: none; }
+  .foot-links { margin-left: 0 !important; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; }
+}
+@media (forced-colors: active) {
+  #map .stamp .ink, #days .in { fill: CanvasText; }
+  #map .stamp .core, #days .in-t { fill: Highlight; }
+  #days .out, #days .out-t { fill: GrayText; }
+}
