@@ -1,4 +1,5 @@
-// Renders Resources/AppIcon.svg (the stone slab propped over bait) into the app icon.
+// Renders Resources/AppIcon.svg (a trapper setting the deadfall, as a linocut) into the app icon, and
+// Resources/AppIcon-small.svg (closer in, no texture) for the 16 and 32 px sizes, where the full drawing turns to mush.
 // Quick Look draws the SVG, filters and all, but on a white page; the tile is cut back out here, with Apple's soft shadow.
 // Usage: swift scripts/make-icon.swift   (writes Resources/AppIcon.icns and Resources/AppIcon.png)
 import AppKit
@@ -9,15 +10,20 @@ let iconset = tmp.appending(path: "AppIcon.iconset")
 try! fm.createDirectory(at: iconset, withIntermediateDirectories: true)
 defer { try? fm.removeItem(at: tmp) }
 
-let ql = Process()
-ql.executableURL = URL(filePath: "/usr/bin/qlmanage")
-ql.arguments = ["-t", "-s", "1024", "-o", tmp.path, "Resources/AppIcon.svg"]
-ql.standardOutput = FileHandle.nullDevice; ql.standardError = FileHandle.nullDevice
-try! ql.run(); ql.waitUntilExit()
-guard let art = NSImage(contentsOf: tmp.appending(path: "AppIcon.svg.png"))?.cgImage(forProposedRect: nil, context: nil, hints: nil),
-      art.width == 1024 else { fatalError("Quick Look didn't render Resources/AppIcon.svg") }
+func draw(_ svg: String) -> CGImage {
+    let ql = Process()
+    ql.executableURL = URL(filePath: "/usr/bin/qlmanage")
+    ql.arguments = ["-t", "-s", "1024", "-o", tmp.path, "Resources/\(svg)"]
+    ql.standardOutput = FileHandle.nullDevice; ql.standardError = FileHandle.nullDevice
+    try! ql.run(); ql.waitUntilExit()
+    guard let art = NSImage(contentsOf: tmp.appending(path: "\(svg).png"))?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+          art.width == 1024 else { fatalError("Quick Look didn't render Resources/\(svg)") }
+    return art
+}
+let full = draw("AppIcon.svg"), small = draw("AppIcon-small.svg")
 
 func render(_ px: Int) -> Data {
+    let art = px <= 32 ? small : full
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, bitsPerSample: 8, samplesPerPixel: 4,
                                hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     NSGraphicsContext.saveGraphicsState()
