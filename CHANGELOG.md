@@ -30,6 +30,7 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 
 ![Improved](https://img.shields.io/badge/IMPROVED-4F6D7A?style=flat-square)
 
+- ▲ **Shared threat counts are harder to fake.** Turning sharing on gets an anonymous ID from the collector, paid for with a few seconds of computing, and each report carries it. The collector counts each ID once a day, gives out only a few IDs per internet address, and now counts up to five Macs on one home network instead of one. Deadfall 0.9.0's reports, which carry no ID, are no longer counted. [What the ID is.](docs/privacy.md#your-anonymous-id)
 - ▲ **A catch is a normal notification**, marked Critical when it is, with End it and Let it continue buttons. Nothing takes over your screen.
 - ▲ A burst of events from one program no longer lags the Mac. Its family is frozen and its files locked once, not once per event.
 - ▲ The helper reads the event stream in one pass per line, not one search per watched file: about 60 times less work on every file opened, so a busy Mac no longer backs it up.

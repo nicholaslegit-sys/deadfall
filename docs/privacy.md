@@ -13,10 +13,10 @@ Deadfall sends nothing about you or your Mac unless you switch it on. There are 
 At most once a day, and only when Deadfall has caught something since its last report, it sends this and nothing more:
 
 ```json
-{"v": 1, "app": "0.9.0", "counts": {"stealer": 2, "malware": 1}, "tripwires": {"wallet": 1, "browser": 1}}
+{"v": 2, "id": "3f9c0e1a7b2d4c6e8f0a1b2c3d4e5f60", "app": "0.9.1", "counts": {"stealer": 2, "malware": 1}, "tripwires": {"wallet": 1, "browser": 1}}
 ```
 
-That's the number of threats it caught of each kind, how many of those sprang a tripwire and what kind of bait it was, and Deadfall's own version. No file names, paths, hashes, program names, device or account identifiers, or times of day.
+That's your [anonymous ID](#your-anonymous-id), the number of threats Deadfall caught of each kind, how many of those sprang a tripwire and what kind of bait it was, and Deadfall's own version. No file names, paths, hashes, program names, device or account identifiers, or times of day.
 
 | Kind | What Deadfall caught |
 |---|---|
@@ -32,7 +32,7 @@ That's the number of threats it caught of each kind, how many of those sprang a 
 
 A catch counts when it's high or critical severity. The same file found again by a later scan doesn't count twice, and the fire drill's fakes never count: not while it runs, not in the two minutes after, and not its program or files however it was started. Neither does the EICAR file that tests whether an antivirus is listening. If a report can't get through (offline, say), its counts wait and go out with the next day's.
 
-Some counts never reach the map. A report carries at most 50 of each kind and tripwire; anything over that is dropped. And when two Macs share an internet address on the same day (one home network, or a mobile carrier's shared address), only the first one's report is counted. The second Mac's counts are dropped, not kept for later.
+Some counts never reach the map. A report carries at most 50 of each kind and tripwire; anything over that is dropped. Tripwires are never more than the `stealer` catches they break down: on a day with more than 50, the breakdown is left out. And up to five Macs sharing an internet address (one home network, or a mobile carrier's shared address) are counted a day; a sixth Mac's counts wait for the next day.
 
 | Tripwire | What was taken |
 |---|---|
@@ -45,11 +45,21 @@ Some counts never reach the map. A report carries at most 50 of each kind and tr
 
 A sprung tripwire is also counted among the catches above, as a `stealer`. The tripwire numbers show how the bait was taken. They aren't extra catches.
 
+### Your anonymous ID
+
+When you turn sharing on, Deadfall asks the collector for an anonymous ID, much as OONI Probe does. The collector makes it at random, so nothing about you or your Mac goes into it. Deadfall pays for it with a few seconds of computing, a proof of work the collector checks in an instant. That costs one Mac nothing, but it gets expensive for someone minting thousands of fake IDs.
+
+Every report carries the ID, so the collector counts each Mac once a day and turns away reports from Macs it never gave an ID to. Turning sharing off deletes the ID from your Mac; turning it on again gets a new one, with nothing linking the two. After a year the collector forgets it, and Deadfall quietly gets a new one. Deadfall 0.9.0 sent reports without an ID; those are no longer counted.
+
+None of this can stop a modified copy of Deadfall from lying, since Deadfall is open source. What it does is limit how much one person can add: 50 of each kind per ID per day, a few new IDs per internet address per day, and work to pay for each one.
+
 ### What the collector does with it
 
-Reports go to a small Cloudflare Worker. It reads the country from the connection, which Cloudflare works out at its edge, and adds the counts and tripwires to that country's tally for the day. Then the report is gone. Only daily totals by country, kind and tripwire are kept.
+Reports go to a small Cloudflare Worker. It reads the country from the connection, which Cloudflare works out at its edge, and adds the counts and tripwires to that country's tally for the day. Then the report is gone. Only daily totals by country, kind and tripwire are kept, never with the ID.
 
-To stop one Mac counting twice in a day, or someone inflating the map, the Worker keeps a hash of the connection's address (for IPv6, its /64 network) mixed with a random value made fresh each day. That value lives only in memory and in a store that deletes it when the day ends; it never goes into the database, so not even the database's backups can turn a hash back into an address. The hashes themselves are deleted within the hour after the day ends. The IP address itself is never stored, and request logging is off.
+The Worker keeps your ID only as a hash, with the day it was made, and deletes it after a year. To count a Mac once a day, it notes that the ID reported today, hashed with a random value made fresh each day. Once that value is gone, nobody can tell which days an ID reported, let alone what it sent.
+
+To keep one internet address from inflating the map, the Worker limits what each one gets in a day: three new IDs, five Macs counted, five crash reports. For that it keeps a hash of the connection's address (for IPv6, its /64 network) mixed with the same daily random value. That value lives only in memory and in a store that deletes it when the day ends; it never goes into the database, so not even the database's backups can turn a hash back into an address. The hashes themselves are deleted within the hour after the day ends. The IP address itself is never stored, and request logging is off.
 
 The public numbers, on the map and from the collector, are rebuilt once an hour rather than live, so they don't show a single report arriving to the minute.
 

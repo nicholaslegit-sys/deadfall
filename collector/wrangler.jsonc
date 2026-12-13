@@ -13,6 +13,6 @@
   "d1_databases": [{ "binding": "DB", "database_name": "deadfall-collector", "migrations_dir": "migrations" }],
   // The day's salt, and nothing else. KV deletes it at the end of the day; unlike D1, it keeps no restorable history.
   "kv_namespaces": [{ "binding": "SALT" }],
-  // Per connection, per Cloudflare location. A Mac sends at most one count and a few crash reports a day.
+  // Per connection, per Cloudflare location. A Mac sends at most one count and a few crash reports a day, and asks for an ID once.
   "ratelimits": [{ "name": "LIMIT", "namespace_id": "4207", "simple": { "limit": 10, "period": 60 } }]
 }

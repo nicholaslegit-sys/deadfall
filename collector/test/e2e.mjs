@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { network } from "../src/index.js";
+import { network, zeroBits } from "../src/index.js";
 
 const port = 8700 + Math.floor(Math.random() * 200);
 const base = `http://127.0.0.1:${port}`;
@@ -21,9 +21,21 @@ check(network("2001:db8:1:2:3:4:5:6") === "2001:0db8:0001:0002::/64" && network(
   network("2001:db8::1") === "2001:0db8:0000:0000::/64" && network("fe80::1%en0") === "fe80:0000:0000:0000::/64" &&
   network("::ffff:203.0.113.9") === "203.0.113.9" && network("203.0.113.9") === "203.0.113.9" && network("::ffff:203.0.113.10") !== network("::ffff:203.0.113.9"),
   "a connection is its IPv4 address or its IPv6 /64");
+check(zeroBits("000fff") === 12 && zeroBits("8000") === 0 && zeroBits("0000") === 16 && zeroBits("01") === 7 && zeroBits("3") === 2,
+  "zero bits are counted from the top of the hash");
+check(zeroBits(createHash("sha256").update("deadfall-register\n2026-12-13\n5eed15a777").digest("hex")) === 22, "the shared work vector the app's self-test also checks has 22 zero bits");
+
+// The test asks for 8 bits of work instead of 22, so it doesn't spend minutes hashing.
+const BITS = 8;
+const sha = (s) => createHash("sha256").update(s).digest("hex");
+const proof = (day, work) => sha(`deadfall-register\n${day}\n${work}`);
+const solve = (day, enough = true) => {
+  for (let n = Math.floor(Math.random() * 2 ** 40); ; n++) { const w = n.toString(16); if ((zeroBits(proof(day, w)) >= BITS) === enough) return w; }
+};
+const utcDay = () => new Date().toISOString().slice(0, 10);
 
 execFileSync(wrangler, ["d1", "migrations", "apply", "deadfall-collector", "--local", "--persist-to", state], { stdio: "pipe", env: { ...process.env, CI: "1" } });
-const dev = spawn(wrangler, ["dev", "--local", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state, "--test-scheduled"], { stdio: "pipe" });
+const dev = spawn(wrangler, ["dev", "--local", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state, "--test-scheduled", "--var", `WORK_BITS:${BITS}`], { stdio: "pipe" });
 let log = "";
 dev.stdout.on("data", (d) => (log += d));
 dev.stderr.on("data", (d) => (log += d));
@@ -53,44 +65,98 @@ try {
   const before = (await call("/v1/stats", { ip: "198.51.100.97" })).json;
   check(before?.total === 0, "stats start at zero");
 
+  // Anonymous IDs: a Mac shows today's work and gets a random ID. Every ID handed out is kept here, to look for in storage.
+  const issued = [];
+  const register = async (ip, body = { v: 1, day: utcDay(), work: solve(utcDay()) }) => {
+    const r = await call("/v1/register", { ip, body });
+    if (r.status === 201) issued.push(r.json.id);
+    return r;
+  };
+  const idOf = async (ip) => { const r = await register(ip); if (r.status !== 201) throw new Error(`register from ${ip}: ${r.status} ${r.text}`); return r.json.id; };
+  const first = await register("198.51.100.1");
+  check(first.status === 201 && /^[0-9a-f]{32}$/.test(first.json?.id ?? ""), `a Mac that shows its work gets an anonymous ID (${first.status})`);
+  const [idRow] = sql("SELECT COUNT(*) AS n, MAX(h) AS h, MAX(since) AS since FROM installs");
+  check(idRow.n === 1 && idRow.h === sha(first.json.id) && idRow.since === utcDay(), `only the ID's hash and the day are kept (${JSON.stringify(idRow)})`);
+  const work = solve(utcDay());
+  const once = [(await register("198.51.100.30", { v: 1, day: utcDay(), work })).status, (await register("198.51.100.31", { v: 1, day: utcDay(), work })).status];
+  check(once[0] === 201 && once[1] === 400, `one piece of work buys one ID (${once})`);
+  const dayBefore = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+  const regBad = [
+    ["too little work", { v: 1, day: utcDay(), work: solve(utcDay(), false) }],
+    ["another day's work", { v: 1, day: dayBefore, work: solve(dayBefore) }],
+    ["an extra key", { v: 1, day: utcDay(), work: solve(utcDay()), serial: "C02XXXXX" }],
+    ["a nonce over 16 characters", { v: 1, day: utcDay(), work: "1".repeat(17) }],
+    ["an uppercase nonce", { v: 1, day: utcDay(), work: "ABC" }],
+    ["another version", { v: 2, day: utcDay(), work: solve(utcDay()) }],
+  ];
+  for (const [i, [what, body]] of regBad.entries()) {
+    const r = await register(`203.0.113.${100 + i}`, body);
+    check(r.status === 400, `registration rejects ${what} (${r.status})`);
+  }
+  const regs = [];
+  for (const ip of ["2001:db8:5:5::1", "2001:db8:5:5::2", "2001:db8:5:5:ffff::3", "2001:db8:5:5::4"]) regs.push((await register(ip)).status);
+  check(regs.slice(0, 3).every((s) => s === 201) && regs[3] === 429, `one connection gets three new IDs a day, an IPv6 /64 being one connection (${regs})`);
+  sql(`INSERT INTO quota (day, h, n) VALUES ('${utcDay()}', 'ids', 5000) ON CONFLICT (day, h) DO UPDATE SET n = 5000`);
+  const full = (await register("198.51.100.40")).status;
+  check(full === 429, `past 5,000 new IDs in a day, no more are given out (${full})`);
+  sql("UPDATE quota SET n = 0 WHERE h = 'ids'");
+
   // What the test sends, so the expected totals are computed here, not copied from the Worker.
+  const report = (id, counts, tripwires) => ({ v: 2, id, app: "0.9.1", counts, ...(tripwires && { tripwires }) });
   const sent = [
-    { ip: "198.51.100.1", counts: { stealer: 2, malware: 1 }, tripwires: { wallet: 1, browser: 1 } },
+    { ip: "198.51.100.1", id: first.json.id, counts: { stealer: 2, malware: 1 }, tripwires: { wallet: 1, browser: 1 } },
     { ip: "198.51.100.2", counts: { ransomware: 1, stealer: 50 }, tripwires: { guarded: 3, wallet: 2 } },
     { ip: "198.51.100.3", counts: { tamper: 3 } },
     { ip: "2001:db8:1:2::1", counts: { dropper: 4 } },
     { ip: "2001:db8:1:3::1", counts: { miner: 2 } },
   ];
-  for (const { ip, counts, tripwires } of sent)
-    check((await call("/v1/catches", { ip, body: { v: 1, app: "0.9.0", counts, ...(tripwires && { tripwires }) } })).json?.counted === true, `first report from ${ip} counts`);
-  const again = await call("/v1/catches", { ip: sent[0].ip, body: { v: 1, app: "0.9.0", counts: { miner: 9 } } });
-  check(again.status === 200 && again.json?.counted === false, "a second report from the same connection on the same day doesn't count");
-  const sameNet = await call("/v1/catches", { ip: "2001:db8:1:2:ffff::9", body: { v: 1, app: "0.9.0", counts: { miner: 9 } } });
-  check(sameNet.json?.counted === false, "another address in the same IPv6 /64 doesn't count again");
+  for (const s of sent) {
+    s.id ??= await idOf(s.ip);
+    check((await call("/v1/catches", { ip: s.ip, body: report(s.id, s.counts, s.tripwires) })).json?.counted === true, `first report from ${s.ip} counts`);
+  }
+  const again = await call("/v1/catches", { ip: "198.51.100.9", body: report(sent[0].id, { miner: 9 }) });
+  check(again.status === 200 && again.json?.counted === false, "a second report with the same ID on the same day doesn't count, from any connection");
+  const home = [];
+  for (let i = 0; i < 6; i++) {
+    const r = await call("/v1/catches", { ip: "198.51.100.77", body: report(await idOf(`198.51.100.${50 + i}`), { spyware: 1 }) });
+    home.push(r.json?.counted ? "counted" : r.status);
+  }
+  check(home.slice(0, 5).every((s) => s === "counted") && home[5] === 429, `five Macs behind one connection count, a sixth waits for tomorrow (${home})`);
+  sent.push({ ip: "198.51.100.77", counts: { spyware: 5 } });
+  const old = await call("/v1/catches", { ip: "198.51.100.60", body: { v: 1, app: "0.9.0", counts: { stealer: 1 } } });
+  check(old.status === 400, `a report without an ID, as Deadfall 0.9.0 sent, is turned away (${old.status})`);
+  const stranger = await call("/v1/catches", { ip: "198.51.100.61", body: report("0".repeat(32), { stealer: 1 }) });
+  check(stranger.status === 403, `an ID the collector never gave out is turned away (${stranger.status})`);
 
+  const id = sent[2].id, r2 = (o) => JSON.stringify({ v: 2, id, app: "0.9.0", ...o });
   const bad = [
     ["not JSON", "{oops"],
-    ["wrong version", JSON.stringify({ v: 2, app: "0.9.0", counts: { stealer: 1 } })],
-    ["extra key", JSON.stringify({ v: 1, app: "0.9.0", counts: { stealer: 1 }, user: "x" })],
-    ["unknown kind", JSON.stringify({ v: 1, app: "0.9.0", counts: { keylogger: 1 } })],
-    ["count over 50", JSON.stringify({ v: 1, app: "0.9.0", counts: { stealer: 51 } })],
-    ["zero count", JSON.stringify({ v: 1, app: "0.9.0", counts: { stealer: 0 } })],
-    ["fractional count", JSON.stringify({ v: 1, app: "0.9.0", counts: { stealer: 1.5 } })],
-    ["empty counts", JSON.stringify({ v: 1, app: "0.9.0", counts: {} })],
-    ["bad version string", JSON.stringify({ v: 1, app: "0.9.0; rm", counts: { stealer: 1 } })],
-    ["__proto__ key", '{"v":1,"app":"0.9.0","counts":{"__proto__":1}}'],
-    ["an unknown tripwire type", JSON.stringify({ v: 1, app: "0.9.0", counts: { stealer: 1 }, tripwires: { keychain: 1 } })],
-    ["empty tripwires", JSON.stringify({ v: 1, app: "0.9.0", counts: { stealer: 1 }, tripwires: {} })],
-    ["a tripwire count over 50", JSON.stringify({ v: 1, app: "0.9.0", counts: { stealer: 1 }, tripwires: { wallet: 51 } })],
-    ["a threat kind used as a tripwire type", JSON.stringify({ v: 1, app: "0.9.0", counts: { stealer: 1 }, tripwires: { stealer: 1 } })],
-    ["a tripwire type used as a threat kind", JSON.stringify({ v: 1, app: "0.9.0", counts: { wallet: 1 } })],
-    ["a stored-name smuggled in", JSON.stringify({ v: 1, app: "0.9.0", counts: { "trip.wallet": 1 } })],
+    ["wrong version", JSON.stringify({ v: 3, id, app: "0.9.0", counts: { stealer: 1 } })],
+    ["extra key", r2({ counts: { stealer: 1 }, user: "x" })],
+    ["a malformed ID", JSON.stringify({ v: 2, id: "XYZ", app: "0.9.0", counts: { stealer: 1 } })],
+    ["an ID that's a number", JSON.stringify({ v: 2, id: 12345, app: "0.9.0", counts: { stealer: 1 } })],
+    ["unknown kind", r2({ counts: { keylogger: 1 } })],
+    ["count over 50", r2({ counts: { stealer: 51 } })],
+    ["10,000,000 stealers", r2({ counts: { stealer: 10000000 } })],
+    ["zero count", r2({ counts: { stealer: 0 } })],
+    ["fractional count", r2({ counts: { stealer: 1.5 } })],
+    ["empty counts", r2({ counts: {} })],
+    ["bad version string", JSON.stringify({ v: 2, id, app: "0.9.0; rm", counts: { stealer: 1 } })],
+    ["__proto__ key", `{"v":2,"id":"${id}","app":"0.9.0","counts":{"__proto__":1}}`],
+    ["an unknown tripwire type", r2({ counts: { stealer: 1 }, tripwires: { keychain: 1 } })],
+    ["empty tripwires", r2({ counts: { stealer: 1 }, tripwires: {} })],
+    ["a tripwire count over 50", r2({ counts: { stealer: 50 }, tripwires: { wallet: 51 } })],
+    ["more tripwires than stealer catches", r2({ counts: { stealer: 2, malware: 9 }, tripwires: { wallet: 2, browser: 1 } })],
+    ["tripwires without a stealer catch", r2({ counts: { malware: 3 }, tripwires: { wallet: 1 } })],
+    ["a threat kind used as a tripwire type", r2({ counts: { stealer: 1 }, tripwires: { stealer: 1 } })],
+    ["a tripwire type used as a threat kind", r2({ counts: { wallet: 1 } })],
+    ["a stored-name smuggled in", r2({ counts: { "trip.wallet": 1 } })],
   ];
   for (const [i, [what, raw]] of bad.entries()) {
     const r = await call("/v1/catches", { ip: `203.0.113.${i + 1}`, raw });
     check(r.status === 400, `threat counts reject ${what} (${r.status})`);
   }
-  const big = await call("/v1/catches", { ip: "203.0.113.50", raw: JSON.stringify({ v: 1, app: "0.9.0", counts: { stealer: 1 }, pad: "x".repeat(3000) }) });
+  const big = await call("/v1/catches", { ip: "203.0.113.50", raw: r2({ counts: { stealer: 1 }, pad: "x".repeat(3000) }) });
   check(big.status === 413, `threat counts reject an oversized body (${big.status})`);
 
   const c1 = await call("/v1/crash", { ip: "192.0.2.1", body: crashReport() });
@@ -170,6 +236,7 @@ try {
   // The test's connections came from these documentation ranges (127.0.0.1 is only the local server's own address).
   const ips = ["198.51.100.", "203.0.113.", "192.0.2.", "2001:db8", "2001:0db8"].filter((ip) => stored.includes(ip));
   check(ips.length === 0, `no IP address is stored (${ips.join(", ") || "none found"})`);
+  check(issued.length >= 14 && issued.every((i) => !stored.includes(i)), `no anonymous ID is stored as itself (${issued.length} handed out)`);
 
   // The salt: never in D1 (its Time Travel keeps history), only in KV, set to expire just after the day ends.
   const tables = sql("SELECT name FROM sqlite_master WHERE type = 'table'").map((r) => r.name);
@@ -190,10 +257,16 @@ try {
   check(!seenH.some((h) => crashH.has(createHash("sha256").update("crash:" + h).digest("hex"))),
     "nor by hashing a count's hash, as the crash hash once was");
 
-  sql("UPDATE seen SET day = '2000-01-01'; UPDATE crashseen SET day = '2000-01-01';");
+  const [{ ids }] = sql("SELECT COUNT(*) AS ids FROM installs");
+  sql(`UPDATE seen SET day = '2000-01-01'; UPDATE crashseen SET day = '2000-01-01'; UPDATE quota SET day = '2000-01-01'; UPDATE installs SET since = '2000-01-01' WHERE h = '${sha(sent[1].id)}';`);
   await fetch(base + "/__scheduled");
-  const [left] = sql("SELECT (SELECT COUNT(*) FROM seen) AS seen, (SELECT COUNT(*) FROM crashseen) AS crashseen, (SELECT SUM(n) FROM daily) AS tallies");
-  check(left.seen === 0 && left.crashseen === 0 && left.tallies === wantTotal + wantTripTotal, `a past day's connection hashes are deleted, tallies kept (${JSON.stringify(left)})`);
+  const [left] = sql("SELECT (SELECT COUNT(*) FROM seen) AS seen, (SELECT COUNT(*) FROM crashseen) AS crashseen, (SELECT COUNT(*) FROM quota) AS quota, (SELECT COUNT(*) FROM installs) AS ids, (SELECT SUM(n) FROM daily) AS tallies");
+  check(left.seen === 0 && left.crashseen === 0 && left.quota === 0 && left.tallies === wantTotal + wantTripTotal, `a past day's connection hashes and allowances are deleted, tallies kept (${JSON.stringify(left)})`);
+  const expired = await call("/v1/catches", { ip: "198.51.100.62", body: { v: 2, id: sent[1].id, app: "0.9.1", counts: { stealer: 1 } } });
+  check(left.ids === ids - 1 && expired.status === 403, `an ID a year old is deleted, and its Mac must get a new one (${ids} → ${left.ids}, ${expired.status})`);
+  check((await call("/v1/catches", { ip: "198.51.100.63", body: { v: 2, id: sent[2].id, app: "0.9.1", counts: { tamper: 1 } } })).json?.counted === true,
+    "a new day: the same ID counts again");
+  sql(`UPDATE daily SET n = n - 1 WHERE kind = 'tamper' AND day = '${utcDay()}'`);   // take it back out: the totals below don't include it
 
   // The hourly rebuild reads only today's rows; everything older comes from a base built once a day.
   sql(`INSERT INTO daily (day, country, kind, n) VALUES ('${yesterday}', 'DE', 'stealer', 7), ('${yesterday}', 'DE', 'trip.wallet', 2), ('2000-01-01', 'FR', 'malware', 11)`);

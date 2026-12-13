@@ -10,6 +10,15 @@ const PRINTABLE = /^[\x20-\x7E]+$/;
 const MAX_SIGNATURES = 2000;
 // A launch sends at most five crash reports; more than this from one connection in a day is someone else.
 const CRASHES_PER_DAY = 5;
+// An anonymous ID costs its Mac about a second of work, once: nothing for a Mac, a lot for someone minting thousands.
+const WORK_BITS = 22;
+// New IDs a connection may get in a day (a few Macs behind one router), and new IDs in all.
+const IDS_PER_CONNECTION = 3, IDS_PER_DAY = 5000;
+// Macs counted from one connection in a day.
+const COUNTED_PER_CONNECTION = 5;
+// After a year a Mac quietly gets a new ID, so nothing ties its reports together for longer.
+const ID_DAYS = 365;
+const ID = /^[0-9a-f]{32}$/;
 
 const day = (offset = 0) => new Date(Date.now() - offset * 864e5).toISOString().slice(0, 10);
 const hex = (bytes) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -32,19 +41,38 @@ async function body(request, max) {
   try { return { value: JSON.parse(text) }; } catch { return { status: 400 }; }
 }
 
-// {"v":1,"app":"0.9.0","counts":{"stealer":2},"tripwires":{"wallet":1}}: known names only, each 1…50.
-// tripwires is optional, and a breakdown of catches already in counts, not extra ones.
+// {"v":2,"id":"…","app":"0.9.1","counts":{"stealer":2},"tripwires":{"wallet":1}}: known names only, each 1…50.
+// tripwires is optional, and a breakdown of stealer catches already in counts, so never more of them than that.
+// Version 1, without an ID, is turned away: anyone could send it from as many connections as they have.
 function counts(b) {
-  const keys = b && typeof b === "object" && Object.hasOwn(b, "tripwires") ? ["v", "app", "counts", "tripwires"] : ["v", "app", "counts"];
-  if (!hasExactly(b, keys) || b.v !== 1 || typeof b.app !== "string" || !VERSION.test(b.app)) return null;
+  const keys = b && typeof b === "object" && Object.hasOwn(b, "tripwires") ? ["v", "id", "app", "counts", "tripwires"] : ["v", "id", "app", "counts"];
+  if (!hasExactly(b, keys) || b.v !== 2 || typeof b.id !== "string" || !ID.test(b.id) || typeof b.app !== "string" || !VERSION.test(b.app)) return null;
   const tally = (o, names) => {
     if (o === null || typeof o !== "object" || Array.isArray(o)) return null;
     const e = Object.entries(o);
     return e.length >= 1 && e.length <= names.length && e.every(([k, n]) => names.includes(k) && Number.isInteger(n) && n >= 1 && n <= 50) ? e : null;
   };
   const kinds = tally(b.counts, KINDS);
-  const trips = keys.length === 4 ? tally(b.tripwires, TRIPS) : [];
-  return kinds && trips ? [...kinds, ...trips.map(([t, n]) => ["trip." + t, n])] : null;
+  const trips = keys.length === 5 ? tally(b.tripwires, TRIPS) : [];
+  if (!kinds || !trips) return null;
+  const stealers = Object.hasOwn(b.counts, "stealer") ? b.counts.stealer : 0;
+  if (trips.reduce((a, [, n]) => a + n, 0) > stealers) return null;
+  return [...kinds, ...trips.map(([t, n]) => ["trip." + t, n])];
+}
+
+// {"v":1,"day":"2026-12-13","work":"1f3a…"}: today, and a nonce whose hash with it starts with WORK_BITS zero bits.
+function registration(b) {
+  return hasExactly(b, ["v", "day", "work"]) && b.v === 1 && typeof b.day === "string" && typeof b.work === "string" && /^[0-9a-f]{1,16}$/.test(b.work);
+}
+
+export function zeroBits(hexDigest) {
+  let n = 0;
+  for (const c of hexDigest) {
+    const v = parseInt(c, 16);
+    if (v) return n + Math.clz32(v) - 28;
+    n += 4;
+  }
+  return n;
 }
 
 // A stripped crash report. No string may hold a path, and at least one frame must be Deadfall's own.
@@ -96,13 +124,41 @@ async function connection(request, env, today, kind = "") {
   return sha256((await saltFor(env, today)) + kind + network(request.headers.get("cf-connecting-ip") ?? ""));
 }
 
-async function postCatches(request, env, today, who) {
+// One more use of a capped daily allowance: false once it's used up.
+async function spend(env, today, h, max) {
+  const r = await env.DB.prepare("INSERT INTO quota (day, h, n) VALUES (?, ?, 1) ON CONFLICT (day, h) DO UPDATE SET n = n + 1 WHERE n < ?").bind(today, h, max).run();
+  return r.meta.changes > 0;
+}
+const enough = () => json({ error: "enough for today" }, 429, { "retry-after": "86400" });
+
+// A new anonymous ID, for a Mac that showed its work. Only the ID's hash and today's date are kept.
+async function postRegister(request, env, today) {
+  const { status, value } = await body(request, 256);
+  if (status) return json({ error: "bad request" }, status);
+  if (!registration(value)) return json({ error: "malformed" }, 400);
+  if (value.day !== today) return json({ error: "wrong day", today }, 400);
+  const proof = await sha256(`deadfall-register\n${value.day}\n${value.work}`);
+  if (zeroBits(proof) < (Number(env.WORK_BITS) || WORK_BITS)) return json({ error: "not enough work" }, 400);
+  // Each piece of work buys one ID.
+  if (!(await env.DB.prepare("INSERT OR IGNORE INTO seen (day, h) VALUES (?, ?)").bind(today, "work:" + proof).run()).meta.changes)
+    return json({ error: "work already used" }, 400);
+  if (!(await spend(env, today, await connection(request, env, today, "id:"), IDS_PER_CONNECTION))) return enough();
+  if (!(await spend(env, today, "ids", IDS_PER_DAY))) return enough();
+  const id = hex(crypto.getRandomValues(new Uint8Array(16)));
+  await env.DB.prepare("INSERT INTO installs (h, since) VALUES (?, ?)").bind(await sha256(id), today).run();
+  return json({ id }, 201);
+}
+
+async function postCatches(request, env, today) {
   const { status, value } = await body(request, 2048);
   if (status) return json({ error: "bad request" }, status);
   const entries = counts(value);
   if (!entries) return json({ error: "malformed" }, 400);
+  if (!(await env.DB.prepare("SELECT 1 FROM installs WHERE h = ?").bind(await sha256(value.id)).first())) return json({ error: "unknown id" }, 403);
+  if (!(await spend(env, today, await connection(request, env, today, "counted:"), COUNTED_PER_CONNECTION))) return enough();
   const country = /^[A-Z][A-Z0-9]$/.test(request.cf?.country ?? "") ? request.cf.country : "XX";
-  const first = await env.DB.prepare("INSERT OR IGNORE INTO seen (day, h) VALUES (?, ?)").bind(today, who).run();
+  // Once a day per ID, marked under the day's salt: when the salt is gone, nobody can tell which days an ID reported.
+  const first = await env.DB.prepare("INSERT OR IGNORE INTO seen (day, h) VALUES (?, ?)").bind(today, await sha256((await saltFor(env, today)) + "install:" + value.id)).run();
   if (!first.meta.changes) return json({ counted: false });
   await env.DB.batch(entries.map(([kind, n]) =>
     env.DB.prepare("INSERT INTO daily (day, country, kind, n) VALUES (?, ?, ?, ?) ON CONFLICT (day, country, kind) DO UPDATE SET n = n + excluded.n")
@@ -227,6 +283,7 @@ const served = (name) => async (request, env) => {
 };
 
 const routes = {
+  "POST /v1/register": postRegister,
   "POST /v1/catches": postCatches,
   "POST /v1/crash": postCrash,
   "GET /v1/stats": served("stats"),
@@ -241,22 +298,23 @@ export default {
     if (!handler) return json({ error: "not found" }, 404);
     try {
       const today = day();
-      const who = await connection(request, env, today);
-      if (!(await env.LIMIT.limit({ key: who })).success) return json({ error: "slow down" }, 429, { "retry-after": "60" });
-      return await handler(request, env, today, who);
+      if (!(await env.LIMIT.limit({ key: await connection(request, env, today) })).success) return json({ error: "slow down" }, 429, { "retry-after": "60" });
+      return await handler(request, env, today);
     } catch {
       return json({ error: "server error" }, 500);
     }
   },
 
   // Hourly: make tomorrow's salt, delete connection hashes from days that have ended (their salt is already gone from
-  // KV), then rebuild what the GETs serve.
+  // KV) and IDs a year old, then rebuild what the GETs serve.
   async scheduled(controller, env) {
     const today = day();
     await makeSalt(env, day(-1));
     await env.DB.batch([
       env.DB.prepare("DELETE FROM seen WHERE day < ?").bind(today),
       env.DB.prepare("DELETE FROM crashseen WHERE day < ?").bind(today),
+      env.DB.prepare("DELETE FROM quota WHERE day < ?").bind(today),
+      env.DB.prepare("DELETE FROM installs WHERE since < ?").bind(day(ID_DAYS)),
     ]);
     await snapshot(env);
   },

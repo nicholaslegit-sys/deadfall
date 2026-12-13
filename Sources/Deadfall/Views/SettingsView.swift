@@ -532,12 +532,12 @@ private struct PrivacySettings: View {
                         SentText(String(decoding: now, as: UTF8.self))
                     } else {
                         Text("Nothing now. On a day Deadfall catches something, it sends this, with its own numbers:").font(.caption).foregroundStyle(.secondary)
-                        SentText(String(decoding: Telemetry.countsReport(["stealer": 2, "malware": 1], tripwires: ["wallet": 1, "browser": 1], app: Telemetry.version) ?? Data(), as: UTF8.self))
+                        SentText(String(decoding: Telemetry.countsReport(["stealer": 2, "malware": 1], tripwires: ["wallet": 1, "browser": 1], app: Telemetry.version, id: t.installID ?? "3f9c0e1a7b2d4c6e8f0a1b2c3d4e5f60") ?? Data(), as: UTF8.self))
                     }
                 }
                 Link("See the threat map", destination: URL(string: "https://nicholaslegit-sys.github.io/deadfall/")!)
             } footer: {
-                Text("At most once a day: how many threats Deadfall caught of each kind, which kinds of tripwire they sprang, and its version. No file names, paths, hashes, program names, times or anything that identifies you or this Mac.")
+                Text("At most once a day: how many threats Deadfall caught of each kind, which kinds of tripwire they sprang, its version, and the anonymous ID the collector gave it so each Mac counts once. No file names, paths, hashes, program names, times or anything about you. The ID is random, forgotten when you switch this off, and replaced after a year.")
                     .foregroundStyle(.secondary)
             }
             Section {

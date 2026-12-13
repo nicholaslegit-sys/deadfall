@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 
 /// Threat counts and crash reports, both off until you switch them on in Settings › Privacy. docs/privacy.md is the
@@ -63,9 +64,16 @@ final class Telemetry {
     var shareCounts: Bool {
         didSet {
             defaults.set(shareCounts, forKey: "shareThreatCounts")
-            if !shareCounts { counts = [:]; tripped = [:]; counted = []; defaults.removeObject(forKey: "countedThreats") }    // off: nothing kept for later
+            if !shareCounts { counts = [:]; tripped = [:]; counted = []; defaults.removeObject(forKey: "countedThreats"); installID = nil }    // off: nothing kept, the ID included
+            else { Task { await register() } }
         }
     }
+    /// Your anonymous ID with the collector: random, handed out by it when sharing goes on, forgotten when it goes off, and
+    /// replaced after a year. It lets the collector count each Mac once a day and turn away reports from Macs it never met.
+    @ObservationIgnored private(set) var installID: String? {
+        didSet { defaults.set(installID, forKey: "collectorID") }
+    }
+    @ObservationIgnored private var registering = false
     var sendCrashes: Bool {
         didSet { defaults.set(sendCrashes, forKey: "sendCrashReports") }
     }
@@ -96,6 +104,7 @@ final class Telemetry {
         tripped = defaults.dictionary(forKey: "tripwireCounts") as? [String: Int] ?? [:]
         counted = defaults.stringArray(forKey: "countedThreats") ?? []
         tried = defaults.string(forKey: "threatCountsSent")
+        installID = defaults.string(forKey: "collectorID").flatMap { Self.plainID($0) ? $0 : nil }
         handled = defaults.stringArray(forKey: "crashReportsHandled") ?? []
     }
 
@@ -106,6 +115,12 @@ final class Telemetry {
     }
     nonisolated static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
     nonisolated static func plainVersion(_ v: String) -> Bool { v.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil }
+    nonisolated static func plainID(_ id: String) -> Bool { id.range(of: #"^[0-9a-f]{32}$"#, options: .regularExpression) != nil }
+    nonisolated static func utcDay(_ date: Date) -> String {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withFullDate]                     // in UTC
+        return f.string(from: date)
+    }
 
     // MARK: Threat counts
 
@@ -137,29 +152,67 @@ final class Telemetry {
     /// rest of a drill run from the app.
     nonisolated static func drill(_ s: String) -> Bool { ["deadfall-drill", "Deadfall Drill", "local.deadfall.drill"].contains { s.contains($0) } }
 
-    /// The report that would go out now: nil while sharing is off or nothing was caught.
-    var countsToSend: Data? { shareCounts && available ? Self.countsReport(counts, tripwires: tripped, app: Self.version) : nil }
+    /// The report that would go out now: nil while sharing is off, nothing was caught or there's no ID yet.
+    var countsToSend: Data? { shareCounts && available ? installID.flatMap { Self.countsReport(counts, tripwires: tripped, app: Self.version, id: $0) } : nil }
 
-    /// `{"v":1,"app":…,"counts":{…}}`, plus `"tripwires":{…}` when one was sprung, and nothing else: the nine kinds and
-    /// six tripwires, each 1 to 50. nil when there's nothing to say.
-    nonisolated static func countsReport(_ counts: [String: Int], tripwires: [String: Int] = [:], app: String) -> Data? {
+    /// `{"v":2,"id":…,"app":…,"counts":{…}}`, plus `"tripwires":{…}` when one was sprung, and nothing else: the nine kinds
+    /// and six tripwires, each 1 to 50. Tripwires are stealer catches, so past 50 of them in a day, when the capped
+    /// numbers no longer add up, the breakdown is left out. nil when there's nothing to say.
+    nonisolated static func countsReport(_ counts: [String: Int], tripwires: [String: Int] = [:], app: String, id: String) -> Data? {
         func capped(_ d: [String: Int], _ keys: Set<String>) -> [String: Int] { d.filter { keys.contains($0.key) && $0.value > 0 }.mapValues { min($0, 50) } }
-        let c = capped(counts, Set(Kind.allCases.map(\.rawValue))), t = capped(tripwires, tripwireKinds)
-        guard !c.isEmpty, plainVersion(app) else { return nil }
-        return json(t.isEmpty ? ["v": 1, "app": app, "counts": c] : ["v": 1, "app": app, "counts": c, "tripwires": t])
+        let c = capped(counts, Set(Kind.allCases.map(\.rawValue)))
+        var t = capped(tripwires, tripwireKinds)
+        if t.values.reduce(0, +) > c["stealer", default: 0] { t = [:] }
+        guard !c.isEmpty, plainVersion(app), plainID(id) else { return nil }
+        var report: [String: Any] = ["v": 2, "id": id, "app": app, "counts": c]
+        if !t.isEmpty { report["tripwires"] = t }
+        return json(report)
+    }
+
+    /// Gets an ID from the collector, paying for it with a few seconds of work it checks in microseconds. If that doesn't
+    /// get through, the next day's report tries again.
+    func register(now: Date = .now) async {
+        guard shareCounts, available, installID == nil, !registering else { return }
+        registering = true
+        defer { registering = false }
+        let day = Self.utcDay(now)
+        let work = await Task.detached(priority: .utility) { Self.work(day) }.value
+        guard let body = Self.json(["v": 1, "day": day, "work": work]), let r = await post("v1/register", body), r.status == 201,
+              let id = (try? JSONSerialization.jsonObject(with: r.data) as? [String: Any])?["id"] as? String, Self.plainID(id),
+              shareCounts else { return }                     // switched off meanwhile: not kept
+        installID = id
+    }
+
+    /// A nonce the collector takes as work: the SHA-256 of "deadfall-register", the day and it, a line each, starts with
+    /// `bits` zero bits. About four million tries at 22, from a random start so no two Macs bring the same one.
+    nonisolated static func work(_ day: String, bits: Int = 22) -> String {
+        var n = UInt64.random(in: 0...(1 << 60))
+        while true {
+            let w = String(n, radix: 16)
+            if zeroBits(SHA256.hash(data: Data("deadfall-register\n\(day)\n\(w)".utf8))) >= bits { return w }
+            n += 1
+        }
+    }
+
+    nonisolated static func zeroBits<D: Sequence>(_ bytes: D) -> Int where D.Element == UInt8 {
+        var n = 0
+        for b in bytes { if b != 0 { return n + b.leadingZeroBitCount }; n += 8 }
+        return n
     }
 
     /// Sends what was caught: at most once a UTC day, and only with sharing on. Taken or refused for good, it's cleared;
     /// rate-limited, a server error or no answer, it waits for tomorrow. Never retried sooner.
     func sendCounts(now: Date = .now) async {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withFullDate]                     // in UTC
-        let day = f.string(from: now)
-        guard tried != day, let body = countsToSend else { return }
+        let day = Self.utcDay(now)
+        guard tried != day, shareCounts, available, counts.values.contains(where: { $0 > 0 }) else { return }
         tried = day
         defaults.set(day, forKey: "threatCountsSent")
+        if installID == nil { await register(now: now) }      // made when sharing went on; again if that didn't get through or it expired
+        guard let body = countsToSend else { return }
         let sent = (counts, tripped)
-        guard Self.settled(await post("v1/catches", body), "threat counts") else { return }
+        let status = await post("v1/catches", body)?.status
+        if status == 403 { installID = nil }                  // a year old, or unknown to the collector: a new one next time, counts kept
+        guard Self.settled(status, "threat counts") else { return }
         func left(_ now: [String: Int], _ was: [String: Int]) -> [String: Int] {          // what came in meanwhile stays
             now.reduce(into: [:]) { l, c in if c.value > (was[c.key] ?? 0) { l[c.key] = c.value - (was[c.key] ?? 0) } }
         }
@@ -181,7 +234,7 @@ final class Telemetry {
         await look()
         if sendCrashes {
             for p in waiting.prefix(5) {
-                guard Self.settled(await post("v1/crash", Data(p.json.utf8)), "crash report") else { break }     // the next launch tries again
+                guard Self.settled(await post("v1/crash", Data(p.json.utf8))?.status, "crash report") else { break }     // the next launch tries again
                 settle(p)
             }
         } else {
@@ -193,7 +246,7 @@ final class Telemetry {
     func answer(_ p: CrashReports.Pending, send: Bool) async {
         asking = nil
         waiting.removeAll { $0.id == p.id }
-        let done = send ? Self.settled(await post("v1/crash", Data(p.json.utf8)), "crash report") : true
+        let done = send ? Self.settled(await post("v1/crash", Data(p.json.utf8))?.status, "crash report") : true
         if done { settle(p) }
         asking = waiting.first
     }
@@ -222,14 +275,15 @@ final class Telemetry {
         return req
     }
 
-    /// The HTTP status, or nil with no answer.
-    private func post(_ path: String, _ body: Data) async -> Int? {
+    /// The HTTP status and body, or nil with no answer.
+    private func post(_ path: String, _ body: Data) async -> (status: Int, data: Data)? {
         guard let collector else { return nil }
         var req = Self.request(collector.appending(path: path))
         req.httpMethod = "POST"
         req.httpBody = body
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        return ((try? await Self.session.data(for: req))?.1 as? HTTPURLResponse)?.statusCode
+        guard let r = try? await Self.session.data(for: req), let http = r.1 as? HTTPURLResponse else { return nil }
+        return (http.statusCode, r.0)
     }
 
     /// Done with it: taken (2xx), or refused for good (400, 413), which is logged once. Anything else: try later.

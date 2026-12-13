@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import ServiceManagement
 import Network
+import CryptoKit
 import UserNotifications
 
 @main
@@ -1508,17 +1509,29 @@ enum SelfTest {
         check(tripped == ["wallet": 1, "guarded": 2], "telemetry: every tripwire trip counts, by the bait sprung (\(tripped))")
         check(dropped, "telemetry: switching sharing off drops what was waiting")
         check(drillFree, "telemetry: the fire drill (its program or files, or within two minutes of a drill) and the EICAR test file never count")
-        let sample = Telemetry.countsReport(["stealer": 70, "malware": 1, "miner": 0, "bogus": 3], app: "0.9.0")
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        check(sample.map { Set($0.keys) } == ["v", "app", "counts"] && sample?["v"] as? Int == 1 && sample?["app"] as? String == "0.9.0"
-              && sample?["counts"] as? [String: Int] == ["stealer": 50, "malware": 1]
-              && Telemetry.countsReport([:], app: "0.9.0") == nil && Telemetry.countsReport(["miner": 0, "bogus": 2], app: "0.9.0") == nil,
-              "telemetry: a counts report holds v, app and counts only, the nine kinds, each 1 to 50, and is nothing when nothing was caught (\(String(describing: sample)))")
-        let tripSample = Telemetry.countsReport(["stealer": 2], tripwires: ["wallet": 1, "guarded": 70, "elsewhere": 2, "browser": 0], app: "0.9.0")
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
-        check(tripSample.map { Set($0.keys) } == ["v", "app", "counts", "tripwires"] && tripSample?["tripwires"] as? [String: Int] == ["wallet": 1, "guarded": 50]
-              && Telemetry.countsReport(["stealer": 1], tripwires: ["elsewhere": 1], app: "0.9.0").flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["tripwires"] == nil,
+        let anon = "3f9c0e1a7b2d4c6e8f0a1b2c3d4e5f60"
+        let read = { (d: Data?) in d.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } }
+        let sample = read(Telemetry.countsReport(["stealer": 70, "malware": 1, "miner": 0, "bogus": 3], app: "0.9.0", id: anon))
+        check(sample.map { Set($0.keys) } == ["v", "id", "app", "counts"] && sample?["v"] as? Int == 2 && sample?["id"] as? String == anon
+              && sample?["app"] as? String == "0.9.0" && sample?["counts"] as? [String: Int] == ["stealer": 50, "malware": 1]
+              && Telemetry.countsReport([:], app: "0.9.0", id: anon) == nil && Telemetry.countsReport(["miner": 0, "bogus": 2], app: "0.9.0", id: anon) == nil,
+              "telemetry: a counts report holds v, id, app and counts only, the nine kinds, each 1 to 50, and is nothing when nothing was caught (\(String(describing: sample)))")
+        check(["", "3F9C0E1A7B2D4C6E8F0A1B2C3D4E5F60", anon + "0", "3f9c0e1a7b2d4c6e8f0a1b2c3d4e5f6g", "../" + anon].allSatisfy { Telemetry.countsReport(["stealer": 1], app: "0.9.0", id: $0) == nil },
+              "telemetry: no report goes out with an ID that isn't 32 lowercase hex digits")
+        let tripSample = read(Telemetry.countsReport(["stealer": 70], tripwires: ["guarded": 70, "elsewhere": 2, "browser": 0], app: "0.9.0", id: anon))
+        check(tripSample.map { Set($0.keys) } == ["v", "id", "app", "counts", "tripwires"] && tripSample?["tripwires"] as? [String: Int] == ["guarded": 50]
+              && read(Telemetry.countsReport(["stealer": 1], tripwires: ["elsewhere": 1], app: "0.9.0", id: anon))?["tripwires"] == nil,
               "telemetry: tripwires go out only when one was sprung, the six kinds, each 1 to 50 (\(String(describing: tripSample)))")
+        check(read(Telemetry.countsReport(["stealer": 2, "malware": 9], tripwires: ["wallet": 2, "browser": 1], app: "0.9.0", id: anon)).map { Set($0.keys) } == ["v", "id", "app", "counts"]
+              && read(Telemetry.countsReport(["stealer": 50], tripwires: ["wallet": 50, "guarded": 1], app: "0.9.0", id: anon))?["tripwires"] == nil
+              && read(Telemetry.countsReport(["stealer": 3], tripwires: ["wallet": 2, "browser": 1], app: "0.9.0", id: anon))?["tripwires"] as? [String: Int] == ["wallet": 2, "browser": 1],
+              "telemetry: never more tripwires than stealer catches, which the collector turns away: the breakdown is left out instead")
+        // The work for an ID, hashed exactly as the collector does: this nonce was found by collector/test's code.
+        let proof = { (day: String, w: String) in Telemetry.zeroBits(SHA256.hash(data: Data("deadfall-register\n\(day)\n\(w)".utf8))) }
+        let w12 = Telemetry.work("2026-12-13", bits: 12)
+        check(proof("2026-12-13", "5eed15a777") == 22 && proof("2026-12-13", w12) >= 12 && w12.range(of: #"^[0-9a-f]{1,16}$"#, options: .regularExpression) != nil
+              && Telemetry.zeroBits([0, 0, 0x0f] as [UInt8]) == 20 && Telemetry.zeroBits([0x80] as [UInt8]) == 0 && Telemetry.zeroBits([0x01, 0] as [UInt8]) == 7,
+              "telemetry: the work for an anonymous ID is what the collector checks (\(w12))")
         let yours = Decoy(id: "custom-selftest", label: "t", symbol: "x", group: "Your bait", relativePath: "/tmp/deadfall-selftest-bait", content: .secrets)
         check(Decoy.catalog.allSatisfy { Telemetry.tripwire("decoy", target: $0.path, custom: [yours]).map(Telemetry.tripwireKinds.contains) == true }
               && Telemetry.tripwire("decoy", target: yours.path, custom: [yours]) == "custom"
