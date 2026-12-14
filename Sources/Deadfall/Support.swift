@@ -76,10 +76,11 @@ func shAsync(_ exe: String, _ args: [String] = []) async -> ShellResult {
 func shellQuote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
 
 /// Runs a shell script as root. macOS shows its own password dialog; Deadfall never sees the password.
-func runAsAdmin(_ lines: [String]) async -> ShellResult {
-    let script = lines.joined(separator: "; ")
-    let escaped = script.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-    return await shAsync("/usr/bin/osascript", ["-e", "do shell script \"\(escaped)\" with administrator privileges"])
+/// `prompt` is said in macOS's password dialog, above the password.
+func runAsAdmin(_ lines: [String], prompt: String? = nil) async -> ShellResult {
+    func quoted(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
+    let asking = prompt.map { " with prompt " + quoted($0) } ?? ""
+    return await shAsync("/usr/bin/osascript", ["-e", "do shell script \(quoted(lines.joined(separator: "; "))) with administrator privileges" + asking])
 }
 
 // MARK: - API keys live in the login keychain, never on disk

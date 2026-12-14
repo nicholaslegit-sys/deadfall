@@ -268,8 +268,10 @@ private struct TripwireSettings: View {
                 AppRow(app: a) { p.tripwire.trusted.removeAll { $0 == a } }
             }
             Button("Add an app…") {
-                if let a = pickApp() { if !p.tripwire.trusted.contains(a) { p.tripwire.trusted.append(a) } }
-                else if pickedBroken { problem = "That app's signature is broken, so Deadfall can't tell it apart from a tampered copy." }
+                // Trust lets an app read your decoys and guarded files: it asks for you every time, as trusting from a catch does.
+                if let a = pickApp() {
+                    if !p.tripwire.trusted.contains(a) { Task { if await p.lock.unlock("trust \(a.name)", always: true) { p.tripwire.trusted.append(a) } } }
+                } else if pickedBroken { problem = "That app's signature is broken, so Deadfall can't tell it apart from a tampered copy." }
             }
         } header: {
             Text("Trusted apps")
@@ -315,8 +317,10 @@ private struct AppRow: View {
             Image(nsImage: NSWorkspace.shared.icon(forFile: app.path)).resizable().frame(width: 24, height: 24)
             VStack(alignment: .leading, spacing: 2) {
                 Text(app.name)
-                Text(app.pinned ? "Signed by developer \(app.team)" : "No developer signature: trusted by its location only")
-                    .font(.caption).foregroundStyle(app.pinned ? Color.secondary : Palette.ink)
+                Text(app.pinned ? "Signed by developer \(app.team)"
+                     : app.hashed ? "No developer signature: trusted as it is now, so an update needs trusting again"
+                     : "No developer signature: trusted by its location only")
+                    .font(.caption).foregroundStyle(app.pinned || app.hashed ? Color.secondary : Palette.ink)
             }
             Spacer()
             Button("Remove", action: remove).controlSize(.small)
@@ -626,7 +630,7 @@ private struct AppsSettings: View {
                     }
                     HStack {
                         Button(Secrets.get("telegram") == nil ? "Open BotFather" : "Open @\(i.telegramBot) in Telegram") {
-                            NSWorkspace.shared.open(URL(string: "tg://resolve?domain=" + (Secrets.get("telegram") == nil ? "BotFather" : i.telegramBot))!)
+                            if let url = Secrets.get("telegram") == nil ? URL(string: "tg://resolve?domain=BotFather") : i.telegramLink { NSWorkspace.shared.open(url) }
                         }
                         Spacer()
                         if telegramBusy { ProgressView().controlSize(.small) }

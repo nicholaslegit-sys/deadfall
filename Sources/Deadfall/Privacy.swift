@@ -57,7 +57,10 @@ final class Privacy {
 
     private func watcher(_ pid: pid_t) -> Watcher {
         let path = processPath(pid)
-        let sig = signatures[path] ?? { let s = path.isEmpty ? .unsigned : signature(of: URL(fileURLWithPath: path)); signatures[path] = s; return s }()
+        // By the file, not only its path: a program replaced at the same path is read again.
+        var st = stat()
+        let key = stat(path, &st) == 0 ? "\(path) \(st.st_ino) \(st.st_mtimespec.tv_sec).\(st.st_mtimespec.tv_nsec)" : path
+        let sig = signatures[key] ?? { let s = path.isEmpty ? .unsigned : signature(of: URL(fileURLWithPath: path)); signatures[key] = s; return s }()
         return Watcher(pid: pid, path: path, signature: sig.label, trusted: sig.trusted)
     }
 

@@ -76,7 +76,11 @@ final class FakeInternet: @unchecked Sendable {
 
     // MARK: Serving
 
+    /// Connections at once, each holding up to maxRequest: a caged app opening thousands can't fill Deadfall's memory.
+    static let maxConnections = 64
+
     private func serve(_ c: NWConnection) {
+        guard live.count < Self.maxConnections else { return c.cancel() }
         track(c)
         read(c, Data())
     }
@@ -98,7 +102,8 @@ final class FakeInternet: @unchecked Sendable {
             var buf = soFar
             if let data { buf.append(data) }
             if let r = Self.parse(buf) { answer(c, r) }
-            else if done || error != nil || buf.count > Self.maxRequest { c.cancel() }
+            // Headers that never end are no request: 64 KB is far more than any real one.
+            else if done || error != nil || buf.count > Self.maxRequest || (buf.count > 65_536 && buf.range(of: Data("\r\n\r\n".utf8)) == nil) { c.cancel() }
             else { read(c, buf) }
         }
     }

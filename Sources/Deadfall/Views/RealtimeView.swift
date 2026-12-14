@@ -36,6 +36,7 @@ struct RealtimeView: View {
     @Environment(AppModel.self) private var model
     @State private var confirmingOff = false
     @State private var story: Incident?
+    @State private var quarantineProblem: String?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -155,8 +156,9 @@ struct RealtimeView: View {
             .toggleStyle(.switch)
         ForEach(p.downloadFindings) { f in
             FindingRow(finding: f, quarantine: {
-                try? model.quarantine.add(f)
-                p.downloadFindings.removeAll { $0.id == f.id }
+                // Gone from the list only once it's really in quarantine.
+                do { try model.quarantine.add(f); p.downloadFindings.removeAll { $0.id == f.id }; quarantineProblem = nil }
+                catch { quarantineProblem = error.localizedDescription }
             }, ignore: {
                 SettingsLock.shared.guarded("ignore a finding") {
                     model.scanner.ignore(f)
@@ -164,6 +166,7 @@ struct RealtimeView: View {
                 }
             })
         }
+        if let quarantineProblem { Text(quarantineProblem).foregroundStyle(Palette.rust).fixedSize(horizontal: false, vertical: true) }
     }
 
     @ViewBuilder private var miners: some View {

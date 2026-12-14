@@ -47,6 +47,8 @@ let fileEvents: Set<String> = ["open", "close", "rename", "unlink", "truncate", 
 struct Allow {
     let path: String
     let team: String
+    /// For code with no developer: the code hashes it was trusted as. Empty in settings from before they were kept.
+    let code: Set<String>
     /// Only an absolute app bundle or a real file. "/" or a path with ".." in it would trust every program below it,
     /// so it matches nothing: the settings it comes from live in UserDefaults, which any program running as you can rewrite.
     init(_ d: [String: Any]) {
@@ -56,12 +58,14 @@ struct Allow {
             && (p.hasSuffix(".app") || (stat(p, &st) == 0 && st.st_mode & S_IFMT == S_IFREG))
         path = ok ? p : ""
         team = d["team"] as? String ?? ""
+        code = Set((d["code"] as? [String] ?? []).map { $0.lowercased() }.filter { $0.count == 40 && $0.allSatisfy(\.isHexDigit) })
     }
     /// The path half alone, so a caller can skip reading a signature for a program this can't be.
     func covers(_ exe: String) -> Bool { !path.isEmpty && (exe == path || exe.hasPrefix(path.hasSuffix("/") ? path : path + "/")) }
     func matches(_ p: Proc) -> Bool {
         guard covers(p.exe) else { return false }
-        return team.isEmpty || (team == "*" ? !p.teamID.isEmpty : team == p.teamID)
+        if team.isEmpty { return code.isEmpty || code.contains(p.cdhash) }
+        return team == "*" ? !p.teamID.isEmpty : team == p.teamID
     }
 }
 
@@ -159,8 +163,8 @@ struct Proc {
         tty = d["tty"] is [String: Any]
         start = startTime(d["start_time"])
     }
-    init(pid: Int32, exe: String, teamID: String = "", platform: Bool = false) {
-        self.pid = pid; self.exe = exe; self.teamID = teamID; self.platform = platform
+    init(pid: Int32, exe: String, teamID: String = "", platform: Bool = false, cdhash: String = "") {
+        self.pid = pid; self.exe = exe; self.teamID = teamID; self.platform = platform; self.cdhash = cdhash
     }
     var name: String { (exe as NSString).lastPathComponent }
 }
@@ -2441,6 +2445,12 @@ func selftest() -> Never {
                  "trusting a folder, a relative path or a missing file trusts nothing")
     precondition(Allow(["path": "/Applications/Backup.app"]).matches(Proc(pid: 9, exe: "/Applications/Backup.app/Contents/MacOS/b"))
                  && Allow(["path": selfExe]).matches(Proc(pid: 9, exe: selfExe)), "an app or a real program can be trusted")
+    let wasHash = String(repeating: "ab", count: 20), swapHash = String(repeating: "cd", count: 20)
+    let pinnedApp = Allow(["path": "/Applications/U.app", "team": "", "code": [wasHash.uppercased()]])
+    precondition(pinnedApp.matches(Proc(pid: 9, exe: "/Applications/U.app/Contents/MacOS/u", cdhash: wasHash))
+                 && !pinnedApp.matches(Proc(pid: 9, exe: "/Applications/U.app/Contents/MacOS/u", cdhash: swapHash))
+                 && !pinnedApp.matches(Proc(pid: 9, exe: "/Applications/U.app/Contents/MacOS/u")),
+                 "an app with no developer is trusted only as the code it was when you trusted it")
 
     // Self-protection: synthetic events only. Nothing here signals or freezes a process, or touches a real file.
     let app = "/Applications/Deadfall.app"

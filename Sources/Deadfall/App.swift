@@ -16,7 +16,8 @@ struct DeadfallApp: App {
         // The installer package's postinstall runs this as you, then runs what it prints as root.
         if CommandLine.arguments.contains("--install-script") {
             if let i = CommandLine.arguments.firstIndex(of: "--app"), i + 1 < CommandLine.arguments.count { Protection.appPath = CommandLine.arguments[i + 1] }
-            do { print(try Protection.installScript(Tripwire.inForce ?? .saved).joined(separator: "\n")); exit(0) }
+            // Root's copy if there is one. Else only the baits: what trusts or quiets is yours to set in Deadfall, not a file's.
+            do { print(try Protection.installScript(Tripwire.inForce ?? Tripwire.saved.baitOnly).joined(separator: "\n")); exit(0) }
             catch { FileHandle.standardError.write(Data((error.localizedDescription + "\n").utf8)); exit(1) }
         }
         _model = State(initialValue: AppModel())
@@ -509,7 +510,8 @@ enum SelfTest {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let stealer = dir.appending(path: "update.sh"), clean = dir.appending(path: "hello.sh")
-        let known = dir.appending(path: "payload.bin"), eicar = dir.appending(path: "eicar.com")
+        let known = dir.appending(path: "payload.bin"), eicar = dir.appending(path: "Music/eicar.com")      // a Music folder that isn't yours
+        try? FileManager.default.createDirectory(at: eicar.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? "osascript -e 'display dialog \"macOS needs your password\" default answer \"\" with hidden answer'\n".write(to: stealer, atomically: true, encoding: .utf8)
         try? "echo hello\n".write(to: clean, atomically: true, encoding: .utf8)
         try? Data([0xCF, 0xFA, 0xED, 0xFE] + Array("deadfall-selftest-\(UUID())".utf8)).write(to: known)
@@ -536,7 +538,7 @@ enum SelfTest {
         let byFile = Dictionary(grouping: first, by: \.fileName)
         check(byFile["update.sh"]?.contains { $0.name.contains("FakePasswordPrompt") } == true, "heuristic rule flags fake password prompt")
         check(byFile["payload.bin"]?.contains { $0.engine == "SelfTest" && $0.severity == .critical } == true, "hash database match")
-        check(byFile["eicar.com"]?.isEmpty == false, "EICAR test file detected")
+        check(byFile["eicar.com"]?.isEmpty == false, "EICAR test file detected, in a folder named Music that isn't your music library")
         check(byFile["hello.sh"] == nil, "clean script not flagged")
         let ruleHits = Set(first.filter { $0.engine.contains("Deadfall") || $0.engine.contains("YARA") || $0.engine.contains("XProtect") }.map(\.path)).count
         let ruleVersion = ThreatDB.compiledRules()?.version ?? 0
@@ -714,6 +716,18 @@ enum SelfTest {
               && Tor.event("Dec 10 02:00:01.000 [warn] Problem bootstrapping. Stuck at 5% (conn): Connecting to a relay. (Network is unreachable; NOROUTE)") == .stuck
               && Tor.event("Dec 10 01:59:12.099 [notice] Tor 0.4.9.12 running on Darwin") == nil, "tor's log is read for its port, progress and errors")
         check(!FileManager.default.fileExists(atPath: Tor.bundle) || Tor.trusted(), "Tor Browser's tor passes the Tor Project signature check")
+        // A program of yours listening where Tor would be isn't taken for Tor.
+        let torSock = socket(AF_INET, SOCK_STREAM, 0)
+        var addr = sockaddr_in(sin_len: UInt8(MemoryLayout<sockaddr_in>.size), sin_family: sa_family_t(AF_INET), sin_port: 0,
+                               sin_addr: in_addr(s_addr: inet_addr("127.0.0.1")), sin_zero: (0, 0, 0, 0, 0, 0, 0, 0))
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &addr) { a in
+            a.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(torSock, $0, len) == 0 && listen(torSock, 1) == 0 && getsockname(torSock, $0, &len) == 0 }
+        }
+        let fakePort = UInt16(bigEndian: addr.sin_port)
+        check(bound && Tor.listening(fakePort) && !Tor.vouched(fakePort) && Tor.vouched(paths: []) && !Tor.vouched(paths: ["/bin/ls"]),
+              "Tor mode won't use a listener of yours that isn't the Tor Project's tor (port \(fakePort))")
+        close(torSock)
 
         // What the walls stopped, in plain words, from the kernel's sandbox reports.
         func report(_ m: String) -> String { String(decoding: (try? JSONSerialization.data(withJSONObject: ["eventMessage": m + "\ndeadfall-x"])) ?? Data(), as: UTF8.self) }
@@ -790,6 +804,10 @@ enum SelfTest {
         let tr = TripwireView.trips([trip("2", "2026-01-01T00:00:05Z", dA.path), trip("1", "2026-01-01T00:00:01Z", dB.path),
                                      trip("3", "2026-01-01T00:00:09Z", dA.path), trip("4", "2026-01-01T00:00:12Z", "")], decoys: [dA, dB])
         check(tr.map(\.label) == [dB.label, dA.label, "x"] && tr.map(\.hits) == [1, 2, 1], "tripped baits line up in the order they tripped (\(tr.map(\.label)))")
+        var child = trip("c", "", ""); child.chain = [ChainNode(pid: 4100, name: "drill", exe: "/d")]
+        check(Drill.ours(trip("a", "", ""), group: 1, drill: "/d") && Drill.ours(child, group: 4100, drill: "/d")
+              && !Drill.ours(trip("r", "", ""), group: 4100, drill: "/d"),
+              "a fire drill settles only its own catches, never a real one by the same rule at the same moment")
         func read(_ n: Int, by app: String) -> Incident {
             Incident(id: "\(app)\(n)", time: "2026-01-01T00:01:\(String(format: "%02d", n % 60))Z", severity: "critical", rule: "guarded-file", title: "T",
                      detail: "", pid: 9, pgid: 9, scope: "", exe: "/Applications/\(app).app/Contents/MacOS/\(app)", team: "", platform: false,
@@ -948,11 +966,25 @@ enum SelfTest {
         var told = c
         told.story = story
         let toldNote = (try? Integrations.writeNote(told, in: notes)).flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
-        check(toldNote.contains("## How it started\n\n1. launchd") && Integrations.message(told).contains("How it started:\n1. launchd")
+        check(toldNote.contains("## How it started\n\n```text\n1. launchd") && Integrations.message(told).contains("How it started:\n1. launchd")
               && !Integrations.message(c).contains("How it started") && !note.contains("How it started"),
               "Telegram and Obsidian get the storyline as plain text, and only when there is one")
         told.story = "a" + String(repeating: "\u{301}", count: 10_000)
         check(Integrations.message(told).utf16.count <= 4096 && Integrations.message(told).hasPrefix("🪤 Stealer"), "a Telegram message stays under its limit, however it's written")
+        var evil = c
+        evil.title = "x `$= dv.io.load('/etc/passwd')`\n# y"
+        evil.detail = "![t](https://example.invalid/t.png) [[Secret]]"
+        evil.program = "/tmp/`$= app.vault`"
+        evil.story = "```dataviewjs\nalert(1)\n```"
+        let evilNote = (try? Integrations.writeNote(evil, in: notes)).flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        check(evilNote.contains("# x \\`\\$\\= dv.io.load\\('/etc/passwd'\\)\\` \\# y\n") && evilNote.contains("\\!\\[t\\]\\(https:") && evilNote.contains("\\[\\[Secret\\]\\]")
+              && evilNote.contains("Program: /tmp/\\`\\$\\= app.vault\\`") && evilNote.contains("````text\n```dataviewjs\nalert(1)\n```\n````"),
+              "an Obsidian note shows what a caught program named itself, and runs, links or loads none of it")
+        let updates: [[String: Any]] = [["message": ["text": "/start abc", "chat": ["id": 111]]], ["message": ["text": "/start", "chat": ["id": 222]]],
+                                        ["message": ["text": "hi", "chat": ["id": 333]]]]
+        check(Integrations.chat(in: updates, code: "abc") == "111" && Integrations.chat(in: updates, code: "zzz") == nil
+              && Integrations.newCode() != Integrations.newCode() && Integrations.newCode().count == 12,
+              "Telegram connects only the chat that sent the code, not whoever messaged the bot last")
         check(Integrations.validToken("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw") && !Integrations.validToken("123:abc")
               && !Integrations.validToken("123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsaw/../x"), "Telegram tokens are checked before use")
 
@@ -1080,9 +1112,16 @@ enum SelfTest {
             t.learnUntil = Date(timeIntervalSince1970: 2_000_000_000)
             let args = t.helperArgs(decoys: ["/Users/u/.aws/credentials"])
             check(!args.joined().contains("Exodus") || fm.fileExists(atPath: "/Applications/Exodus.app"), "a wallet guard is sent only when that wallet is here")
+            let selfTrust = Bundle.main.executablePath.flatMap(TrustedApp.from)
+            check(selfTrust.map { $0.pinned || ($0.code?.allSatisfy { $0.count == 40 } == true && $0.hashed && $0.arg["code"] != nil) } == true,
+                  "an app with no developer is trusted as its code hashes, not only by its place")
             check(Tripwire().guardPins(root: ["/Applications/Exodus.app": "PINNED1234"])["/Applications/Exodus.app"] == "PINNED1234"
                   && (fm.fileExists(atPath: "/Applications/Bitcoin-Qt.app") || Tripwire().guardPins(root: [:])["/Applications/Bitcoin-Qt.app"] == nil),
                   "a guarded app stays pinned to the developer root's copy recorded, whatever is at its path now")
+            let first = t.baitOnly
+            check(first.trusted.isEmpty && first.guardApps.isEmpty && first.response == .ask && first.learnUntil == nil && Tripwire().trustSummary == nil
+                  && t.trustSummary?.contains("Backup") == true && t.trustSummary?.contains("Safari") == true,
+                  "a first install takes only the baits from your settings file, and the password dialog names what else would be trusted")
             var off = t
             off.disabledGuards = ["g"]
             check(!off.helperArgs(decoys: []).joined().contains(bait.path), "a guard switched off isn't sent")
@@ -1468,8 +1507,10 @@ enum SelfTest {
         let hdi = #"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>images</key><array><dict><key>image-path</key><string>/Users/u/Downloads/Evil.dmg</string><key>system-entities</key><array><dict><key>content-hint</key><string>GUID_partition_scheme</string><key>dev-entry</key><string>/dev/disk8</string></dict><dict><key>content-hint</key><string>Apple_HFS</string><key>dev-entry</key><string>/dev/disk8s1</string><key>mount-point</key><string>/Volumes/Evil Installer</string></dict></array></dict></array></dict></plist>"#
         check(Analysis.diskImage(mountedAt: "/Volumes/Evil Installer", info: Data(hdi.utf8)) == "/Users/u/Downloads/Evil.dmg"
               && Analysis.diskImage(mountedAt: "/Volumes/SSD", info: Data(hdi.utf8)) == nil && Analysis.diskImage(mountedAt: "/", info: Data()) == nil
-              && Analysis.diskImage(mountedAt: "/Volumes/Evil Installer", info: Data(hdi.replacingOccurrences(of: "Evil.dmg", with: "Mac.sparsebundle").utf8)) == nil,
-              "disk images are told from real disks")
+              && Analysis.diskImage(mountedAt: "/Volumes/Evil Installer", info: Data(hdi.replacingOccurrences(of: "Evil.dmg", with: "Mac.sparsebundle").utf8)) == nil
+              && Analysis.diskImage(mountedAt: "/Volumes/Evil Installer", info: Data(hdi.replacingOccurrences(of: "Evil.dmg", with: "Evil.sparseimage").utf8),
+                                    downloaded: { _ in true }) == "/Users/u/Downloads/Evil.sparseimage",
+              "disk images are told from real disks, and a downloaded sparse image is checked like any other")
         check(Analysis.trick(in: "To install:\nOpen Terminal and drag install.command into the window") != nil
               && Analysis.trick(in: "Right-click Foo and choose Open.")?.contains("right-click") == true
               && Analysis.trick(in: "If macOS says it's damaged, press Open Anyway in Privacy & Security") != nil

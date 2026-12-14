@@ -71,6 +71,11 @@ final class Integrations {
     var telegramBot = UserDefaults.standard.string(forKey: "telegramBot") ?? "" {   // the bot's @name, not its token
         didSet { defaults.set(telegramBot, forKey: "telegramBot") }
     }
+    /// What you send the bot to connect: anyone can message a bot, so the chat that sends this, shown only here, is yours.
+    private(set) var telegramCode = Integrations.newCode()
+    nonisolated static func newCode() -> String { String((0..<12).map { _ in "abcdefghjkmnpqrstuvwxyz23456789".randomElement()! }) }
+    /// Opens the bot in Telegram with a Start button that sends the code.
+    var telegramLink: URL? { URL(string: "tg://resolve?domain=\(telegramBot)&start=\(telegramCode)") }
     var telegramReady: Bool { !telegramChat.isEmpty && Secrets.get("telegram") != nil }
 
     /// Objective-See's DoNotDisturb idea: the screen waking while the Mac is locked means someone may be at it.
@@ -114,14 +119,23 @@ final class Integrations {
             guard Self.validToken(t) else { return "That doesn't look like a bot token. BotFather gives one like 123456789:AA…" }
             Secrets.set("telegram", t)
             telegramChat = ""
+            telegramCode = Self.newCode()
         }
         guard let me = await telegram("getMe") else { return "Telegram didn't accept the token. Check it in BotFather." }
         telegramBot = (me["result"] as? [String: Any])?["username"] as? String ?? ""
-        guard let updates = await telegram("getUpdates")?["result"] as? [[String: Any]],
-              let chat = updates.compactMap({ (($0["message"] as? [String: Any])?["chat"] as? [String: Any])?["id"] }).last
-        else { return "Now send /start to @\(telegramBot) in Telegram, then press Connect again." }
-        telegramChat = "\(chat)"
+        guard let updates = await telegram("getUpdates")?["result"] as? [[String: Any]], let chat = Self.chat(in: updates, code: telegramCode)
+        else { return "Now open @\(telegramBot) with the button here and press Start (or send it /start \(telegramCode)), then press Connect again." }
+        telegramChat = chat
         return await sendTelegram("Deadfall is connected. You'll hear here when it catches something.") ? nil : "Connected, but the first message didn't go through."
+    }
+
+    /// The chat that sent the code. Only that one: whoever messaged the bot last could be anybody who found its name.
+    nonisolated static func chat(in updates: [[String: Any]], code: String) -> String? {
+        updates.compactMap { u -> String? in
+            guard let m = u["message"] as? [String: Any], (m["text"] as? String)?.trimmingCharacters(in: .whitespaces) == "/start \(code)",
+                  let id = (m["chat"] as? [String: Any])?["id"] else { return nil }
+            return "\(id)"
+        }.last
     }
 
     func disconnectTelegram() { Secrets.set("telegram", ""); telegramChat = ""; telegramBot = "" }
@@ -163,24 +177,46 @@ final class Integrations {
     nonisolated static func writeNote(_ c: Catch, in folder: URL) throws -> URL {
         let stamp = c.date.formatted(.iso8601.year().month().day().dateSeparator(.dash))
             + " " + c.date.formatted(.dateTime.hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
-        let safe = c.title.components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|#^[]")).joined(separator: " ")
+        let safe = c.title.components(separatedBy: CharacterSet(charactersIn: "/\\:*?\"<>|#^[]").union(.controlCharacters)).joined(separator: " ")
         var url = folder.appending(path: "\(stamp.replacingOccurrences(of: ":", with: "")) \(safe.prefix(80)).md")
         var n = 2
         while FileManager.default.fileExists(atPath: url.path) {
             url = folder.appending(path: "\(stamp.replacingOccurrences(of: ":", with: "")) \(safe.prefix(80)) \(n).md"); n += 1
         }
-        func yaml(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
+        func yaml(_ s: String) -> String {
+            "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                .replacingOccurrences(of: "\n", with: "\\n").replacingOccurrences(of: "\r", with: "\\r")
+                .unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }.map(String.init).joined() + "\""
+        }
         var props = ["date: \(c.date.formatted(.iso8601))"]
         for (k, v) in [("program", c.program), ("rule", c.rule), ("severity", c.severity), ("action", c.action)] where !v.isEmpty {
             props.append("\(k): \(yaml(v))")
         }
         props.append("tags: [deadfall]")
-        let body = "---\n" + props.joined(separator: "\n") + "\n---\n\n# \(c.title)\n\n\(c.detail)\n"
-            + (c.program.isEmpty ? "" : "\nProgram: `\(c.program)`\n")
-            + (c.story.isEmpty ? "" : "\n## How it started\n\n\(c.story)\n")
+        // A caught program names itself and its files: written so Obsidian shows it and runs, links or loads nothing in it.
+        let title = plain(c.title.components(separatedBy: .newlines).joined(separator: " "))
+        let body = "---\n" + props.joined(separator: "\n") + "\n---\n\n# \(title)\n\n\(plain(c.detail))\n"
+            + (c.program.isEmpty ? "" : "\nProgram: \(plain(c.program))\n")
+            + (c.story.isEmpty ? "" : "\n## How it started\n\n\(fenced(c.story))\n")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try body.write(to: url, atomically: true, encoding: .utf8)
         return url
+    }
+
+    /// Markdown that reads as written: every sign that could make a link, an embed, code or a Dataview query is escaped.
+    nonisolated static func plain(_ s: String) -> String {
+        var out = ""
+        for ch in s {
+            if "\\`*_[]()!<>#|~=$%{}^&".contains(ch) { out.append("\\") }
+            out.append(ch)
+        }
+        return out
+    }
+
+    /// A code block no line in it can end, and that no plugin claims.
+    nonisolated static func fenced(_ s: String) -> String {
+        let fence = String(repeating: "`", count: max(3, (s.split { $0 != "`" }.map(\.count).max() ?? 0) + 1))
+        return fence + "text\n" + s + "\n" + fence
     }
 
     func openObsidianFolder() {

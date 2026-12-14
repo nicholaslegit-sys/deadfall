@@ -44,9 +44,12 @@ enum Engine {
                                            "iso", "xar", "apk", "ipa"]
     static let binaryExts: Set<String> = ["dylib", "so", "kext", "exe", "dll", "sys", "scr", "com", "msi", "elf", "bin",
                                           "xpc", "node", "docm", "xlsm", "pptm", "doc", "xls", "ppt", "rtf", "pdf", "lnk", "one"]
+    // Limit: these are skipped by name anywhere below a place you scan, for speed; a download's own top folder isn't.
     static let skipDirs: Set<String> = [".git", "node_modules", "Caches", "DerivedData", ".Trash", "Containers",
-                                        "Group Containers", "CoreSimulator", ".orbstack", "Mail", "Metadata",
-                                        "Photos Library.photoslibrary", "Music", "Movies", ".cargo", ".rustup"]
+                                        "Group Containers", "CoreSimulator", ".orbstack", ".cargo", ".rustup"]
+    /// Your own big libraries, skipped only where macOS keeps them: a folder with the same name anywhere else is checked.
+    static let skipPlaces: Set<String> = ["Library/Mail", "Library/Metadata", "Music", "Movies", "Pictures/Photos Library.photoslibrary"]
+        .reduce(into: []) { $0.insert(Paths.home.path + "/" + $1) }
     static let maxSize: Int64 = 200_000_000     // fingerprinted up to here
     // Limit: rules skip files over 32 MB (big frameworks, installers); hashes still cover them. Raise if a family needs it.
     static let ruleMaxSize: Int64 = 32_000_000
@@ -162,7 +165,7 @@ enum Engine {
                 var st = stat()
                 guard lstat(p, &st) == 0 else { continue }
                 var local = Walk()
-                if st.st_mode & S_IFMT == S_IFDIR { enter(p, &local) }
+                if st.st_mode & S_IFMT == S_IFDIR { enter(p, &local, root: true) }
                 else if st.st_mode & S_IFMT == S_IFREG {
                     var mem = DirMemory(path: (p as NSString).deletingLastPathComponent)
                     file(p, st, &mem, &local)
@@ -183,9 +186,9 @@ enum Engine {
         private func merge(_ w: Walk) { lock.withLock { result.candidates += w.candidates; result.findings += w.findings } }
 
         /// Decides what to do with a directory: skip it, check it as an app, or queue it for listing.
-        private func enter(_ path: String, _ out: inout Walk) {
+        private func enter(_ path: String, _ out: inout Walk, root: Bool = false) {
             let name = (path as NSString).lastPathComponent
-            if skipDirs.contains(name) || path.hasPrefix(ownSupport) || path == Paths.clamDB || path == me { return }
+            if (!root && skipDirs.contains(name)) || skipPlaces.contains(path) || path.hasPrefix(ownSupport) || path == Paths.clamDB || path == me { return }
             if name.hasSuffix(".app"), let app = appSignature(path) {
                 if app.ours { return }
                 let nested = path.dropLast(name.count).contains(".app/")     // helpers inside an app: the outer app is reported
@@ -268,9 +271,16 @@ enum Engine {
               let exeName = info["CFBundleExecutable"] as? String else { return nil }
         let exe = path + "/Contents/MacOS/" + exeName
         if info["CFBundleIdentifier"] as? String == "local.deadfall.app", isDeadfall(path) { return (.developer(""), exe, true) }
-        var st = stat()
+        var st = stat(), seal = stat(), top = stat()
         guard stat(exe, &st) == 0 else { return nil }
-        let stamp = Int64(st.st_mtimespec.tv_sec) &* 1_000_003 &+ Int64(st.st_size)
+        // The executable, the seal over the rest of the bundle, and its top folder: replacing any, or adding or removing
+        // something at the top, reads the signature again.
+        // Limit: a file inside Contents changed in place, the seal left as it was, keeps the cached verdict until the
+        // executable changes; checking the whole bundle every scan is what the cache saves.
+        _ = stat(path + "/Contents/_CodeSignature/CodeResources", &seal)
+        _ = stat(path + "/Contents", &top)
+        let stamp = Int64(st.st_mtimespec.tv_sec) &* 1_000_003 &+ Int64(st.st_size) &+ Int64(bitPattern: st.st_ino) &* 31
+            &+ Int64(seal.st_mtimespec.tv_sec) &* 7_919 &+ Int64(top.st_mtimespec.tv_sec) &* 104_729
         let codes: [Signature] = [.apple, .developer(""), .adhoc, .unsigned, .broken, .selfSigned]     // stored by index: append only
         if let i = Store.shared.appVerdict(path, stamp: stamp), codes.indices.contains(i) { return (codes[i], exe, false) }
         let sig = signature(of: URL(fileURLWithPath: path))

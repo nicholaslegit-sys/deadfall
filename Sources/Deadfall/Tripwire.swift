@@ -4,18 +4,40 @@ import AppKit
 /// A program allowed to read decoys or guarded files: an app bundle or one executable, pinned to who signed it.
 struct TrustedApp: Codable, Hashable, Identifiable {
     let path: String
-    let team: String            // developer team; "" when unsigned or ad-hoc, so only the path is checked
+    let team: String            // developer team; "" when unsigned or ad-hoc
+    /// With no developer, the code hashes of its programs when it was trusted: anything else put at its path isn't trusted.
+    /// nil in settings from before these were kept, which trust the path alone.
+    var code: [String]? = nil
     var id: String { path }
     var name: String { ((path as NSString).lastPathComponent as NSString).deletingPathExtension }
     var pinned: Bool { !team.isEmpty }
+    var hashed: Bool { !(code ?? []).isEmpty }
 
     /// Reads the signature now, so trust can't be inherited by different code placed at the same path later.
     static func from(_ path: String) -> TrustedApp? {
         switch signature(of: URL(fileURLWithPath: path)) {
         case .developer(let team): TrustedApp(path: path, team: team)
-        case .apple, .adhoc, .unsigned, .selfSigned: TrustedApp(path: path, team: "")
+        case .apple: TrustedApp(path: path, team: "")
+        case .adhoc, .unsigned, .selfSigned: TrustedApp(path: path, team: "", code: codeHashes(path))
         case .broken: nil
         }
+    }
+
+    /// The code hash of every program in an app, or of the one program: what the helper sees run.
+    static func codeHashes(_ path: String) -> [String] {
+        let fm = FileManager.default
+        let files = path.hasSuffix(".app") ? (fm.enumerator(atPath: path)?.compactMap { $0 as? String }.map { path + "/" + $0 } ?? []) : [path]
+        var out: Set<String> = []
+        for f in files.prefix(20_000) where fm.isExecutableFile(atPath: f) {
+            guard let head = try? FileHandle(forReadingFrom: URL(fileURLWithPath: f)).read(upToCount: 4), head.count == 4,
+                  [[0xCF, 0xFA, 0xED, 0xFE], [0xCA, 0xFE, 0xBA, 0xBE], [0xCE, 0xFA, 0xED, 0xFE]].contains(Array(head)) else { continue }
+            var code: SecStaticCode?, info: CFDictionary?
+            guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: f) as CFURL, [], &code) == errSecSuccess, let code,
+                  SecCodeCopySigningInformation(code, [], &info) == errSecSuccess,
+                  let unique = (info as? [String: Any])?[kSecCodeInfoUnique as String] as? Data else { continue }
+            out.insert(unique.map { String(format: "%02x", $0) }.joined())
+        }
+        return out.sorted()
     }
 
     /// The app bundle a process belongs to, or the executable itself.
@@ -24,7 +46,7 @@ struct TrustedApp: Codable, Hashable, Identifiable {
         return String(exe[..<r.lowerBound]) + ".app"
     }
 
-    var arg: [String: String] { ["path": path, "team": team] }
+    var arg: [String: Any] { hashed ? ["path": path, "team": team, "code": code ?? []] : ["path": path, "team": team] }
 }
 
 /// Real secrets only their own app, and Apple's services, may read.
@@ -131,6 +153,27 @@ struct Tripwire: Codable, Equatable {
     /// What root's copy holds: all of it but the sound and the alarm style, which only change how a catch sounds
     /// and so don't need your password to change.
     var rooted: Tripwire { var t = self; t.sound = nil; t.pins = guardPins(); return t }
+
+    /// What may go to root without you seeing it, as the installer package does on a first install: the baits you chose.
+    /// Whatever trusts, approves or quiets comes only from you, in Deadfall.
+    var baitOnly: Tripwire {
+        var t = Tripwire()
+        t.disabledDecoys = disabledDecoys; t.customDecoys = customDecoys; t.canaries = canaries; t.sound = sound
+        return t
+    }
+
+    /// Before root has a copy, these settings come from a file any program running as you can write, so the password
+    /// dialog says what they'd let through. nil when they let nothing through.
+    var trustSummary: String? {
+        var parts: [String] = []
+        if !trusted.isEmpty { parts.append("trust " + GuardedFile.list(trusted.map(\.name)) + " with your decoys and guarded files") }
+        let readers = Set(guardApps.values.flatMap { $0 }.map(\.name)).sorted()
+        if !readers.isEmpty { parts.append("let " + GuardedFile.list(readers) + " read files you guarded") }
+        if let n = approved?.count, n > 0 { parts.append("let \(n) paused download\(n == 1 ? "" : "s") run") }
+        if response == .alert { parts.append("only alert, never freeze") }
+        if !disabledGuards.isEmpty { parts.append("leave \(disabledGuards.count) guarded place\(disabledGuards.count == 1 ? "" : "s") unwatched") }
+        return parts.isEmpty ? nil : "Deadfall will " + GuardedFile.list(parts) + ". If you didn't choose that, cancel and check its Settings."
+    }
 
     /// The settings the helper was installed with, from root's copy. nil while protection is off,
     /// so a copy left from before never outranks what you changed since.

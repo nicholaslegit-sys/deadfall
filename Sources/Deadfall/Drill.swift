@@ -46,6 +46,11 @@ final class Drill {
     /// Running, or stopped under two minutes ago: the helper can report a step's catch after the drill has moved on.
     var quiet: Bool { running || stopped.map { Date().timeIntervalSince($0) < 120 } ?? false }
     nonisolated static var binary: URL? { Bundle.main.url(forResource: "deadfall-drill", withExtension: nil) }
+
+    /// The drill started its own group: a catch is the drill's if it, its group, or one of the programs that led to it is.
+    nonisolated static func ours(_ i: Incident, group: pid_t, drill: String) -> Bool {
+        i.pid == group || i.pgid == group || i.exe == drill || i.chain?.contains { $0.pid == group } == true
+    }
     /// Where deadfall-drill's escape step keeps its clock and loot: your own temporary folder.
     nonisolated static let escapeDir = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "deadfall-drill-escape").path
 
@@ -72,17 +77,20 @@ final class Drill {
         if step.needsHelper && p.state != .on { return .skipped("Needs real-time protection, which is off.") }
         guard let drill = Self.binary else { return .missed("deadfall-drill is missing from Deadfall.app.") }
         let start = Date().addingTimeInterval(-2)
-        func helper(_ rule: String) -> String? {
-            guard let i = p.incidents.first(where: { $0.rule == rule && $0.date >= start }) else { return nil }
-            p.settle(i.id, as: "drill")
-            return (i.frozen ? "Frozen by the helper: " : "Flagged by the helper: ") + i.title + "."
-        }
-        var pid: pid_t = 0, started = false
+        var pid: pid_t = 0, started = false, group: pid_t = 0          // group outlives pid, which is 0 once reaped
         defer { if pid > 0 { killpg(pid, SIGKILL); waitpid(pid, nil, 0) } }
         func launch(_ extra: [String] = []) -> Bool {
             pid = (try? spawnGroup([drill.path, step.id] + extra)) ?? 0
             started = pid > 0
+            group = pid
             return started
+        }
+        /// Only a catch of the drill itself, or of what it started: a real catch by the same rule at the same moment stays real.
+        func helper(_ rule: String) -> String? {
+            guard group > 0, let i = p.incidents.first(where: { $0.rule == rule && $0.date >= start && Self.ours($0, group: group, drill: drill.path) })
+            else { return nil }
+            p.settle(i.id, as: "drill")
+            return (i.frozen ? "Frozen by the helper: " : "Flagged by the helper: ") + i.title + "."
         }
         func exited(with code: Int32) -> Bool {
             var status: Int32 = 0

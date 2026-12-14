@@ -405,13 +405,15 @@ extension Analysis {
     }
 
     /// The disk image mounted at a path, from `hdiutil info -plist`: its file, or nil when it's a real disk.
-    /// Sparse images aren't downloads: they're network Time Machine backups and disks people make for themselves.
-    nonisolated static func diskImage(mountedAt path: String, info: Data) -> String? {
+    /// Sparse images are mostly network Time Machine backups and disks people make for themselves, so one is checked
+    /// only when it was downloaded: macOS marks those, whatever their format.
+    nonisolated static func diskImage(mountedAt path: String, info: Data,
+                                      downloaded: (String) -> Bool = { getxattr($0, "com.apple.quarantine", nil, 0, 0, 0) >= 0 }) -> String? {
         let plist = (try? PropertyListSerialization.propertyList(from: info, format: nil)) as? [String: Any]
         for image in plist?["images"] as? [[String: Any]] ?? []
         where (image["system-entities"] as? [[String: Any]] ?? []).contains(where: { $0["mount-point"] as? String == path }) {
             let file = image["image-path"] as? String ?? ""
-            return ["sparsebundle", "sparseimage", "backupbundle"].contains((file as NSString).pathExtension.lowercased()) ? nil : file
+            return ["sparsebundle", "sparseimage", "backupbundle"].contains((file as NSString).pathExtension.lowercased()) && !downloaded(file) ? nil : file
         }
         return nil
     }
@@ -469,7 +471,8 @@ extension Analysis {
             let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             var words = ""
             if ["txt", "md", "rtf", ""].contains(ext), !url.hasDirectoryPath, size < 256_000 {
-                words = ext == "rtf" ? (try? NSAttributedString(url: url, options: [:], documentAttributes: nil).string) ?? ""
+                // Read as RTF and nothing else: left to guess, AppKit would open HTML too, which can load from the web.
+                words = ext == "rtf" ? (try? NSAttributedString(url: url, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil).string) ?? ""
                                      : (try? String(contentsOf: url, encoding: .utf8)) ?? ""
             } else if url.deletingLastPathComponent().lastPathComponent == ".background", ["png", "jpg", "jpeg", "tiff", "tif"].contains(ext), size < 8_000_000 {
                 words = text(in: url)

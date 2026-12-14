@@ -2,7 +2,8 @@ import Foundation
 import Security
 
 /// Tor for the cage's Tor mode. Deadfall runs a private tor from Tor Browser, but only once macOS confirms it is the
-/// Tor Project's own signed build. Without Tor Browser it uses a Tor already running on this Mac (port 9050 or 9150).
+/// Tor Project's own signed build. Without Tor Browser it uses a Tor already running on this Mac (port 9050 or 9150), if
+/// it's Tor Browser's or another account's, such as a system service: any program running as you could be listening there.
 /// It never runs a tor it can't check, such as Homebrew's, which any program running as you could swap out.
 @Observable @MainActor
 final class Tor {
@@ -21,6 +22,9 @@ final class Tor {
     nonisolated static let missing = "Install Tor Browser from torproject.org, or run Tor on port 9050."
 
     nonisolated static let untrusted = "Tor Browser is here, but its tor didn't pass the Tor Project's signature check, so Deadfall won't run it. Reinstall Tor Browser, or run Tor on port 9050."
+    nonisolated static func impostor(_ port: UInt16) -> String {
+        "A program running as you takes connections on port \(port), and it isn't the Tor Project's tor, so Deadfall won't send anything through it. Install Tor Browser, or run Tor as a system service."
+    }
 
     init(dir: URL) { self.dir = dir }
 
@@ -48,11 +52,15 @@ final class Tor {
         switch state { case .starting, .ready: return; default: break }
         state = .starting(0)
         Task {
-            let (own, running) = await Task.detached {
-                Self.trusted() ? (true, nil) : (false, [UInt16(9050), 9150].first(where: Self.listening))
+            let (own, running, vouched) = await Task.detached {
+                if Self.trusted() { return (true, UInt16?.none, true) }
+                let port = [UInt16(9050), 9150].first(where: Self.listening)
+                return (false, port, port.map(Self.vouched) ?? true)
             }.value
             guard state == .starting(0), process == nil else { return }       // stopped, or started again, meanwhile
-            if own { launch() } else if let running { state = .ready(port: running, own: false) } else { state = .failed(FileManager.default.fileExists(atPath: Self.bundle + "/MacOS/Tor/tor") ? Self.untrusted : Self.missing) }
+            if own { launch() }
+            else if let running { state = vouched ? .ready(port: running, own: false) : .failed(Self.impostor(running)) }
+            else { state = .failed(FileManager.default.fileExists(atPath: Self.bundle + "/MacOS/Tor/tor") ? Self.untrusted : Self.missing) }
         }
     }
 
@@ -130,6 +138,23 @@ final class Tor {
         return files.filter { $0 == "tor" || $0.hasSuffix(".dylib") }.allSatisfy { name in
             var code: SecStaticCode?
             return SecStaticCodeCreateWithPath(URL(fileURLWithPath: folder + name) as CFURL, [], &code) == errSecSuccess
+                && code.map { SecStaticCodeCheckValidity($0, [], req) == errSecSuccess } == true
+        }
+    }
+
+    /// Whether the port's listener can be trusted to be Tor: no program of yours listens there, or each one that does is the
+    /// Tor Project's signed tor. Without root, lsof lists only your own programs' sockets, which are the ones that matter.
+    nonisolated static func vouched(_ port: UInt16) -> Bool {
+        let out = sh("/usr/sbin/lsof", ["-nP", "-a", "-iTCP:\(port)", "-sTCP:LISTEN", "-u", String(getuid()), "-Fp"]).out
+        let pids = out.split(separator: "\n").compactMap { $0.hasPrefix("p") ? pid_t($0.dropFirst()) : nil }
+        return vouched(paths: pids.map(processPath))
+    }
+    nonisolated static func vouched(paths: [String]) -> Bool {
+        var req: SecRequirement?
+        guard SecRequirementCreateWithString(requirement as CFString, [], &req) == errSecSuccess, let req else { return false }
+        return paths.allSatisfy { path in
+            var code: SecStaticCode?
+            return !path.isEmpty && SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess
                 && code.map { SecStaticCodeCheckValidity($0, [], req) == errSecSuccess } == true
         }
     }

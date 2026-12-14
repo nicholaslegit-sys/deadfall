@@ -491,7 +491,13 @@ final class Protection {
     func trust(_ i: Incident) async {
         let path = TrustedApp.owner(of: i.exe)
         guard !trusts(i), await lock.unlock("trust \(appName(i.exe))", always: true) else { return }
-        tripwire.trusted.append(TrustedApp.from(path) ?? TrustedApp(path: path, team: i.team))
+        // What's there now must be signed as what was caught: if not, something else took its place since.
+        let now = TrustedApp.from(path)
+        guard now == nil || now?.team == i.team else {
+            message = "\(appName(i.exe)) has changed since it was caught, so it wasn't trusted. If you updated it, trust it in Settings."
+            return
+        }
+        tripwire.trusted.append(now ?? TrustedApp(path: path, team: i.team))
     }
 
     /// Turns the settings lock on or off, which asks either way.
@@ -638,7 +644,7 @@ final class Protection {
         defer { busy = false }
         do {
             let lines = try Self.installScript(tripwire)
-            let r = await runAsAdmin(lines)
+            let r = await runAsAdmin(lines, prompt: inForce == nil ? tripwire.trustSummary : nil)
             if !r.ok { message = r.err.contains("-128") ? "Cancelled." : r.err.trimmingCharacters(in: .whitespacesAndNewlines) }
         } catch { message = error.localizedDescription }
         poll()
