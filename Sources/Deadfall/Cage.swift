@@ -261,16 +261,28 @@ final class Cage {
             "(allow file-read* file-write* (subpath \(q(real(home.path)))))",
             "(allow file-read* (subpath \(q(real(target.path)))))",
             "(deny process-exec \(blockedTools.map { "(literal \(q($0)))" }.joined(separator: " ")) \(tag))",
+            // Nothing it wrote runs: a copy of osascript or dscl in its home would get past the line above.
+            "(deny process-exec (subpath \(q(real(home.path)))) \(tag))",
             "(deny mach-lookup (global-name \"com.apple.SecurityServer\") \(tag))",    // the keychain
+            "(deny mach-lookup (global-name \"com.apple.system.opendirectoryd.api\") \(tag))",   // checking your password, as dscl -authonly does
             "(deny appleevent-send \(tag))",                                            // no driving Finder or Terminal
             "(deny lsopen \(tag))",                                                     // no app or document opened outside the cage
             "(deny job-creation \(tag))",                                               // no launchd job, which would run outside it
-            ##"(deny network-outbound (remote unix-socket (path-regex #"^/private/(var/run|tmp)/com\.apple\.launchd\.[^/]+/")) \##(tag))"##,  // ssh-agent
+            // No signal to anything outside the cage: not your programs, nor the log watch that hears what the walls stop.
+            "(deny signal \(tag))",
+            "(allow signal (target same-sandbox))",
+            // No other program's socket (ssh-agent's, Docker's, an editor's): only the system log's, and its own.
+            "(deny network-outbound (remote unix-socket) \(tag))",
+            "(allow network-outbound (literal \"/private/var/run/syslog\") (subpath \(q(real(home.path)))))",
         ]
-        if internet != .real {
+        // Limit: macOS's settings service (cfprefsd) writes preferences for it outside the cage, its own and other apps',
+        // and sandbox-exec can't stop that: neither user-preference-write nor its mach-lookup does.
+        if internet == .real {
+            rules.append("(allow network-outbound (literal \"/private/var/run/mDNSResponder\"))")   // looking up names, the libc way
+        } else {
             rules += ["(deny network-outbound (remote ip) \(tag))",
-                      "(deny network-outbound (literal \"/private/var/run/mDNSResponder\") \(tag))",   // looking up names, the libc way
-                      "(deny mach-lookup (global-name \"com.apple.dnssd.service\") \(tag))"]          // and Network.framework's
+                      // Network.framework's name lookups, and downloads macOS's background service would make for it
+                      "(deny mach-lookup (global-name \"com.apple.dnssd.service\") (global-name \"com.apple.nsurlsessiond\") \(tag))"]
         }
         if internet == .fake || internet == .tor, let proxy { rules.append("(allow network-outbound (remote ip \"localhost:\(proxy)\"))") }
         return rules.joined(separator: "\n")
@@ -310,6 +322,10 @@ final class Cage {
         case _ where target.contains("/com.apple.launchd."): what = "use your SSH keys"           // ssh-agent's socket
         case _ where target == "/private/var/run/mDNSResponder" || target == "com.apple.dnssd.service": what = "look up a web address"
         case "mach-lookup" where target == "com.apple.SecurityServer": what = "open your keychain"
+        case "mach-lookup" where target == "com.apple.system.opendirectoryd.api": what = "check your password"
+        case "mach-lookup" where target == "com.apple.nsurlsessiond": what = "download through macOS"
+        case "network-outbound" where target.hasPrefix("/"): what = "talk to " + path
+        case "signal": what = "stop or signal another program"
         case "network-outbound" where target.hasPrefix("remote:"):
             let to = target.dropFirst(7)
             what = to.hasPrefix("*:") ? "connect to a server directly (port \(to.dropFirst(2)))" : "connect to \(to) directly"
@@ -322,7 +338,7 @@ final class Cage {
         case "job-creation": what = "start a background job"
         default: what = target.isEmpty ? op : op + " " + target
         }
-        let serious = ["open your keychain", "use your SSH keys", "start a background job"].contains(what) || path.hasPrefix("~/Library/Keychains") || path.hasPrefix("~/.ssh")
+        let serious = ["open your keychain", "use your SSH keys", "start a background job", "check your password"].contains(what) || path.hasPrefix("~/Library/Keychains") || path.hasPrefix("~/.ssh")
         return Blocked(what: what, count: m.1.flatMap { Int($0) } ?? 1, serious: serious)
     }
 

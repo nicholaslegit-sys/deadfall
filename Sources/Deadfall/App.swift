@@ -611,12 +611,15 @@ enum SelfTest {
         check(FakeInternet.endpoint("10.0.0.5:8080") != nil && FakeInternet.endpoint("inetsim") == nil, "INetSim addresses are host:port")
         check(FakeInternet.parse(Data("CONNECT a.example:443 HTTP/1.1\r\n\r\nHELLO".utf8))?.rest == Data("HELLO".utf8), "bytes sent before a tunnel opens are kept")
 
-        // The walls: name lookups shut both ways whenever the internet is, ssh-agent and Deadfall's own log always,
-        // and every wall tagged so the log can say what it stopped.
+        // The walls: name lookups shut both ways whenever the internet is; other programs' sockets and signals, what it
+        // writes running, and Deadfall's own log always; and every wall tagged so the log can say what it stopped.
         for mode in Cage.Internet.allCases {
             let p = Cage.profile(home: URL(fileURLWithPath: "/tmp/probe"), target: URL(fileURLWithPath: "/tmp/x"), internet: mode, proxy: 1234)
-            let dns = p.contains(#"(deny network-outbound (literal "/private/var/run/mDNSResponder")"#) && p.contains(#"(deny mach-lookup (global-name "com.apple.dnssd.service")"#)
-            check(dns == (mode != .real) && p.contains(#"com\.apple\.launchd"#) && p.contains(#"(subpath "/Library/Application Support/Deadfall")"#)
+            let dns = !p.contains(#"(allow network-outbound (literal "/private/var/run/mDNSResponder"))"#) && p.contains(#"(global-name "com.apple.dnssd.service")"#)
+                && p.contains(#"(global-name "com.apple.nsurlsessiond")"#)
+            check(dns == (mode != .real) && p.contains(#"(subpath "/Library/Application Support/Deadfall")"#)
+                  && p.contains("(deny network-outbound (remote unix-socket) ") && p.contains("(deny signal ") && p.contains("(allow signal (target same-sandbox))")
+                  && p.contains(#"(deny process-exec (subpath "/tmp/probe") "#)
                   && p.split(separator: "\n").filter { $0.hasPrefix("(deny") }.allSatisfy { $0.hasSuffix(#"(with message "deadfall-probe"))"#) }
                   && p.contains(#"(allow network-outbound (remote ip "localhost:1234"))"#) == (mode == .fake || mode == .tor),
                   "the \(mode) cage's walls (\(p))")
@@ -723,6 +726,10 @@ enum SelfTest {
                                            "change ~/Desktop/a b.txt", "iokit-open AppleKeyStore"]
               && reports.map { $0?.count } == [1, 3, 1, 1, 1, 1, nil, 1, 1] && reports.compactMap { $0 }.filter(\.serious).count == 3,
               "sandbox reports read as plain words (\(reports.map { "\($0?.what ?? "-") ×\($0?.count ?? 0)" }))")
+        check(Cage.blocked(report("Sandbox: x(6) deny(1) mach-lookup com.apple.system.opendirectoryd.api")).map { $0.what == "check your password" && $0.serious } == true
+              && Cage.blocked(report("Sandbox: x(6) deny(1) network-outbound /private/var/run/docker.sock"))?.what == "talk to /private/var/run/docker.sock"
+              && Cage.blocked(report("Sandbox: x(6) deny(1) signal"))?.what == "stop or signal another program",
+              "password checks, other programs' sockets and signals read as plain words")
         check(Cage.blocked(report("Sandbox: x(6) deny(1) lsopen"))?.what == "open another app or document"
               && Cage.blocked(report("Sandbox: x(6) deny(1) job-creation"))?.serious == true, "opening apps and starting jobs outside the cage read as plain words")
         if let home = try? Cage.makeHome() {
@@ -735,10 +742,13 @@ enum SelfTest {
             if let (pid, _) = try? Cage.launch(keys, internet: .cut, home: home) { waitpid(pid, nil, 0) }
             // Its writes stay in its own home: nothing planted in /tmp for you to run later
             let planted = "/private/tmp/deadfall-selftest-\(UUID().uuidString)", plant = dir.appending(path: "plant.sh")
-            try? "{ echo x > '\(planted)'; } 2>/dev/null; echo x > \"$HOME/kept\"\n".write(to: plant, atomically: true, encoding: .utf8)
+            try? "{ echo x > '\(planted)'; } 2>/dev/null; echo x > \"$HOME/kept\"; cp /bin/echo \"$HOME/e\"; \"$HOME/e\" x > \"$HOME/ran\" 2>/dev/null\n"
+                .write(to: plant, atomically: true, encoding: .utf8)
             if let (pid, _) = try? Cage.launch(plant, internet: .cut, home: home) { waitpid(pid, nil, 0) }
             check(!FileManager.default.fileExists(atPath: planted) && FileManager.default.fileExists(atPath: home.appending(path: "kept").path),
                   "the cage keeps a program's writes inside its own home")
+            check(FileManager.default.fileExists(atPath: home.appending(path: "e").path) && (try? Data(contentsOf: home.appending(path: "ran")))?.isEmpty != false,
+                  "nothing a caged program writes can run, not even a copy of an Apple tool")
             try? FileManager.default.removeItem(atPath: planted)
             let end = Date().addingTimeInterval(15)        // the log can lag seconds behind under a busy build; done as soon as it arrives
             while Date() < end && !stopped.all.contains(where: { $0.what == want }) { usleep(100_000) }
@@ -1252,6 +1262,9 @@ enum SelfTest {
         }
         check(owns("com.apphousekitchen.aldente-pro.helper") && !owns("com.apphousekitchen.aldente-pro-setapp.helper"),
               "an app's helpers match by exact name, so a look-alike app's helper isn't blamed on it")
+        check(!Analysis.owns(label: "local.deadfall.daemon", program: "/Library/Application Support/Deadfall/deadfalld", associated: [],
+                             bundleID: "local.deadfall", privileged: ["local.deadfall.daemon"], app: "/Applications/Evil.app"),
+              "no app can claim Deadfall's own helper for removal")
 
         // Removing an app finds what it left by its ID; what only its name or a shared group points at starts unticked
         let (fakeHome, fakeSystem, testApp) = (dir.appending(path: "home").path, dir.appending(path: "syslib").path, dir.appending(path: "Test.app"))
@@ -1275,6 +1288,25 @@ enum SelfTest {
               "removing an app finds its leftovers, not a look-alike's or the program its helper borrows (\(left.map { "\($0.sure ? "+" : "?")\($0.path.replacingOccurrences(of: dir.path, with: ""))" }))")
         check(short(Uninstall.leftovers(app: testApp, bundleID: "com.apple.test", name: "", helpers: [], groups: [], home: fakeHome, system: fakeSystem)) == ["/Test.app"],
               "an app claiming an Apple ID takes nothing of Apple's with it")
+        // A job in your own Library, which anything of yours could write, may name only programs in your Library: never a
+        // system file by way of "..", or another vendor's helper. A root job not signed by the app's developer starts unticked.
+        try? FileManager.default.createDirectory(atPath: fakeSystem + "/PrivilegedHelperTools", withIntermediateDirectories: true)
+        for f in [fakeSystem + "/PrivilegedHelperTools/vendor.tool", dir.path + "/system-file"] { FileManager.default.createFile(atPath: f, contents: Data()) }
+        let sneaky = ["../../system-file", "vendor.tool"].map {
+            Analysis.Helper(label: "com.test.app.x", plist: fakeHome + "/Library/LaunchAgents/com.test.app.x.plist",
+                            program: fakeSystem + "/PrivilegedHelperTools/" + $0, root: false, signer: .unsigned, sha: nil, sameAsBundled: nil)
+        }
+        let daemon = Analysis.Helper(label: "com.test.app.daemon", plist: fakeSystem + "/LaunchDaemons/com.test.app.daemon.plist",
+                                     program: fakeSystem + "/PrivilegedHelperTools/vendor.tool", root: true, signer: .developerID(notarized: true),
+                                     team: "OTHER12345", sha: nil, sameAsBundled: nil)
+        let picked = Uninstall.leftovers(app: testApp, bundleID: "com.test.app", name: "", helpers: sneaky + [daemon], groups: ["..", "."],
+                                         team: "TEAM123456", home: fakeHome, system: fakeSystem)
+        let claimed = Uninstall.leftovers(app: testApp, bundleID: "com.test.app", name: "", helpers: [], groups: [], claimed: true, home: fakeHome, system: fakeSystem)
+        check(!picked.contains { $0.path.hasSuffix("/system-file") || $0.path == fakeHome + "/Library" || $0.path == fakeHome + "/Library/Group Containers" }
+              && picked.filter { $0.path.hasSuffix("/vendor.tool") }.map(\.sure) == [false]
+              && picked.first { $0.path.hasSuffix("daemon.plist") }?.sure == false
+              && claimed.filter(\.sure).map(\.path) == [testApp.standardizedFileURL.path],
+              "removing an app never takes a system file, another developer's helper, or another app's data by a name it claims (\(short(picked.filter(\.sure))))")
         check(Uninstall.refusal(app: URL(fileURLWithPath: "/Applications/Safari.app"), bundleID: "com.apple.Safari", signer: .apple) != nil
               && Uninstall.refusal(app: testApp, bundleID: "local.deadfall.app", signer: .development) != nil
               && Uninstall.refusal(app: testApp, bundleID: "com.test.app", signer: .selfSigned("x")) == nil,

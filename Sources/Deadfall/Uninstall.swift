@@ -25,19 +25,30 @@ enum Uninstall {
     }
 
     /// The app, its launchd helpers, and the files named after its bundle ID (or, unticked, its name) in both Libraries.
+    /// `team`: the app's developer. `claimed`: another app on this Mac has the same bundle ID, so files named after it may
+    /// be that app's: an app can claim any ID it likes.
     nonisolated static func leftovers(app: URL, bundleID id: String, name: String, helpers: [Analysis.Helper], groups: [String],
+                                      team: String? = nil, claimed: Bool = false,
                                       home: String = Paths.home.path, system: String = "/Library") -> [Item] {
         let fm = FileManager.default, appPath = app.standardizedFileURL.path
         var out = [Item(path: appPath, why: "The app")]
+        func real(_ p: String) -> String { URL(fileURLWithPath: p).standardizedFileURL.resolvingSymlinksInPath().path }
 
         for h in helpers {
             let daemon = h.plist.contains("/LaunchDaemons/")
-            out.append(Item(path: h.plist, why: daemon ? "Starts its administrator helper" : "Starts it in the background",
+            let program = real(h.program), inside = program.hasPrefix(real(appPath) + "/")
+            // A job the app's developer didn't sign may be another's that only claims its name, as any app can: unticked.
+            let theirs = inside || (team != nil && h.team == team)
+            let sure = !claimed && (!h.root || theirs)
+            out.append(Item(path: h.plist, why: (daemon ? "Starts its administrator helper" : "Starts it in the background")
+                                + (sure ? "" : ", not signed by its developer"), sure: sure,
                             job: (daemon ? "system/" : "gui/\(getuid())/") + h.label))
             // Only programs in helper folders: a job may run /usr/bin/open or another app, which aren't this app's to take.
-            let helperFolders = [system + "/PrivilegedHelperTools/", system + "/Application Support/", home + "/Library/"]
-            if helperFolders.contains(where: h.program.hasPrefix), fm.fileExists(atPath: h.program) {
-                out.append(Item(path: h.program, why: h.root ? "Its administrator helper, which runs as root" : "Its helper program"))
+            // A job in your own Library, which anything of yours could have written, names only programs in your Library.
+            let helperFolders = (h.plist.hasPrefix(home + "/") ? [home + "/Library/"]
+                                 : [system + "/PrivilegedHelperTools/", system + "/Application Support/", home + "/Library/"]).map { real($0) + "/" }
+            if helperFolders.contains(where: program.hasPrefix), fm.fileExists(atPath: program) {
+                out.append(Item(path: program, why: h.root ? "Its administrator helper, which runs as root" : "Its helper program", sure: sure))
             }
         }
 
@@ -49,13 +60,13 @@ enum Uninstall {
                 for e in ((try? fm.contentsOfDirectory(atPath: dir)) ?? []).sorted() where e == id || e.hasPrefix(id + ".") {
                     // "com.x.app.pro" may be another app's: only its own files and helpers' names count as sure.
                     let rest = e.dropFirst(id.count)
-                    let sure = ["", ".plist", ".savedState", ".binarycookies"].contains(rest) || dir.hasSuffix("/ByHost")
-                        || helpers.contains { e.hasPrefix($0.label) }
+                    let sure = !claimed && (["", ".plist", ".savedState", ".binarycookies"].contains(rest) || dir.hasSuffix("/ByHost")
+                        || helpers.contains { e.hasPrefix($0.label) })
                     out.append(Item(path: dir + "/" + e, why: kind(dir, system: system) + (sure ? "" : ", named like its ID"), sure: sure))
                 }
             }
         }
-        for g in groups where !g.isEmpty && !g.contains("/") && fm.fileExists(atPath: home + "/Library/Group Containers/" + g) {
+        for g in groups where !g.isEmpty && !g.contains("/") && g != "." && g != ".." && fm.fileExists(atPath: home + "/Library/Group Containers/" + g) {
             out.append(Item(path: home + "/Library/Group Containers/" + g, why: "Space it may share with its developer's other apps", sure: false))
         }
         if !name.isEmpty, !name.contains("/"), name != ".", name != ".." {
@@ -109,6 +120,9 @@ enum Uninstall {
         for job in items.compactMap(\.job) where job.hasPrefix("gui/") { _ = await shAsync("/bin/launchctl", ["bootout", job]) }
         let rest = items.filter { i in
             i.job?.hasPrefix("system/") == true || (try? fm.trashItem(at: URL(fileURLWithPath: i.path), resultingItemURL: nil)) == nil
+        }.filter { i in
+            // Never root in your own folder: anything of yours could swap a folder on the way for a link to a system file.
+            !i.path.hasPrefix(Paths.home.path + "/")
         }
         var cancelled = false
         if !rest.isEmpty {

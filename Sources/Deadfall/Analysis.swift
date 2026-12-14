@@ -43,6 +43,7 @@ enum Analysis {
         let label, plist, program: String
         let root: Bool
         let signer: Signer
+        var team: String? = nil         // its program's developer
         let sha: String?
         let sameAsBundled: Bool?        // nil when the app carries no copy to compare with
     }
@@ -145,9 +146,11 @@ enum Analysis {
     }
 
     /// Whether a launchd job belongs to the app. Exact names only: "com.x.app" must not claim "com.x.app-setapp.helper".
+    /// Never Deadfall's own helper, whatever an app claims.
     nonisolated static func owns(label: String, program: String, associated: [String], bundleID: String,
                                  privileged: [String], app: String) -> Bool {
-        privileged.contains(label) || program == app || program.hasPrefix(app + "/")
+        guard !label.hasPrefix("local.deadfall.") else { return false }
+        return privileged.contains(label) || program == app || program.hasPrefix(app + "/")
             || (!bundleID.isEmpty && (label == bundleID || label.hasPrefix(bundleID + ".") || associated.contains(bundleID)))
     }
 
@@ -322,8 +325,9 @@ enum Analysis {
                 let exists = !program.isEmpty && fm.fileExists(atPath: program)
                 let sha = exists ? sha256(of: URL(fileURLWithPath: program)) : nil
                 let copy = contents.appending(path: "Library/LaunchServices/" + label)
+                let code = exists ? inspect(URL(fileURLWithPath: program)) : Code()
                 r.helpers.append(Helper(label: label, plist: plist, program: program, root: root,
-                                        signer: exists ? inspect(URL(fileURLWithPath: program)).signer : .unsigned, sha: sha,
+                                        signer: code.signer, team: code.team, sha: sha,
                                         sameAsBundled: fm.fileExists(atPath: copy.path) ? sha != nil && sha == sha256(of: copy) : nil))
             }
         }

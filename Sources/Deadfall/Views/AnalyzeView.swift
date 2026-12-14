@@ -416,9 +416,13 @@ private struct RemoveSheet: View {
         .padding(24)
         .frame(width: 640)
         .task {
-            let (app, id, name, helpers) = (report.app, report.bundleID, report.name, report.helpers)
+            let (app, id, name, helpers, team) = (report.app, report.bundleID, report.name, report.helpers, report.main.team)
             let groups = report.main.entitlements["com.apple.security.application-groups"] as? [String] ?? []
-            let found = await Task.detached { Uninstall.leftovers(app: app, bundleID: id, name: name, helpers: helpers, groups: groups) }.value
+            let claimed = !id.isEmpty && NSWorkspace.shared.urlsForApplications(withBundleIdentifier: id)
+                .contains { $0.standardizedFileURL.path != app.standardizedFileURL.path }
+            let found = await Task.detached {
+                Uninstall.leftovers(app: app, bundleID: id, name: name, helpers: helpers, groups: groups, team: team, claimed: claimed)
+            }.value
             ticked = Set(found.filter(\.sure).map(\.path))
             items = found
         }
