@@ -72,6 +72,21 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 - ⚑ The window the setup script opens for itself closes the moment it's done, so nothing can borrow it.
 - ⚑ Update checks and the tamper check send no cookies, languages or system version.
 - ⚑ A macOS service steered into opening a decoy is reported, not frozen, so the Mac can't be made to hang.
+- ⚑ The threat-count collector asks for more work on a busy day, gives out IDs per home network rather than per address, keeps a crash's first sample, and makes room for new kinds of crash. At most three crash issues open a day, and ten at once.
+- ⚑ Apple tools such as `grep`, `cp` or `cat` reading a protected file are caught when a script drives them, and so is Finder reading one soon after AppleScript ran. Deleting backups is caught from any tool but macOS's own.
+- ⚑ A frozen program can't get loose by leaving its group, outliving its group's leader, or by an end-it timer taking a program it let go for one that was never decided.
+- ⚑ Turning protection on puts a fresh copy of the app in place, owned by root from the start, so nothing that had it open for writing can change it after.
+- ⚑ Permission alerts for an app calling itself Deadfall are muted only for the locked app in Applications.
+- ⚑ Wallet and Telegram guards stay pinned to the developer that signed the app when they were first set, so an app swapped in under the same name doesn't inherit them.
+- ⚑ A trusted app with no developer is pinned to the code it was when you trusted it, and trusting one from a catch is refused if it changed since. Adding one in Settings asks for Touch ID or your password, lock or not.
+- ⚑ The installer package takes only your decoy choices from your preferences on a first install, and turning on from the app names any trusted apps, approvals or alert-only mode in the password dialog.
+- ⚑ The Cage can't run programs it wrote, check your password, signal other programs, talk to their sockets, or reach the network through macOS's download service when it shouldn't.
+- ⚑ Uninstalling an app removes only what is that app's: never another developer's helper, Deadfall's own, or files reached through `..` or a link.
+- ⚑ The scanner never marks a file as checked that its rule scanners couldn't read. A folder named Music, Mail or Movies is scanned unless it's your own library, and a downloaded sparse disk image is checked like any other.
+- ⚑ A risky line inside a shell startup function is caught when the file calls it or zsh runs it as a hook, and a startup file too big to read whole is flagged.
+- ⚑ A fire drill settles only its own catches, never a real one by the same rule at the same moment.
+- ⚑ Catch notes in Obsidian show what a caught program named itself and run, link or load none of it. Telegram connects only the chat that sends a code shown in Deadfall.
+- ⚑ Tor mode won't send anything through a program of yours on Tor's port that isn't the Tor Project's own.
 
 ## 0.9.0 · 2026-12-11
 

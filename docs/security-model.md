@@ -45,7 +45,7 @@ The helper writes its status every 30 seconds and says "stopped" when it's told 
 
 ### Settings in force come from root
 
-Turning on or applying writes the settings to `/Library/Application Support/Deadfall/settings.json`, owned by root. At launch Deadfall puts those back over its own preferences, so `defaults write` can't trust an app or switch the lock off behind your back. Changes you made but never applied are dropped too, except the lock: switched on in either copy, it stays on.
+Turning on or applying writes the settings to `/Library/Application Support/Deadfall/settings.json`, owned by root. At launch Deadfall puts those back over its own preferences, so `defaults write` can't trust an app or switch the lock off behind your back. Changes you made but never applied are dropped too, except the lock: switched on in either copy, it stays on. Before root has a copy, the installer package takes only your decoy choices from your preferences, and turning on from the app names any trusted apps, approvals or alert-only mode in the password dialog, so settings planted there before Deadfall ever ran are seen.
 
 ### Optional Touch ID lock
 

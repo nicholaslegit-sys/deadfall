@@ -61,7 +61,7 @@ The same helper also freezes and asks when:
 - **Alarm:** always a macOS notification; nothing takes over your screen. A frozen catch's notification has End it and Let it continue buttons, and clicking it opens the catch in Deadfall. A catch plays the sound you pick: Deadfall's own (two soft bell strikes falling a tritone, played twice; gentle, but it doesn't sound like good news) or one of macOS's built-in alert sounds.
 - **Critical catches** (bait taken, a fake password prompt, ransomware) are marked Critical. They're ordinary notifications, so Focus can hold them back; they wait in the app either way. If Apple grants Deadfall critical alerts (the `com.apple.developer.usernotifications.critical-alerts` entitlement), they'll arrive as critical alerts that break through Focus and mute.
 - **Learning mode:** alerts only for 24 hours. Alerts about decoys, guarded files and browser stores offer **Trust this app**.
-- **Trusted apps,** such as backup tools, may read decoys, browser stores and guarded files. Trust is pinned to the developer team that signed the app. An app with no developer team, such as an unsigned or ad-hoc one, is trusted by its path alone, so whatever is at that path later is trusted too.
+- **Trusted apps,** such as backup tools, may read decoys, browser stores and guarded files. Trust is pinned to the developer team that signed the app. An app with no developer team, such as an ad-hoc one, is pinned to the code hashes of its programs when you trust it, so something else put at that path isn't trusted, and an update needs trusting again. Adding a trusted app always asks for Touch ID or your password, lock or not.
 - **Applying:** settings reach the root helper when you apply them, with one admin password prompt.
 
 ## Guarded files
@@ -107,6 +107,6 @@ Clipper malware waits for you to copy a crypto address, then swaps in the attack
 
 Settings › Apps connects three apps you may already use. Each is off until you set it up. They get catches of medium severity or higher. When more than three come at once, the rest arrive as one grouped message.
 - **Shortcuts:** pick one of your shortcuts and it runs for each catch, with the details (title, program, rule, severity, action, date) as a JSON input it can read with Get Dictionary from Input. Text yourself, flash a light, log it anywhere.
-- **Telegram:** make a bot with @BotFather, paste its token (kept in the keychain), send the bot `/start`, and each catch arrives as a message on your phone.
+- **Telegram:** make a bot with @BotFather, paste its token (kept in the keychain), open the bot from Deadfall and press Start (it sends a one-time code, so only your chat gets connected), and each catch arrives as a message on your phone.
 - **Obsidian:** pick a folder in your vault and each catch becomes a note with properties (date, program, rule, severity, action) you can sort and query.
 - With Telegram connected, Settings can also message you when the screen wakes while the Mac is locked, as Objective-See's DoNotDisturb does for lid openings. You get one each time you wake it yourself too, at most every five minutes.
