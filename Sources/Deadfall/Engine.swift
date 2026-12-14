@@ -319,14 +319,23 @@ enum Engine {
         return list
     }
 
-    static func yaraScan(_ paths: [String], rules: ThreatDB.Compiled, cancel: Cancel) -> [Finding] {
-        guard !paths.isEmpty else { return [] }
+    /// What a rule scan found, and the files it didn't read, which mustn't be marked as checked.
+    struct RuleScan { var found: [Finding] = []; var unread: Set<String> = [] }
+
+    static func yaraScan(_ paths: [String], rules: ThreatDB.Compiled, cancel: Cancel) -> RuleScan {
+        guard !paths.isEmpty else { return RuleScan() }
         let list = listFile(paths)
         defer { try? FileManager.default.removeItem(at: list) }
         let threads = String(ProcessInfo.processInfo.activeProcessorCount)
         let r = sh(Paths.yara, ["-f", "-w", "-N", "-e", "-a", "20", "-p", threads, "--scan-list"] + rules.args + [list.path], started: cancel.track)
         cancel.track(nil)
-        if cancel.isSet { return [] }          // stopped: its output may end mid-line, and the next scan checks these files again
+        // Stopped: its output may end mid-line, and the next scan checks these files again. Failed: none were read.
+        if cancel.isSet || r.status != 0 { return RuleScan(unread: Set(paths)) }
+        // YARA goes on past a file it can't open, and says so: "error scanning <path>: could not open file".
+        let unread = Set(r.err.split(separator: "\n").compactMap { l -> String? in
+            guard l.hasPrefix("error scanning "), let colon = l.range(of: ": ", options: .backwards) else { return nil }
+            return String(l[l.index(l.startIndex, offsetBy: 15)..<colon.lowerBound])
+        })
         var out: [Finding] = []
         for line in r.out.split(separator: "\n") {
             guard let space = line.firstIndex(of: " ") else { continue }
@@ -336,22 +345,31 @@ enum Engine {
             let (sev, engine) = severity(yaraNamespace: String(parts[0]), rule: String(parts[1]))
             out.append(Finding(path: path, name: readable(String(parts[1])), engine: engine, severity: sev))
         }
-        return out
+        return RuleScan(found: out, unread: unread)
     }
 
-    static func clamScan(_ paths: [String], cancel: Cancel) -> [Finding] {
-        guard !paths.isEmpty, FileManager.default.isExecutableFile(atPath: Paths.clamscan) else { return [] }
+    static func clamScan(_ paths: [String], cancel: Cancel) -> RuleScan {
+        guard !paths.isEmpty, FileManager.default.isExecutableFile(atPath: Paths.clamscan) else { return RuleScan(unread: Set(paths)) }
         let list = listFile(paths)
         defer { try? FileManager.default.removeItem(at: list) }
         let r = sh(Paths.clamscan, ["--no-summary", "-i", "--file-list=\(list.path)", "--max-filesize=200M", "--max-scansize=400M"], started: cancel.track)
         cancel.track(nil)
-        if cancel.isSet { return [] }          // stopped: its output may end mid-line, and the next scan checks these files again
-        return r.out.split(separator: "\n").compactMap { line in
+        // Stopped: its output may end mid-line, and the next scan checks these files again. 0: clean, 1: found, 2: an error.
+        if cancel.isSet || ![0, 1, 2].contains(r.status) { return RuleScan(unread: Set(paths)) }
+        // "WARNING: <path>: Can't access file", or "<path>: <why> ERROR". An error it doesn't name leaves them all unread.
+        var unread = Set((r.out + "\n" + r.err).split(separator: "\n").compactMap { l -> String? in
+            let s = l.hasPrefix("WARNING: ") && l.hasSuffix(": Can't access file") ? l.dropFirst(9).dropLast(19)
+                : l.hasSuffix(" ERROR") ? l.range(of: ": ", options: .backwards).map { l[..<$0.lowerBound] } ?? "" : ""
+            return s.isEmpty ? nil : String(s)
+        })
+        if r.status == 2 && unread.isEmpty { unread = Set(paths) }
+        let found: [Finding] = r.out.split(separator: "\n").compactMap { line in
             guard line.hasSuffix(" FOUND"), let colon = line.range(of: ": ", options: .backwards) else { return nil }
             let sig = String(line[colon.upperBound...].dropLast(6))
             let sev: Severity = sig.hasPrefix("PUA.") || sig.contains("Eicar") ? .low : sig.hasPrefix("Heuristics.") ? .medium : .high
             return Finding(path: String(line[..<colon.lowerBound]), name: sig, engine: "ClamAV", severity: sev)
         }
+        return RuleScan(found: found, unread: unread)
     }
 
     /// "SIGNATURE_BASE_MAL_Stealer_Foo_Jan25" -> "MAL Stealer Foo Jan25"
@@ -392,12 +410,20 @@ enum Engine {
         stats.scanned = bySha.count
         stats.phase = bySha.isEmpty ? "Checking fingerprints" : "Matching \(bySha.count.grouped) files against every rule set"
         progress(stats)
-        var hits: [Finding] = []
-        if let compiled { hits += yaraScan(bySha.values.map { $0[0].path }, rules: compiled, cancel: cancel) }
-        if !byShaClam.isEmpty && !cancel.isSet {
+        // Each group's scan goes to a path the scan list can hold: one without a newline. A group with none isn't scanned,
+        // and isn't marked checked either.
+        let ruleRep = bySha.compactMapValues { g in g.first { !$0.path.contains("\n") }?.path }
+        let clamRep = byShaClam.compactMapValues { g in g.first { !$0.path.contains("\n") }?.path }
+        var hits: [Finding] = [], ruleUnread = Set<String>(), clamUnread = Set<String>()
+        if let compiled {
+            let r = yaraScan(Array(ruleRep.values), rules: compiled, cancel: cancel)
+            hits += r.found; ruleUnread = r.unread
+        }
+        if !clamRep.isEmpty && !cancel.isSet {
             stats.phase = "Running ClamAV"
             progress(stats)
-            hits += clamScan(byShaClam.values.map { $0[0].path }, cancel: cancel)
+            let r = clamScan(Array(clamRep.values), cancel: cancel)
+            hits += r.found; clamUnread = r.unread
         }
         // Copy each verdict to every file with the same bytes.
         let shaOf = Dictionary(candidates.map { ($0.path, $0.sha) }, uniquingKeysWith: { a, _ in a })
@@ -416,9 +442,9 @@ enum Engine {
         var rows: [(dir: Int, name: String, size: Int64, mtime: Int64, sha: Data, rules: Int, clam: Int)] = []
         for c in candidates {
             let bad = flagged.contains(c.sha)
-            let ruled = bySha[c.sha] != nil || cleared.contains(c.sha) || c.size > ruleMaxSize
+            let ruled = ruleRep[c.sha].map { !ruleUnread.contains($0) } == true || cleared.contains(c.sha) || c.size > ruleMaxSize
             let rules = bad ? 0 : (finished && version != 0 && ruled ? version : c.rules)
-            let clam = bad ? 0 : (finished && byShaClam[c.sha] != nil ? clamVer : c.clam)
+            let clam = bad ? 0 : (finished && clamRep[c.sha].map { !clamUnread.contains($0) } == true ? clamVer : c.clam)
             if c.changed || rules != c.rules || clam != c.clam {
                 rows.append((c.dir, c.name, c.size, c.mtime, c.sha, rules, clam))
             }
