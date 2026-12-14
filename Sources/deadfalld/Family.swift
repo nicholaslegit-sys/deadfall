@@ -205,6 +205,9 @@ func settle(_ id: Int32, _ sig: Int32) {
     }
 }
 
+/// Whether a catch still has its family or locked files, which deciding about it settles.
+func undecided(_ id: Int32) -> Bool { kinLock.withLock { families[id] != nil || heldFor[id] != nil } }
+
 /// The catch a signal's target belongs to, if it has a family or locked files.
 func catchOf(_ t: Proc) -> Int32? {
     kinLock.withLock { [t.group, t.pid].first { $0 > 1 && (families[$0] != nil || heldFor[$0] != nil) } }

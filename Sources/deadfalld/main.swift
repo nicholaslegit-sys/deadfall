@@ -403,6 +403,14 @@ struct Engine {
         return out.sorted()
     }
 
+    /// Apple's background services from the sealed system, which may read anything. Never Apple's command-line tools in
+    /// /bin and /usr/bin, which a script can drive, and not Apple's apps such as Finder within ten minutes of osascript,
+    /// which can drive them too.
+    func appleService(_ p: Proc) -> Bool {
+        p.platform && !Self.stealerTools.contains(p.name) && Self.sealedRoots.contains(where: p.exe.hasPrefix)
+            && !(p.exe.contains(".app/") && Date().timeIntervalSince(lastAppleScript) < 600)
+    }
+
     func onOpen(_ p: Proc, _ path: String) -> Verdict? {
         // Deadfall's own app reads the keychain for the keys you saved in it. Catching that froze the app every half minute.
         // Only the one in Applications that root keeps locked: a copy anywhere else, anything running as you could replace.
@@ -428,14 +436,13 @@ struct Engine {
             if path.hasSuffix("/Local State") && !p.teamID.isEmpty { return nil }
             // Apple's background services and Safari itself, never Apple's command-line tools in /bin and /usr/bin:
             // dd, head or xxd copy a password database as well as cp does, and a script can use any of them.
-            if p.platform && !Self.stealerTools.contains(p.name)
-                && (Self.sealedRoots.contains(where: p.exe.hasPrefix) || p.exe.hasPrefix(s.app + ".app/")) { return nil }
+            if appleService(p) || (p.platform && !Self.stealerTools.contains(p.name) && p.exe.hasPrefix(s.app + ".app/")) { return nil }
             return Verdict(rule: "browser-credentials", severity: .critical, title: "\(p.name) read \(s.label) passwords or cookies",
                            detail: "\(p.exe) opened \(s.label)'s credential store. Only \(s.label) itself should read it.",
                            freeze: true, target: path)
         }
         for g in cfg.guards where path == g.root || (g.root.hasSuffix("/") && path.hasPrefix(g.root)) {
-            if p.platform && !Self.stealerTools.contains(p.name) { return nil }      // Apple system services
+            if appleService(p) { return nil }
             if g.apps.contains(where: { $0.matches(p) }) { return nil }
             if g.anySigned && !p.teamID.isEmpty { return nil }
             let who = g.apps.isEmpty ? (g.anySigned ? "signed apps and Apple's own services" : "Apple's own services")
@@ -478,7 +485,8 @@ struct Engine {
                 return hit("fake-password-prompt", .critical, "A script is asking for your password",
                            "osascript is showing a password dialog. Infostealers use this to capture your login password.", freeze: true)
             }
-            if al.contains("application \"finder\"") && al.contains("duplicate") {
+            if ["application \"finder\"", "app \"finder\"", "com.apple.finder", "application('finder')", "application(\"finder\")"].contains(where: al.contains)
+                && al.contains("duplicate") {
                 return hit("finder-file-grab", .high, "A script is copying your files through Finder",
                            "osascript is telling Finder to duplicate files, the way file-grabbing stealers collect documents.", freeze: true)
             }
@@ -653,9 +661,10 @@ extension Engine {
         // A disk image of your own isn't a backup: Time Machine's carry its machine ID at the top.
         if let r = path.range(of: ".sparsebundle/"), !path.contains("com.apple.TimeMachine."),
            !exists(path[..<r.upperBound] + "com.apple.TimeMachine.MachineID.plist") { return nil }
-        // Apple's services may (backupd, Finder emptying the Trash, disk image helpers); its delete and script tools say nothing about who drove them.
+        // Apple's services may (backupd, Finder emptying the Trash, disk image helpers); its tools in /bin and /usr/bin, and its
+        // delete and script tools anywhere, say nothing about who drove them.
         // rm -rf deletes thousands: one look per group a minute, before the ancestry check reads signatures.
-        guard !(p.platform && !Self.deleteTools.contains(p.name)), !cfg.trusted.contains(where: { $0.matches(p) }),
+        guard !(p.platform && Self.sealedRoots.contains(where: p.exe.hasPrefix) && !Self.deleteTools.contains(p.name)), !cfg.trusted.contains(where: { $0.matches(p) }),
               chains.first("backup|\(p.group)", now), !Self.typedByYou(p, ancestry(p.ppid)) else { return nil }
         return Verdict(rule: "backup-wipe", severity: .critical, title: "\(p.name) is deleting your backups",
                        detail: "\(p.exe) deleted \(path). Ransomware removes Time Machine backups before it encrypts your files.", freeze: true, target: path)
@@ -1057,9 +1066,9 @@ extension Engine {
         if let t = event["tcc_modify"] as? [String: Any] {
             let service = t["service"] as? String ?? "", identity = t["identity"] as? String ?? ""
             guard service.contains("AllFiles"), identity.contains("local.deadfall"),
-                  t["update_type"] as? Int == 3 || t["right"] as? Int == 0,                             // deleted, or switched to denied
-                  !applyingGroups.values.contains(where: { $0 > now }) else { return nil }
+                  t["update_type"] as? Int == 3 || t["right"] as? Int == 0 else { return nil }          // deleted, or switched to denied
             let by = (t["instigator"] as? [String: Any]).map { Proc($0) } ?? actor
+            guard !applying(by, now) else { return nil }
             let settings = by.platform && !Self.driverTools.contains(by.name)                         // System Settings or tccd: you, most likely
             return hit(by, "Full Disk Access for Deadfall's helper was turned off" + (by.exe.isEmpty ? "" : " by \(by.name)"),
                        "The helper keeps watching until it restarts, then it can't see file activity. Turn it back on in System Settings, Privacy & Security, Full Disk Access.",
@@ -1109,12 +1118,15 @@ extension Engine {
         // anything ending the program caught itself.
         if sig == SIGKILL || sig == SIGCONT, let id = catchOf(t),
            ours(s) || (s.euid == 0 && s.pid != 1) || (sig == SIGKILL && t.pid == id) { settle(id, sig) }
-        let member = sig == SIGCONT && frozenMember(t)// frozen on its own, as part of a catch's family
+        // Frozen on its own: part of a catch's family, or a catch that shares its group with something Deadfall can't stop.
+        let member = sig == SIGCONT && (frozenMember(t) || frozenProcs[t.pid].map { f in t.start.map { $0 == f } ?? true } == true)
         if sig == SIGCONT, member || (t.group > 1 && frozenGroups[t.group] != nil) {
-            if !member, let leader = frozenGroups[t.group], execPath(t.group) != leader { frozenGroups[t.group] = nil; return nil }   // gone, and the number reused
-            if ours(s) { frozenGroups[t.group] = nil; return nil }                                        // you pressed Let it continue
+            // The number reused: a new program has it. Not just the leader gone, which killing it does; macOS never gives a
+            // group's number out again while it still has members.
+            if !member, let leader = frozenGroups[t.group], case let now = execPath(t.group), now != leader, !now.isEmpty { frozenGroups[t.group] = nil; return nil }
+            if ours(s) { frozenGroups[t.group] = nil; frozenProcs[t.pid] = nil; return nil }              // you pressed Let it continue
             // Root, such as the password fallback for that. Not launchd: any program can ask it to signal its own jobs (launchctl kill).
-            if s.euid == 0 && s.pid != 1 { return nil }
+            if s.euid == 0 && s.pid != 1 { frozenProcs[t.pid] = nil; return nil }
             var v = Verdict(rule: "tamper", severity: .critical, title: "\(s.name) tried to unfreeze \(t.name)",
                             detail: "\(s.exe) tried to let \(t.name) continue behind your back. Deadfall froze it again.", freeze: s.pid != 1, target: t.exe)
             if member { v.restop = t.pid } else { v.refreeze = t.group }
@@ -1187,7 +1199,8 @@ final class WriteWatch {
     static let window: TimeInterval = 20
     static let threshold = 8
     /// Apple tools a ransomware script can drive. Other Apple processes (Photos, iCloud) are trusted.
-    static let scriptable: Set<String> = ["openssl", "python3", "perl", "ruby", "osascript", "node", "bash", "sh", "zsh"]
+    static let scriptable: Set<String> = ["openssl", "python3", "perl", "ruby", "osascript", "node", "bash", "sh", "zsh",
+                                          "cp", "ditto", "dd", "cat", "tee", "aa"]
     /// File formats that are compressed by design, so high entropy is normal. Checked against the first bytes.
     static let magics: [[UInt8]] = [
         [0x50, 0x4B], [0x1F, 0x8B], [0x89, 0x50, 0x4E, 0x47], [0xFF, 0xD8, 0xFF], [0x37, 0x7A, 0xBC, 0xAF],
@@ -1267,17 +1280,23 @@ func pids(named name: String) -> [Int32] {
 
 /// Frozen process groups, with their leader's program, so a group number reused later isn't mistaken for one.
 var frozenGroups: [Int32: String] = [:]
+/// Catches frozen on their own, as their group holds something Deadfall must not stop, with when they started.
+var frozenProcs: [Int32: Int64] = [:]
 
-/// After a restart (applying settings, or a crash): groups an earlier run froze that are still paused, so letting them
-/// go behind your back is still caught. Only while the program caught is still there and paused, under the same group.
+/// After a restart (applying settings, or a crash): catches an earlier run froze that are still paused, so letting them
+/// go behind your back is still caught. While the program caught is still there and paused, under the same group, or,
+/// for a group, while members that started before the catch are: the program caught may have deleted itself or ended.
 func restoreFrozenGroups(from log: String = incidentsPath) {
     guard let text = try? String(contentsOfFile: log, encoding: .utf8) else { return }
     for line in text.split(separator: "\n") where line.contains("\"frozen\"") {
         guard let d = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
               d["action"] as? String == "frozen", let scope = d["scope"] as? String, scope == "group" || scope == "process",
               let pid = (d["pid"] as? Int).map(Int32.init(truncatingIfNeeded:)), let g = (d["pgid"] as? Int).map(Int32.init(truncatingIfNeeded:)),
-              g > 1, scope == "process" || getpgid(pid) == g, stillFrozen(pid), execPath(pid) == d["exe"] as? String else { continue }
-        if scope == "group" { frozenGroups[g] = execPath(g) }
+              g > 1 else { continue }
+        let caught = (scope == "process" || getpgid(pid) == g) && stillFrozen(pid) && execPath(pid) == d["exe"] as? String
+        let at = (d["time"] as? String).flatMap(iso.date(from:)).map { Int64($0.timeIntervalSince1970 * 1e6) } ?? 0
+        guard caught || (scope == "group" && liveProcesses().contains { $0.group == g && $0.start < at && stillFrozen($0.pid) }) else { continue }
+        if scope == "group" { frozenGroups[g] = execPath(g) } else if let start = kinAt(pid)?.start { frozenProcs[pid] = start }
         restoreFamily(d, g)
     }
 }
@@ -1299,7 +1318,10 @@ func freeze(_ p: Proc, orGroup: Bool = false) -> (Bool, Int32, String) {
     let group = alive ? getpgid(p.pid) : p.group
     guard group > 1, group != getpgrp() else { return (false, p.pid, "process") }
     if isProtected(procAt(group)) {                            // shares a group with something we must not stop
-        return alive ? (kill(p.pid, SIGSTOP) == 0, p.pid, "process") : (false, p.pid, "process")
+        guard alive, kill(p.pid, SIGSTOP) == 0 else { return (false, p.pid, "process") }
+        frozenProcs = frozenProcs.filter { kinAt($0.key)?.start == $0.value }                  // the ones gone
+        if let start = kinAt(p.pid)?.start { frozenProcs[p.pid] = start }
+        return (true, p.pid, "process")
     }
     frozenGroups[group] = execPath(group)
     return (killpg(group, SIGSTOP) == 0, group, "group")
@@ -1471,10 +1493,16 @@ func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
     if v.rule == "first-run" { fields["cdhash"] = p.cdhash }            // what Let it continue approves
     record(fields)
     if action == "frozen" && cfg.endAfter > 0 {
+        let caughtAt = Int64(Date().timeIntervalSince1970 * 1e6)
         // Nobody answered in time: end it, and say so with a line the app reads as this incident's outcome.
         DispatchQueue.global().asyncAfter(deadline: .now() + cfg.endAfter) {
-            // Let go, if it runs again even though that signal wasn't seen; otherwise gone. Its family follows either way.
-            guard scope == "scripts" || stillHeld(scope, id) else {
+            // Running again while its family and files are still held: nobody decided (that settles them), so something
+            // let it go behind your back, and it ends like one nobody answered. Only a program from before the catch,
+            // never a later one given the same number.
+            let resumed = scope != "scripts" && !stillHeld(scope, id) && undecided(id)
+                && liveProcesses().contains { (scope == "group" ? $0.group : $0.pid) == id && $0.start < caughtAt }
+            // Let go, if it runs again and you decided; otherwise gone. Its family follows either way.
+            guard scope == "scripts" || stillHeld(scope, id) || resumed else {
                 settle(id, (scope == "group" ? killpg(id, 0) : kill(id, 0)) == 0 ? SIGCONT : SIGKILL); return
             }
             end(scope, id)
@@ -2038,6 +2066,13 @@ func selftest() -> Never {
     precondition(gopen("/tmp/stealer", wallet)?.rule == "guarded-file")
     precondition(gopen("/bin/cp", wallet, platform: true)?.freeze == true, "Apple's copy tools are how stealers grab files")
     precondition(gopen("/usr/libexec/secd", wallet, platform: true) == nil)
+    precondition(gopen("/usr/bin/grep", wallet, platform: true)?.rule == "guarded-file" && gopen("/usr/bin/sort", wallet, platform: true)?.rule == "guarded-file",
+                 "any of Apple's tools in /usr/bin, not only the copy tools: grep -a reads a file as well as cat does")
+    let finder = "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder"
+    lastAppleScript = Date()
+    let driven = gopen(finder, wallet, platform: true)?.rule
+    lastAppleScript = .distantPast
+    precondition(driven == "guarded-file" && gopen(finder, wallet, platform: true) == nil, "Finder may, unless osascript ran in the last ten minutes and may be driving it")
     precondition(g.evaluate(["process": ["audit_token": ["pid": 4242], "executable": ["path": "/tmp/stealer"]],
                              "event": rename("/Users/u/Library/Application Support/Exodus", to: "/tmp/e")])?.1.rule == "guarded-file", "a guarded folder moved away")
     precondition(gopen("/Users/u/Library/Application Support/Exodus2/x", "/Users/u/Library/Application Support/Exodus2/x") == nil, "a sibling folder isn't guarded")
@@ -2335,6 +2370,7 @@ func selftest() -> Never {
     precondition(del?.rule == "backup-wipe" && del?.freeze == true && run(esUnlink("/bin/rm", tmFile + "2", ppid: 4300, group: 4242)) == nil,
                  "a script deleting a backup: one catch, not thousands")
     precondition(run(esUnlink("/bin/rm", tmFile, ppid: 4100, group: 7101)) == nil, "you deleting it in Terminal")
+    precondition(run(esUnlink("/usr/bin/vim", tmFile, ppid: 4300, group: 4242), at: 120)?.rule == "backup-wipe", "any of Apple's tools in /usr/bin a script drives, such as vim")
     precondition(run(esUnlink("/System/Library/CoreServices/backupd.bundle/Contents/Resources/backupd", "/Volumes/NAS/Mac.sparsebundle/bands/1f", ppid: 1, group: 7102)) == nil
                  && run(esUnlink("/tmp/locker", "/Volumes/NAS/Mac.sparsebundle/bands/1f", ppid: 4500, group: 7103, platform: false))?.severity == .critical
                  && run(esUnlink("/bin/rm", "/Volumes/SSD/old/notes.txt", ppid: 4300, group: 7104)) == nil
@@ -2435,6 +2471,17 @@ func selftest() -> Never {
     let ownShell = ev(proc("/bin/zsh", pid: 4100, platform: true, group: 4100), signal(SIGCONT, to: proc("/tmp/stealer", pid: 5000, group: Int(getpgrp()), ppid: 4100)))
     precondition(ownShell?.refreeze == getpgrp() && ownShell?.freeze == false && ownShell?.severity == .low, "fg, or closing its Terminal window, keeps it frozen quietly")
     precondition(ev(deadfall, signal(SIGCONT, to: frozen)) == nil && frozenGroups.isEmpty, "Let it continue, pressed in Deadfall")
+    var noLeader: Int32 = 99_990
+    while kill(noLeader, 0) == 0 || errno != ESRCH { noLeader -= 1 }             // a group whose leader was killed: no such pid
+    frozenGroups = [noLeader: "/tmp/curl"]
+    let leaderless = ev(stranger, signal(SIGCONT, to: proc("/bin/bash", pid: 5002, group: Int(noLeader))))
+    frozenGroups = [:]
+    precondition(leaderless?.refreeze == noLeader, "killing a frozen group's leader doesn't set the rest of it free")
+    frozenProcs = [5003: 7]
+    let alone = ev(stranger, signal(SIGCONT, to: proc("/tmp/stealer", pid: 5003, group: 4100)))
+    let yours = ev(deadfall, signal(SIGCONT, to: proc("/tmp/stealer", pid: 5003, group: 4100)))
+    precondition(alone?.restop == 5003 && alone?.refreeze == 0 && yours == nil && frozenProcs.isEmpty,
+                 "a catch frozen on its own, as its group holds Terminal, is stopped again if anything but you lets it go")
     precondition(ev(stranger, signal(SIGCONT, to: frozen)) == nil, "once you let it go, it's no longer frozen")
     let killed = ev(stranger, signal(SIGKILL, to: theApp))
     precondition(killed?.rule == "tamper" && killed?.freeze == true && killed?.resume == 0, "killing Deadfall")
@@ -2511,6 +2558,10 @@ func selftest() -> Never {
     let off = ev(settingsApp, fda)
     precondition(off?.severity == .high && off?.freeze == false, "you turning off Full Disk Access gets an alert")
     precondition(ev(proc("/usr/bin/tccutil", platform: true), fda)?.freeze == true, "a script turning it off is frozen")
+    applyingGroups = [600: now.addingTimeInterval(60)]
+    let duringApply = ev(proc("/usr/bin/tccutil", platform: true), fda)?.freeze
+    applyingGroups = [:]
+    precondition(duringApply == true, "while Deadfall applies its settings, only its own script may")
     precondition(ev(settingsApp, ["tcc_modify": ["service": "kTCCServiceCamera", "identity": helperPath, "update_type": 3, "right": 0]]) == nil
                  && ev(settingsApp, ["tcc_modify": ["service": "kTCCServiceSystemPolicyAllFiles", "identity": helperPath, "update_type": 1, "right": 2]]) == nil,
                  "other services, and granting it")
@@ -2553,9 +2604,16 @@ func selftest() -> Never {
     restoreFrozenGroups(from: log)
     let restored = frozenGroups[napGroup] != nil
     frozenGroups = [:]
+    // The program caught deleted its file (or was ended); the group it ran in is still paused, from before the catch.
+    let later = iso.string(from: Date().addingTimeInterval(5))
+    try! #"{"action":"frozen","scope":"group","pid":\#(nap.processIdentifier),"pgid":\#(napGroup),"exe":"/tmp/deleted","time":"\#(later)"}"#
+        .write(toFile: log, atomically: true, encoding: .utf8)
+    restoreFrozenGroups(from: log)
+    let byGroup = frozenGroups[napGroup] != nil
+    frozenGroups = [:]
     kill(nap.processIdentifier, SIGKILL); nap.waitUntilExit()
     try? FileManager.default.removeItem(atPath: log)
-    precondition(stranger2 && restored, "a restart keeps what's still frozen frozen, and only that")
+    precondition(stranger2 && restored && byGroup, "a restart keeps what's still frozen frozen, and only that")
 
     // An access list on the app would let you write to it after all
     FileManager.default.createFile(atPath: log, contents: Data())
@@ -2569,6 +2627,10 @@ func selftest() -> Never {
     raised.formUnion(footholdSelftest())
     // The rules no check above sets off, each with something innocent beside it
     func any(_ event: [String: Any]) -> Verdict? { noted(e.evaluate(["process": proc("/usr/libexec/x", platform: true), "event": event])?.1) }
+    precondition(["tell app \"Finder\" to duplicate file \"a\" to folder \"x\"", "tell application id \"com.apple.finder\" to duplicate file \"a\" to folder \"x\""]
+                    .allSatisfy { exec("/usr/bin/osascript", ["osascript", "-e", $0])?.rule == "finder-file-grab" }
+                 && exec("/usr/bin/osascript", ["osascript", "-l", "JavaScript", "-e", "Application('Finder').duplicate(Path('/a'), {to: Path('/x')})"])?.rule == "finder-file-grab",
+                 "Finder named any way AppleScript or JavaScript can")
     precondition(exec("/usr/bin/osascript", ["osascript", "-e", "tell application \"Finder\" to duplicate (every file of folder \"Documents\") to folder \"x\""])?.rule == "finder-file-grab"
                  && exec("/usr/bin/osascript", ["osascript", "-e", "tell application \"Finder\" to activate"]) == nil, "Finder copying your files, not Finder coming forward")
     precondition(exec("/usr/bin/killall", ["killall", "Terminal"])?.rule == "terminal-killed" && exec("/usr/bin/killall", ["killall", "Dock"]) == nil)

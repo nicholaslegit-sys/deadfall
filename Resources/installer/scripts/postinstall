@@ -16,12 +16,18 @@ WANT=$(/bin/cat "$(/usr/bin/dirname "$0")/app.cdhash")
 # Not /tmp: the helper alerts on any unsigned or ad-hoc signed program started from a shared folder, this copy included.
 RUN=$(/usr/bin/mktemp -d /Library/Caches/deadfall-setup.XXXXXX) || exit 0
 trap '/bin/rm -rf "$RUN"' EXIT
-/bin/chmod 755 "$RUN"
+# The copy is root's before it's checked, and nobody else can even look in until then, so nothing that opened a file
+# of it for writing beforehand is left holding one. Then Deadfall, run as you, needs to read it.
+copy() {
+  /usr/bin/ditto --noacl "$APP" "$RUN/Deadfall.app" && /usr/sbin/chown -R root:wheel "$RUN/Deadfall.app" &&
+    /bin/chmod -R go-w "$RUN/Deadfall.app" &&
+    /usr/bin/codesign --verify --deep --strict -R="cdhash H\"$WANT\"" "$RUN/Deadfall.app" && /bin/chmod 755 "$RUN"
+}
 # Setup runs on a first install, or to update a helper that's installed. Turning protection off removes the helper's
 # plist but keeps Deadfall's system folder, so an update leaves protection you turned off, off.
 if [ -d "/Library/Application Support/Deadfall" ] && [ ! -f /Library/LaunchDaemons/local.deadfall.daemon.plist ]; then
   echo "Deadfall: protection is off, so the update leaves it off."
-elif ! /usr/bin/ditto "$APP" "$RUN/Deadfall.app" || ! /usr/bin/codesign --verify --deep --strict -R="cdhash H\"$WANT\"" "$RUN/Deadfall.app"; then
+elif ! copy; then
   echo "Deadfall: the app in /Applications isn't the one this package carried, so its setup didn't run."
 elif SCRIPT=$(as_user "$RUN/Deadfall.app/Contents/MacOS/Deadfall" --install-script --app "$APP"); then
   printf '%s\n' "$SCRIPT" | /bin/sh -e && echo "Deadfall: helper installed." || echo "Deadfall: the helper didn't install."

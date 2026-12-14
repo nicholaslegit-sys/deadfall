@@ -201,13 +201,14 @@ extension Int {
     var grouped: String { formatted(.number.grouping(.automatic)) }
 }
 
-/// Starts a program in a new process group, so killpg(pid, …) ends it and everything it started.
+/// Starts a program in a new session and process group, so killpg(pid, …) ends it and everything it started.
 func spawnGroup(_ args: [String], env: [String: String] = ProcessInfo.processInfo.environment, cwd: String? = nil) throws -> pid_t {
     var attr: posix_spawnattr_t?
     posix_spawnattr_init(&attr)
     defer { posix_spawnattr_destroy(&attr) }
-    posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP))
-    posix_spawnattr_setpgroup(&attr, 0)
+    // Its own session, not only its own group: a program in another session can't join Deadfall's group (setpgid) and
+    // borrow the window the helper opens for the group applying Deadfall's settings.
+    posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID))
     var actions: posix_spawn_file_actions_t?
     posix_spawn_file_actions_init(&actions)
     defer { posix_spawn_file_actions_destroy(&actions) }
