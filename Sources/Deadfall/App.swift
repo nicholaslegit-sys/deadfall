@@ -1532,6 +1532,9 @@ enum SelfTest {
         check(proof("2026-12-13", "5eed15a777") == 22 && proof("2026-12-13", w12) >= 12 && w12.range(of: #"^[0-9a-f]{1,16}$"#, options: .regularExpression) != nil
               && Telemetry.zeroBits([0, 0, 0x0f] as [UInt8]) == 20 && Telemetry.zeroBits([0x80] as [UInt8]) == 0 && Telemetry.zeroBits([0x01, 0] as [UInt8]) == 7,
               "telemetry: the work for an anonymous ID is what the collector checks (\(w12))")
+        check(Telemetry.moreWork(24, than: 22) == 24 && Telemetry.moreWork(22, than: 22) == nil && Telemetry.moreWork(29, than: 22) == nil
+              && Telemetry.moreWork("24", than: 22) == nil && Telemetry.moreWork(nil, than: 22) == nil,
+              "telemetry: on a busy day the app pays the extra work the collector asks for, up to about a minute's worth")
         let yours = Decoy(id: "custom-selftest", label: "t", symbol: "x", group: "Your bait", relativePath: "/tmp/deadfall-selftest-bait", content: .secrets)
         check(Decoy.catalog.allSatisfy { Telemetry.tripwire("decoy", target: $0.path, custom: [yours]).map(Telemetry.tripwireKinds.contains) == true }
               && Telemetry.tripwire("decoy", target: yours.path, custom: [yours]) == "custom"

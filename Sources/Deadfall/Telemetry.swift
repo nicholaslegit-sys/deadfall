@@ -169,18 +169,32 @@ final class Telemetry {
         return json(report)
     }
 
-    /// Gets an ID from the collector, paying for it with a few seconds of work it checks in microseconds. If that doesn't
-    /// get through, the next day's report tries again.
+    /// Gets an ID from the collector, paying for it with a few seconds of work it checks in microseconds. On a busy day
+    /// the collector asks for more; up to `maxBits` (about a minute) is paid, past that the next day's report tries again,
+    /// as it does when the request doesn't get through.
     func register(now: Date = .now) async {
         guard shareCounts, available, installID == nil, !registering else { return }
         registering = true
         defer { registering = false }
         let day = Self.utcDay(now)
-        let work = await Task.detached(priority: .utility) { Self.work(day) }.value
-        guard let body = Self.json(["v": 1, "day": day, "work": work]), let r = await post("v1/register", body), r.status == 201,
-              let id = (try? JSONSerialization.jsonObject(with: r.data) as? [String: Any])?["id"] as? String, Self.plainID(id),
-              shareCounts else { return }                     // switched off meanwhile: not kept
-        installID = id
+        var bits = 22
+        while true {
+            let want = bits
+            let work = await Task.detached(priority: .utility) { Self.work(day, bits: want) }.value
+            guard let body = Self.json(["v": 1, "day": day, "work": work]), let r = await post("v1/register", body) else { return }
+            let answer = (try? JSONSerialization.jsonObject(with: r.data)) as? [String: Any]
+            if r.status == 400, let asked = Self.moreWork(answer?["bits"], than: bits), shareCounts { bits = asked; continue }
+            guard r.status == 201, let id = answer?["id"] as? String, Self.plainID(id), shareCounts else { return }  // switched off meanwhile: not kept
+            installID = id
+            return
+        }
+    }
+
+    /// The work a busy collector asks for, if it's more than was paid and no more than a Mac should spend on it.
+    nonisolated static let maxBits = 28
+    nonisolated static func moreWork(_ asked: Any?, than paid: Int) -> Int? {
+        guard let n = asked as? Int, n > paid, n <= maxBits else { return nil }
+        return n
     }
 
     /// A nonce the collector takes as work: the SHA-256 of "deadfall-register", the day and it, a line each, starts with

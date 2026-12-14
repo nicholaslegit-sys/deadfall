@@ -6,12 +6,15 @@ const KINDS = ["stealer", "ransomware", "dropper", "miner", "clipper", "spyware"
 const TRIPS = ["browser", "wallet", "devkey", "messaging", "custom", "guarded"];
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
 const PRINTABLE = /^[\x20-\x7E]+$/;
-// Limit: a flood of junk signatures can fill this and turn real new crashes away until it's pruned by hand.
+// When it's full, a new crash takes the place of the longest-quiet one reported only once, so junk can't lock real
+// crashes out, and a crash that came twice stays.
 const MAX_SIGNATURES = 2000;
 // A launch sends at most five crash reports; more than this from one connection in a day is someone else.
 const CRASHES_PER_DAY = 5;
 // An anonymous ID costs its Mac about a second of work, once: nothing for a Mac, a lot for someone minting thousands.
-const WORK_BITS = 22;
+// Each ID_STEP IDs given out in a day doubles the work for the next, so whoever tries to use up the day's IDs pays
+// more for every one, and a Mac on a quiet day still pays a second.
+const WORK_BITS = 22, ID_STEP = 250;
 // New IDs a connection may get in a day (a few Macs behind one router), and new IDs in all.
 const IDS_PER_CONNECTION = 3, IDS_PER_DAY = 5000;
 // Macs counted from one connection in a day.
@@ -90,14 +93,14 @@ function crash(b) {
 }
 
 // IPv4 as it is; IPv6 by its /64, which one home or one server usually holds whole, so it can't buy a fresh identity
-// per address.
-export function network(ip) {
+// per address. New IDs go by the /48, the most a single site is given, and what a free tunnel hands anyone.
+export function network(ip, prefix = 64) {
   const mapped = ip.match(/:(\d{1,3}(\.\d{1,3}){3})$/);
   if (!ip.includes(":") || mapped) return mapped ? mapped[1] : ip;
   const [head, tail] = ip.toLowerCase().split("%")[0].split("::");
   const h = head ? head.split(":") : [], t = tail ? tail.split(":") : [];
   const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill("0"), ...t];
-  return groups.slice(0, 4).map((g) => g.padStart(4, "0")).join(":") + "::/64";
+  return groups.slice(0, prefix / 16).map((g) => g.padStart(4, "0")).join(":") + `::/${prefix}`;
 }
 
 // A day's salt: random, kept in KV until a minute after the day ends, then gone. Never in D1, whose Time Travel keeps
@@ -120,8 +123,8 @@ async function saltFor(env, today) {
 
 // The connection, as a hash with the day's salt. The IP address itself never reaches storage.
 // `kind` keeps one use's hashes from matching another's: without the salt, gone after the day, nobody can compute either.
-async function connection(request, env, today, kind = "") {
-  return sha256((await saltFor(env, today)) + kind + network(request.headers.get("cf-connecting-ip") ?? ""));
+async function connection(request, env, today, kind = "", prefix = 64) {
+  return sha256((await saltFor(env, today)) + kind + network(request.headers.get("cf-connecting-ip") ?? "", prefix));
 }
 
 // One more use of a capped daily allowance: false once it's used up.
@@ -138,11 +141,13 @@ async function postRegister(request, env, today) {
   if (!registration(value)) return json({ error: "malformed" }, 400);
   if (value.day !== today) return json({ error: "wrong day", today }, 400);
   const proof = await sha256(`deadfall-register\n${value.day}\n${value.work}`);
-  if (zeroBits(proof) < (Number(env.WORK_BITS) || WORK_BITS)) return json({ error: "not enough work" }, 400);
+  const given = (await env.DB.prepare("SELECT n FROM quota WHERE day = ? AND h = 'ids'").bind(today).first())?.n ?? 0;
+  const bits = (Number(env.WORK_BITS) || WORK_BITS) + Math.floor(given / (Number(env.ID_STEP) || ID_STEP));
+  if (zeroBits(proof) < bits) return json({ error: "not enough work", bits }, 400);
   // Each piece of work buys one ID.
   if (!(await env.DB.prepare("INSERT OR IGNORE INTO seen (day, h) VALUES (?, ?)").bind(today, "work:" + proof).run()).meta.changes)
     return json({ error: "work already used" }, 400);
-  if (!(await spend(env, today, await connection(request, env, today, "id:"), IDS_PER_CONNECTION))) return enough();
+  if (!(await spend(env, today, await connection(request, env, today, "id:", 48), IDS_PER_CONNECTION))) return enough();
   if (!(await spend(env, today, "ids", IDS_PER_DAY))) return enough();
   const id = hex(crypto.getRandomValues(new Uint8Array(16)));
   await env.DB.prepare("INSERT INTO installs (h, since) VALUES (?, ?)").bind(await sha256(id), today).run();
@@ -178,10 +183,13 @@ async function postCrash(request, env, today, who) {
   const where = [value.process, value.exception.split(" ")[0], ...value.frames.slice(0, 8).map((f) => f.replace(/ \+ \d+$/, ""))];
   const sig = (await sha256(where.join("\n"))).slice(0, 16);
   const sample = JSON.stringify(value);
-  const known = await env.DB.prepare("UPDATE crashes SET last = ?, n = n + 1, app = ?, sample = ? WHERE sig = ?").bind(today, value.app, sample, sig).run();
+  // The first report's sample stays: a later sender can add to the count but not rewrite what the crash says.
+  const known = await env.DB.prepare("UPDATE crashes SET last = ?, n = n + 1, app = ? WHERE sig = ?").bind(today, value.app, sig).run();
   if (!known.meta.changes) {
     const room = await env.DB.prepare("UPDATE counters SET n = n + 1 WHERE name = 'signatures' AND n < ?").bind(MAX_SIGNATURES).run();
-    if (!room.meta.changes) return json({ error: "full" }, 429, { "retry-after": "86400" });
+    const made = room.meta.changes ||
+      (await env.DB.prepare("DELETE FROM crashes WHERE sig = (SELECT sig FROM crashes WHERE n = 1 ORDER BY last, first LIMIT 1)").run()).meta.changes;
+    if (!made) return json({ error: "full" }, 429, { "retry-after": "86400" });
     await env.DB.prepare("INSERT OR IGNORE INTO crashes (sig, first, last, n, app, sample) VALUES (?, ?, ?, 1, ?, ?)").bind(sig, today, today, value.app, sample).run();
   }
   return json({ ok: true, sig });

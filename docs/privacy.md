@@ -47,7 +47,7 @@ A sprung tripwire is also counted among the catches above, as a `stealer`. The t
 
 ### Your anonymous ID
 
-When you turn sharing on, Deadfall asks the collector for an anonymous ID, much as OONI Probe does. The collector makes it at random, so nothing about you or your Mac goes into it. Deadfall pays for it with a few seconds of computing, a proof of work the collector checks in an instant. That costs one Mac nothing, but it gets expensive for someone minting thousands of fake IDs.
+When you turn sharing on, Deadfall asks the collector for an anonymous ID, much as OONI Probe does. The collector makes it at random, so nothing about you or your Mac goes into it. Deadfall pays for it with a few seconds of computing, a proof of work the collector checks in an instant. That costs one Mac nothing, but it gets expensive for someone minting thousands of fake IDs. On a day when many IDs have already been given out, the collector asks for more work, so nobody can use up the day's IDs cheaply.
 
 Every report carries the ID, so the collector counts each Mac once a day and turns away reports from Macs it never gave an ID to. Turning sharing off deletes the ID from your Mac; turning it on again gets a new one, with nothing linking the two. After a year the collector forgets it, and Deadfall quietly gets a new one. Deadfall 0.9.0 sent reports without an ID; those are no longer counted.
 
@@ -59,7 +59,7 @@ Reports go to a small Cloudflare Worker. It reads the country from the connectio
 
 The Worker keeps your ID only as a hash, with the day it was made, and deletes it after a year. To count a Mac once a day, it notes that the ID reported today, hashed with a random value made fresh each day. Once that value is gone, nobody can tell which days an ID reported, let alone what it sent.
 
-To keep one internet address from inflating the map, the Worker limits what each one gets in a day: three new IDs, five Macs counted, five crash reports. For that it keeps a hash of the connection's address (for IPv6, its /64 network) mixed with the same daily random value. That value lives only in memory and in a store that deletes it when the day ends; it never goes into the database, so not even the database's backups can turn a hash back into an address. The hashes themselves are deleted within the hour after the day ends. The IP address itself is never stored, and request logging is off.
+To keep one internet address from inflating the map, the Worker limits what each one gets in a day: three new IDs, five Macs counted, five crash reports. For that it keeps a hash of the connection's address (for IPv6, its /64 network, or its /48 for new IDs) mixed with the same daily random value. That value lives only in memory and in a store that deletes it when the day ends; it never goes into the database, so not even the database's backups can turn a hash back into an address. The hashes themselves are deleted within the hour after the day ends. The IP address itself is never stored, and request logging is off.
 
 The public numbers, on the map and from the collector, are rebuilt once an hour rather than live, so they don't show a single report arriving to the minute.
 
@@ -79,7 +79,7 @@ The public numbers, on the map and from the collector, are rebuilt once an hour 
 
 So that one connection can't flood the list, the collector takes at most five crash reports from it a day. To count them it keeps a hash made with the same daily value as above but different from the threat-count one, so a crash report can't be matched to a Mac's counts. It's deleted within the hour after the day ends.
 
-Crashes are grouped by where they happened. Each new kind opens a GitHub issue labelled `crash` holding the stripped report. The stripped reports are public, which is why everything above is dropped before anything is sent.
+Crashes are grouped by where they happened, and each group keeps the first stripped report it got, with a count and the days it was first and last seen. Each new kind opens a GitHub issue labelled `crash` holding that report. The list holds 2,000 kinds; when it's full, a new kind takes the place of the longest-quiet one that was reported only once. The stripped reports are public, which is why everything above is dropped before anything is sent.
 
 ## Turning it off
 

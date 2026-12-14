@@ -16,11 +16,14 @@ const check = (ok, what) => { if (!ok) failures.push(what); console.log(`${ok ? 
 const sql = (command) => JSON.parse(execFileSync(wrangler, ["d1", "execute", "deadfall-collector", "--local", "--persist-to", state, "--json", "--command", command],
   { encoding: "utf8", env: { ...process.env, CI: "1" } })).at(-1).results;
 
-// IPv6 counts by its /64; IPv4, mapped or not, by its address.
+// IPv6 counts by its /64 (new IDs by its /48); IPv4, mapped or not, by its address.
 check(network("2001:db8:1:2:3:4:5:6") === "2001:0db8:0001:0002::/64" && network("2001:DB8:1:2::9") === "2001:0db8:0001:0002::/64" &&
   network("2001:db8::1") === "2001:0db8:0000:0000::/64" && network("fe80::1%en0") === "fe80:0000:0000:0000::/64" &&
   network("::ffff:203.0.113.9") === "203.0.113.9" && network("203.0.113.9") === "203.0.113.9" && network("::ffff:203.0.113.10") !== network("::ffff:203.0.113.9"),
   "a connection is its IPv4 address or its IPv6 /64");
+check(network("2001:db8:1:2:3:4:5:6", 48) === "2001:0db8:0001::/48" && network("2001:db8:1:ffff::1", 48) === network("2001:db8:1:2::1", 48) &&
+  network("2001:db8:2::1", 48) !== network("2001:db8:1::1", 48) && network("203.0.113.9", 48) === "203.0.113.9",
+  "for new IDs, an IPv6 site is its /48");
 check(zeroBits("000fff") === 12 && zeroBits("8000") === 0 && zeroBits("0000") === 16 && zeroBits("01") === 7 && zeroBits("3") === 2,
   "zero bits are counted from the top of the hash");
 check(zeroBits(createHash("sha256").update("deadfall-register\n2026-12-13\n5eed15a777").digest("hex")) === 22, "the shared work vector the app's self-test also checks has 22 zero bits");
@@ -29,13 +32,16 @@ check(zeroBits(createHash("sha256").update("deadfall-register\n2026-12-13\n5eed1
 const BITS = 8;
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 const proof = (day, work) => sha(`deadfall-register\n${day}\n${work}`);
-const solve = (day, enough = true) => {
-  for (let n = Math.floor(Math.random() * 2 ** 40); ; n++) { const w = n.toString(16); if ((zeroBits(proof(day, w)) >= BITS) === enough) return w; }
+// The test's ID_STEP: every 1,000 IDs given out in a day, the next need one more bit.
+const STEP = 1000;
+// A nonce with at least `bits` zero bits, or (enough = false) fewer.
+const solve = (day, enough = true, bits = BITS) => {
+  for (let n = Math.floor(Math.random() * 2 ** 40); ; n++) { const w = n.toString(16); if ((zeroBits(proof(day, w)) >= bits) === enough) return w; }
 };
 const utcDay = () => new Date().toISOString().slice(0, 10);
 
 execFileSync(wrangler, ["d1", "migrations", "apply", "deadfall-collector", "--local", "--persist-to", state], { stdio: "pipe", env: { ...process.env, CI: "1" } });
-const dev = spawn(wrangler, ["dev", "--local", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state, "--test-scheduled", "--var", `WORK_BITS:${BITS}`], { stdio: "pipe" });
+const dev = spawn(wrangler, ["dev", "--local", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state, "--test-scheduled", "--var", `WORK_BITS:${BITS}`, "--var", `ID_STEP:${STEP}`], { stdio: "pipe" });
 let log = "";
 dev.stdout.on("data", (d) => (log += d));
 dev.stderr.on("data", (d) => (log += d));
@@ -94,12 +100,20 @@ try {
     check(r.status === 400, `registration rejects ${what} (${r.status})`);
   }
   const regs = [];
-  for (const ip of ["2001:db8:5:5::1", "2001:db8:5:5::2", "2001:db8:5:5:ffff::3", "2001:db8:5:5::4"]) regs.push((await register(ip)).status);
-  check(regs.slice(0, 3).every((s) => s === 201) && regs[3] === 429, `one connection gets three new IDs a day, an IPv6 /64 being one connection (${regs})`);
-  sql(`INSERT INTO quota (day, h, n) VALUES ('${utcDay()}', 'ids', 5000) ON CONFLICT (day, h) DO UPDATE SET n = 5000`);
-  const full = (await register("198.51.100.40")).status;
-  check(full === 429, `past 5,000 new IDs in a day, no more are given out (${full})`);
-  sql("UPDATE quota SET n = 0 WHERE h = 'ids'");
+  for (const ip of ["2001:db8:5:1::1", "2001:db8:5:2::2", "2001:db8:5:ffff:ffff::3", "2001:db8:5:3::4"]) regs.push((await register(ip)).status);
+  check(regs.slice(0, 3).every((s) => s === 201) && regs[3] === 429, `one site gets three new IDs a day, however many /64s of its /48 it asks from (${regs})`);
+  // A busy day costs more: after 2 x ID_STEP IDs, the next needs two more bits of work, and the answer says how many.
+  const issuedSoFar = sql(`SELECT n FROM quota WHERE day = '${utcDay()}' AND h = 'ids'`)[0].n;
+  sql(`UPDATE quota SET n = ${2 * STEP} WHERE h = 'ids'`);
+  let cheap; do { cheap = solve(utcDay()); } while (zeroBits(proof(utcDay(), cheap)) >= BITS + 2);
+  const busy = await register("198.51.100.41", { v: 1, day: utcDay(), work: cheap });
+  check(busy.status === 400 && busy.json?.bits === BITS + 2, `on a busy day, the usual work isn't enough and the answer asks for more (${busy.status} ${busy.text})`);
+  const paid = await register("198.51.100.42", { v: 1, day: utcDay(), work: solve(utcDay(), true, BITS + 2) });
+  check(paid.status === 201, `the extra work buys the ID (${paid.status})`);
+  sql(`UPDATE quota SET n = 5000 WHERE h = 'ids'`);
+  const full = (await register("198.51.100.40", { v: 1, day: utcDay(), work: solve(utcDay(), true, BITS + 5) })).status;
+  check(full === 429, `past 5,000 new IDs in a day, no more are given out, whatever the work (${full})`);
+  sql(`UPDATE quota SET n = ${issuedSoFar} WHERE h = 'ids'`);
 
   // What the test sends, so the expected totals are computed here, not copied from the Worker.
   const report = (id, counts, tripwires) => ({ v: 2, id, app: "0.9.1", counts, ...(tripwires && { tripwires }) });
@@ -163,6 +177,10 @@ try {
   const c2 = await call("/v1/crash", { ip: "192.0.2.2", body: { ...crashReport(), app: "0.9.1", frames: crashReport().frames.map((f) => f.replace("+ 412", "+ 999")) } });
   check(c1.json?.ok && /^[0-9a-f]{16}$/.test(c1.json.sig), "a stripped crash report is accepted");
   check(c1.json?.sig === c2.json?.sig, "the same crash at a different offset groups under one signature");
+  const c3 = await call("/v1/crash", { ip: "192.0.2.3", body: { ...crashReport(), exception: "EXC_BAD_ACCESS buy pills at example dot com" } });
+  const [firstSample] = sql(`SELECT n, sample FROM crashes WHERE sig = '${c1.json?.sig}'`);
+  check(c3.json?.sig === c1.json?.sig && firstSample?.n === 3 && JSON.parse(firstSample.sample).exception === "EXC_BAD_ACCESS (SIGSEGV)",
+    `a later report adds to a crash's count but can't rewrite its sample (${firstSample?.n}, ${firstSample && JSON.parse(firstSample.sample).exception})`);
   const crashBad = [
     ["a user path", crashReport(["deadfalld /Users/jdoe/x + 1"])],
     ["a URL", crashReport(["deadfalld main + 1", "see https://evil.example"])],
@@ -186,6 +204,17 @@ try {
   check(burst.slice(0, 5).every((s) => s === 200) && burst[5] === 429, `one connection gets five crash reports a day (${burst})`);
   const [{ sigs, counted }] = sql("SELECT (SELECT COUNT(*) FROM crashes) AS sigs, (SELECT n FROM counters WHERE name = 'signatures') AS counted");
   check(sigs === counted && sigs === 3, `the signature counter matches the crashes kept (${counted} counted, ${sigs} kept)`);
+  // Full: a new crash takes the place of the longest-quiet one reported once; crashes reported twice stay.
+  sql("UPDATE counters SET n = 2000 WHERE name = 'signatures'");
+  const once1 = sql("SELECT sig FROM crashes WHERE n = 1").map((r) => r.sig);
+  const fresh = await call("/v1/crash", { ip: "192.0.2.70", body: crashReport(["deadfalld brand new + 1"]) });
+  const after = sql("SELECT sig, n FROM crashes");
+  check(fresh.status === 200 && after.length === 3 && after.some((r) => r.sig === fresh.json.sig) && !after.some((r) => once1.includes(r.sig)) &&
+    after.some((r) => r.sig === c1.json?.sig), `when full, a new crash replaces one reported only once (${fresh.status}, ${after.length} kept)`);
+  sql(`UPDATE crashes SET n = 2 WHERE sig = '${fresh.json?.sig}'`);
+  const locked = await call("/v1/crash", { ip: "192.0.2.71", body: crashReport(["deadfalld another + 1"]) });
+  check(locked.status === 429 && sql("SELECT COUNT(*) AS n FROM crashes")[0].n === 3, `when full of crashes reported twice or more, a new one waits (${locked.status})`);
+  sql("UPDATE counters SET n = 3 WHERE name = 'signatures'");
 
   const stale = (await call("/v1/stats", { ip: "198.51.100.96" })).json;
   check(stale?.total === 0, `public numbers don't move between hourly rebuilds (${stale?.total})`);
@@ -220,7 +249,7 @@ try {
 
   const crashes = (await call("/v1/crashes", { ip: "198.51.100.98" })).json;
   const ours = crashes?.crashes?.find((c) => c.sig === c1.json?.sig);
-  check(ours?.n === 2 && ours.app === "0.9.1" && /^\d{4}-\d\d-\d\d$/.test(ours.first) && ours.sample?.process === "deadfalld", "crash list shows the grouped crash, its count, latest version and day only");
+  check(ours?.n === 3 && ours.app === "0.9.0" && /^\d{4}-\d\d-\d\d$/.test(ours.first) && ours.sample?.process === "deadfalld", "crash list shows the grouped crash, its count, latest version and day only");
 
   let limited = 0;
   for (let i = 0; i < 15; i++) if ((await call("/v1/stats", { ip: "198.51.100.200" })).status === 429) limited++;

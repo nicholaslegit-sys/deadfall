@@ -9,7 +9,8 @@ import { join } from "node:path";
 
 const KINDS = ["stealer", "ransomware", "dropper", "miner", "clipper", "spyware", "persistence", "malware", "tamper"];
 const TRIPS = ["browser", "wallet", "devkey", "messaging", "custom", "guarded"];
-const MAX_NEW_ISSUES = 3; // Limit: caps junk issues from forged reports at 3 a run; triage by the `crash` label.
+// Anyone can send a crash report, so forged ones can make junk issues: at most 3 a run, and none while 10 are open.
+const MAX_NEW_ISSUES = 3, MAX_OPEN_ISSUES = 10;
 
 const fail = (why) => { throw new Error(why); };
 const isCount = (n) => Number.isInteger(n) && n >= 0;
@@ -89,17 +90,22 @@ async function openIssues() {
   const valid = crashes.filter((c) => /^[0-9a-f]{16}$/.test(c.sig) && isCount(c.n) && c.sample?.process && c.sample?.exception);
   await github("POST", `/repos/${repo}/labels`, { name: "crash", color: "B23A2E", description: "Reported by Deadfall's opt-in crash reports" });
   const known = new Set();
+  let open = 0;
   for (let page = 1; page <= 10; page++) {
     const batch = await github("GET", `/repos/${repo}/issues?labels=crash&state=all&per_page=100&page=${page}`);
-    for (const i of batch) for (const m of i.title.matchAll(/\[([0-9a-f]{16})\]/g)) known.add(m[1]);
+    for (const i of batch) {
+      for (const m of i.title.matchAll(/\[([0-9a-f]{16})\]/g)) known.add(m[1]);
+      if (i.state === "open" && !i.pull_request) open++;
+    }
     if (batch.length < 100) break;
   }
   const fresh = valid.filter((c) => !known.has(c.sig));
-  for (const c of fresh.slice(0, MAX_NEW_ISSUES)) {
+  const room = Math.max(0, Math.min(MAX_NEW_ISSUES, MAX_OPEN_ISSUES - open));
+  for (const c of fresh.slice(0, room)) {
     const issue = await github("POST", `/repos/${repo}/issues`, issueFor(c, repo));
     console.log(`opened #${issue.number} for ${c.sig}`);
   }
-  console.log(`${valid.length} crash signatures, ${fresh.length} new, ${Math.min(fresh.length, MAX_NEW_ISSUES)} opened`);
+  console.log(`${valid.length} crash signatures, ${fresh.length} new, ${open} open, ${Math.min(fresh.length, room)} opened`);
 }
 
 function selftest() {
