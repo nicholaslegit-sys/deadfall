@@ -1080,6 +1080,9 @@ enum SelfTest {
             t.learnUntil = Date(timeIntervalSince1970: 2_000_000_000)
             let args = t.helperArgs(decoys: ["/Users/u/.aws/credentials"])
             check(!args.joined().contains("Exodus") || fm.fileExists(atPath: "/Applications/Exodus.app"), "a wallet guard is sent only when that wallet is here")
+            check(Tripwire().guardPins(root: ["/Applications/Exodus.app": "PINNED1234"])["/Applications/Exodus.app"] == "PINNED1234"
+                  && (fm.fileExists(atPath: "/Applications/Bitcoin-Qt.app") || Tripwire().guardPins(root: [:])["/Applications/Bitcoin-Qt.app"] == nil),
+                  "a guarded app stays pinned to the developer root's copy recorded, whatever is at its path now")
             var off = t
             off.disabledGuards = ["g"]
             check(!off.helperArgs(decoys: []).joined().contains(bait.path), "a guard switched off isn't sent")
@@ -1143,17 +1146,19 @@ enum SelfTest {
         let lines = Protection.installLines(app: "/Applications/Deadfall.app", helper: "/Applications/Deadfall.app/Contents/Resources/deadfalld",
                                             plist: Data("p".utf8), settings: Data("s".utf8), requirement: "R1", appRequirement: "R2")
         func at(_ prefix: String) -> Int { lines.firstIndex { $0.hasPrefix(prefix) } ?? -1 }
-        let order = [at(": > "), at("chown -R root:wheel '/Applications/Deadfall.app'"), at("/usr/bin/codesign --verify --strict -R='R2'"),
+        let order = [at(": > "), at("/usr/bin/ditto --noacl '/Applications/Deadfall.app'"), at("chown -R root:wheel \"$T/new.app\""),
+                     at("/usr/bin/codesign --verify --strict -R='R2' \"$T/new.app\""), at("mv '/Applications/Deadfall.app' \"$T/old.app\""),
+                     at("mv \"$T/new.app\" '/Applications/Deadfall.app'"),
                      at("[ -d '/Library/PrivilegedHelperTools' ] || install -d -m 1755 -o root -g wheel '/Library/PrivilegedHelperTools'"), at("install -m 755"),
                      at("/usr/bin/codesign --verify --strict -R='R1'"), at("printf '%s' '\(Data("s".utf8).base64EncodedString())'"),
                      at("launchctl bootout"), at(Protection.untilGone), at("launchctl bootstrap")]
         check(order.allSatisfy { $0 > 0 } && order == order.sorted() && lines.last == "rm -f " + shellQuote(Paths.applying.path)
               && lines[0] == "set -e" && lines[1].hasPrefix("mkdir -p ") && order[0] == 2 && lines[3] == "trap \"rm -f \(shellQuote(Paths.applying.path))\" EXIT"
-              && at("chmod -R -N") == order[1] + 1
+              && at("chmod -R -N") == order[2] + 1
               && sh("/bin/sh", ["-n", "-c", lines.joined(separator: "\n")]).ok
               && !Protection.installLines(app: "/Users/u/build/Deadfall.app", helper: "h", plist: Data(), settings: Data(), requirement: "R1", appRequirement: "R2")
                 .contains { $0.contains("chown -R") },
-              "the install script runs in a safe order, and only takes over an app in /Applications (\(order))")
+              "the install script runs in a safe order, puts a fresh root-owned copy in place of the app, and only takes over an app in /Applications (\(order))")
 
         // Root's copy of the settings: what it keeps, and older settings without the lock still load
         var locked = Tripwire()

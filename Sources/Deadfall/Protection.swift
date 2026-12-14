@@ -696,12 +696,18 @@ final class Protection {
         ]
         if app.hasPrefix("/Applications/") {
             // Root owns the app from now on, so nothing running as you can patch it, or the helper copied out of it below.
+            // A fresh copy, root's from the start in a folder nobody else can open, then put in place of the app: a program
+            // of yours that opened the app for writing before now is left holding the old one, which goes.
             // Then it must still be the app you signed: an app changed before this point fails here.
             // Limit: on a Mac where codesign can use your signing key without asking, the signature proves little;
             // root ownership is what protects Deadfall.
             // An access list would let you write to it whatever its owner and mode say, so they all go.
-            lines += ["chown -R root:wheel \(bundle)", "chmod -R -N \(bundle)", "chmod -R go-w \(bundle)",
-                      "/usr/bin/codesign --verify --strict -R=\(shellQuote(appRequirement)) \(bundle) || { rm -f \(marker); echo 'The app failed its signature check, so the helper was not installed.' >&2; exit 1; }"]
+            lines += ["T=$(mktemp -d /Applications/.deadfall-XXXXXX)", "trap \"rm -f \(marker); rm -rf \\\"$T\\\"\" EXIT",
+                      "/usr/bin/ditto --noacl \(bundle) \"$T/new.app\"",
+                      "chown -R root:wheel \"$T/new.app\"", "chmod -R -N \"$T/new.app\"", "chmod -R go-w \"$T/new.app\"",
+                      "/usr/bin/codesign --verify --strict -R=\(shellQuote(appRequirement)) \"$T/new.app\" || { echo 'The app failed its signature check, so the helper was not installed.' >&2; exit 1; }",
+                      "mv \(bundle) \"$T/old.app\"",
+                      "mv \"$T/new.app\" \(bundle) || { mv \"$T/old.app\" \(bundle); exit 1; }"]
         }
         return lines + [
             "if [ -L \(incidents) ]; then rm -f \(incidents); fi",

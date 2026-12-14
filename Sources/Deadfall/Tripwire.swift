@@ -71,11 +71,8 @@ struct GuardedFile: Codable, Hashable, Identifiable {
         ]
     }()
 
-    /// What the helper gets. Apps are pinned to the team that signed them when this is applied.
-    var arg: [String: Any] {
-        let trusted = apps.filter { FileManager.default.fileExists(atPath: $0) }.compactMap(TrustedApp.from)
-        return ["label": label, "root": path, "apps": trusted.map(\.arg), "anySigned": anySigned]
-    }
+    /// What the helper gets, but for the apps: Tripwire.helperArgs adds them, pinned.
+    var arg: [String: Any] { ["label": label, "root": path, "apps": [Any](), "anySigned": anySigned] }
 }
 
 /// Everything the Tripwire and Guarded files settings change. Saved as one value.
@@ -109,6 +106,22 @@ struct Tripwire: Codable, Equatable {
     var lock: Bool?
     /// Code hashes of downloaded programs you let run past the first-run check. Optional so older settings still load.
     var approved: [String]?
+    /// Each built-in guard's app, pinned to the developer that signed it when it was first applied. Root's copy keeps them,
+    /// so an app swapped in later under the same name isn't trusted with what the real one keeps, and removing the app
+    /// doesn't drop its guard. Optional so older settings still load.
+    var pins: [String: String]?
+
+    /// Root's pins, then for an app not pinned yet, the developer signing it now. Never an app with no developer: an
+    /// unsigned or ad-hoc app at that path could be anybody's.
+    func guardPins(root: [String: String]? = Tripwire.inForce?.pins) -> [String: String] {
+        var p = root ?? [:]
+        for g in GuardedFile.builtIn {
+            for app in g.apps where p[app] == nil {
+                if FileManager.default.fileExists(atPath: app), let t = TrustedApp.from(app), t.pinned { p[app] = t.team }
+            }
+        }
+        return p
+    }
 
     static var saved: Tripwire {
         UserDefaults.standard.data(forKey: "tripwire").flatMap { try? JSONDecoder().decode(Tripwire.self, from: $0) } ?? Tripwire()
@@ -117,7 +130,7 @@ struct Tripwire: Codable, Equatable {
 
     /// What root's copy holds: all of it but the sound and the alarm style, which only change how a catch sounds
     /// and so don't need your password to change.
-    var rooted: Tripwire { var t = self; t.sound = nil; return t }
+    var rooted: Tripwire { var t = self; t.sound = nil; t.pins = guardPins(); return t }
 
     /// The settings the helper was installed with, from root's copy. nil while protection is off,
     /// so a copy left from before never outranks what you changed since.
@@ -134,9 +147,13 @@ struct Tripwire: Codable, Equatable {
         func json(_ o: Any) -> String { String(decoding: (try? JSONSerialization.data(withJSONObject: o, options: [.sortedKeys, .withoutEscapingSlashes])) ?? Data(), as: UTF8.self) }
         var a: [String] = []
         for p in placed { a += ["--decoy", p] }
-        for g in guards where !disabledGuards.contains(g.id) && g.present {
+        let pins = guardPins()
+        let fm = FileManager.default
+        for g in guards where !disabledGuards.contains(g.id)
+            && (g.present || (!g.custom && fm.fileExists(atPath: g.path) && g.apps.contains { pins[$0] != nil })) {
             var arg = g.arg
-            if g.custom { arg["apps"] = (guardApps[g.id] ?? []).map(\.arg) }
+            arg["apps"] = g.custom ? (guardApps[g.id] ?? []).map(\.arg)
+                : g.apps.compactMap { app in pins[app].map { TrustedApp(path: app, team: $0).arg } }
             a += ["--guard", json(arg)]
         }
         for t in trusted { a += ["--trust", json(t.arg)] }

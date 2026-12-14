@@ -389,11 +389,20 @@ extension Engine {
 
     /// A powerful permission granted. `app` is where the app was found (nil: nowhere), `signer` as `signer()` reads it.
     /// nil: another permission, taking one away, Deadfall itself, or Apple's own code given one the normal way.
+    /// Owned by root and writable by nobody else.
+    static func rootLocked(_ path: String) -> Bool {
+        var st = stat()
+        return lstat(path, &st) == 0 && st.st_uid == 0 && st.st_mode & 0o022 == 0
+    }
+
     static func permission(_ t: [String: Any], by: Proc, app: String?, signer: String?) -> Verdict? {
         let identity = t["identity"] as? String ?? ""
         // Deadfall: its helper's path, which only root can write to, or its exact ID signed like this helper. A name that only
-        // contains Deadfall's is anybody's.
-        let ours = identity == helperPath || (identity == "local.deadfall.app" && signer != nil && signer == ownSigner)
+        // contains Deadfall's is anybody's. Signed ad hoc, as a release is, names nobody: then it must also be the app in
+        // Applications that root keeps locked, which nothing of yours could have put there.
+        let named = signer.map { !["adhoc", "self-signed"].contains($0) } ?? false
+        let ours = identity == helperPath || (identity == "local.deadfall.app" && signer != nil && signer == ownSigner
+            && (named || (app == "/Applications/Deadfall.app" && rootLocked(app! + "/Contents/MacOS/Deadfall") && rootLocked(app!))))
         guard let perm = powerful[t["service"] as? String ?? ""], [1, 2].contains(t["update_type"] as? Int ?? 0),   // created or changed,
               [2, 3].contains(t["right"] as? Int ?? 0), !ours else { return nil }                                   // to allowed or limited
         // A prompt you answered (2) or a switch in System Settings (3), or Apple's own services. tccutil can only take permissions
@@ -799,8 +808,9 @@ func footholdSelftest() -> Set<String> {
                                    app: "/bin/bash", signer: "apple")?.severity == .high, "a script giving an Apple tool Full Disk Access")
     precondition(Engine.permission(grant("kTCCServiceSystemPolicyAllFiles", id: helperPath), by: settings, app: helperPath, signer: ownSigner) == nil, "Deadfall's own helper")
     precondition(Engine.permission(grant("kTCCServiceAccessibility", id: "com.evil.local.deadfall"), by: settings, app: "/Users/Shared/E.app", signer: "adhoc")?.severity == .high
-                 && Engine.permission(grant("kTCCServiceAccessibility", id: "local.deadfall.app"), by: settings, app: "/Users/Shared/D.app", signer: "ROGUE12345") != nil,
-                 "a name that only looks like Deadfall's, or Deadfall's ID signed by someone else")
+                 && Engine.permission(grant("kTCCServiceAccessibility", id: "local.deadfall.app"), by: settings, app: "/Users/Shared/D.app", signer: "ROGUE12345") != nil
+                 && Engine.permission(grant("kTCCServiceAccessibility", id: "local.deadfall.app"), by: settings, app: "/Users/Shared/D.app", signer: "adhoc") != nil,
+                 "a name that only looks like Deadfall's, or Deadfall's ID signed by someone else or ad hoc outside its locked place")
     let unknown = Engine.permission(grant("kTCCServiceMicrophone", reason: 2), by: settings, app: nil, signer: nil)
     precondition(unknown?.severity == .medium && unknown?.detail.contains("couldn't find") == true && unknown?.detail.contains("Malware") == false,
                  "an app Deadfall can't find, given a permission by you, is worth a look, not a scare")
