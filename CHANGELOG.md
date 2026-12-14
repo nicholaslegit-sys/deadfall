@@ -87,6 +87,8 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 - ⚑ A fire drill settles only its own catches, never a real one by the same rule at the same moment.
 - ⚑ Catch notes in Obsidian show what a caught program named itself and run, link or load none of it. Telegram connects only the chat that sends a code shown in Deadfall.
 - ⚑ Tor mode won't send anything through a program of yours on Tor's port that isn't the Tor Project's own.
+- ⚑ An app that moves itself into the process group of Deadfall's own app, or of a macOS service, can't get the helper to freeze them along with it when it's caught: only it and what it started are frozen.
+- ⚑ A program that renames a signed app's file over its own can't pass for that app: the helper believes a running program's signature only while the file on disk is still what runs.
 
 ## 0.9.0 · 2026-12-11
 

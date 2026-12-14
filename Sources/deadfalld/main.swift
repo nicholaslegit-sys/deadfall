@@ -1184,11 +1184,21 @@ func sealed(_ path: String) -> Bool {
 }
 
 /// A running process as an event would describe it. Its team comes unchecked from its signature; callers that trust it check it.
+/// Whether the file at a running program's path is still the code it runs. Renaming another file over a running program
+/// leaves macOS naming the old path, so the signature read there would be the newcomer's: a program could borrow a
+/// signed terminal's that way, and be spared as one. macOS compares the two for us.
+func runsWhatsOnDisk(_ pid: Int32) -> Bool {
+    var code: SecCode?
+    guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: pid] as CFDictionary, [], &code) == errSecSuccess, let code
+    else { return false }
+    return SecCodeCheckValidity(code, [], nil) == errSecSuccess
+}
+
 func procAt(_ pid: Int32) -> Proc {
     let exe = execPath(pid)
     var p = Proc(pid: pid, exe: exe, platform: sealed(exe))
     var code: SecStaticCode?, info: CFDictionary?
-    if isCode(exe), SecStaticCodeCreateWithPath(URL(fileURLWithPath: exe) as CFURL, [], &code) == errSecSuccess, let code,
+    if isCode(exe), runsWhatsOnDisk(pid), SecStaticCodeCreateWithPath(URL(fileURLWithPath: exe) as CFURL, [], &code) == errSecSuccess, let code,
        SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess, let d = info as? [String: Any] {
         p.signingID = d[kSecCodeInfoIdentifier as String] as? String ?? ""
         p.teamID = d[kSecCodeInfoTeamIdentifier as String] as? String ?? ""
@@ -1305,6 +1315,21 @@ func restoreFrozenGroups(from log: String = incidentsPath) {
     }
 }
 
+/// The account a process really runs as, whatever it became since: a sudo of yours is still yours.
+func realUser(_ pid: Int32) -> uid_t? {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    return proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size ? info.pbi_ruid : nil
+}
+
+/// Whether freezing a caught program's whole process group stops only what's its own. A program can move itself into any
+/// group in its session, and an app's session is launchd's, where Finder, Deadfall's own app and programs of macOS's
+/// service accounts lead groups too: one that joined such a group and then got caught would have this helper freeze them
+/// for it. So every member must run as the same account, and be neither Deadfall's app nor something never stopped.
+func ownGroup(_ members: [Kin], uid: uid_t, app: String, user: (Int32) -> uid_t? = realUser) -> Bool {
+    members.allSatisfy { m in user(m.pid) == uid && m.exe != app && !spared(m) }
+}
+
 /// Freezes the offender. Returns (froze, id, scope) where scope is "group" or "process".
 /// `orGroup`: if it already exited, as /bin/kill does right after sending its signal, freeze the group it ran in.
 func freeze(_ p: Proc, orGroup: Bool = false) -> (Bool, Int32, String) {
@@ -1321,7 +1346,10 @@ func freeze(_ p: Proc, orGroup: Bool = false) -> (Bool, Int32, String) {
     guard alive || (orGroup && p.group > 1) else { return (false, p.pid, "process") }
     let group = alive ? getpgid(p.pid) : p.group
     guard group > 1, group != getpgrp() else { return (false, p.pid, "process") }
-    if isProtected(procAt(group)) {                            // shares a group with something we must not stop
+    let members = liveProcesses().filter { $0.group == group }.map { k -> Kin in var k = k; k.exe = execPath(k.pid); return k }
+    let uid = (alive ? realUser(p.pid) : nil) ?? cfg.uid
+    // Shares a group with something we must not stop, or that isn't its to have stopped: just it, then its family.
+    if isProtected(procAt(group)) || !ownGroup(members, uid: uid, app: cfg.app + "/Contents/MacOS/Deadfall") {
         guard alive, kill(p.pid, SIGSTOP) == 0 else { return (false, p.pid, "process") }
         frozenProcs = frozenProcs.filter { kinAt($0.key)?.start == $0.value }                  // the ones gone
         if let start = kinAt(p.pid)?.start { frozenProcs[p.pid] = start }
@@ -2439,6 +2467,15 @@ func selftest() -> Never {
     precondition(!isProtected(Proc(pid: 9, exe: "/tmp/iTerm2", teamID: "H7V7XYVQ7D")), "a terminal's name needs a signature that proves its team")
     precondition(isProtected(Proc(pid: 9, exe: finderPath, platform: true)) && isProtected(Proc(pid: 9, exe: "/usr/bin/eslogger", platform: true))
                  && isProtected(Proc(pid: 9, exe: selfExe)), "Finder, eslogger and this helper are never frozen")
+    let users: [Int32: uid_t] = [100: 501, 101: 501, 102: 266, 103: 501]
+    func groupKin(_ pid: Int32, _ exe: String) -> Kin { Kin(pid: pid, start: 1, exe: exe) }
+    let groupApp = "/Applications/Deadfall.app/Contents/MacOS/Deadfall"
+    precondition(ownGroup([groupKin(100, "/tmp/x"), groupKin(101, "/usr/bin/curl")], uid: 501, app: groupApp, user: { users[$0] })
+                 && !ownGroup([groupKin(100, "/tmp/x"), groupKin(102, "/usr/sbin/distnoted")], uid: 501, app: groupApp, user: { users[$0] })
+                 && !ownGroup([groupKin(100, "/tmp/x"), groupKin(103, groupApp)], uid: 501, app: groupApp, user: { users[$0] })
+                 && !ownGroup([groupKin(100, "/tmp/x"), groupKin(getpid(), selfExe)], uid: 501, app: groupApp, user: { users[$0] ?? 501 }),
+                 "a caught program that moved into another account's group, Deadfall's app's, or this helper's, has only itself frozen")
+    precondition(runsWhatsOnDisk(getpid()) && !runsWhatsOnDisk(Int32.max - 1), "a running program's signature is read from disk only while the file there is what runs")
     // Trust needs an app or a real file: "/" trusted everything by prefix
     precondition(!Allow(["path": "/"]).matches(Proc(pid: 9, exe: "/tmp/x")) && !Allow(["path": "/Applications/../tmp/x.app"]).matches(Proc(pid: 9, exe: "/tmp/x.app/Contents/MacOS/x"))
                  && !Allow(["path": "tmp/x.app"]).matches(Proc(pid: 9, exe: "tmp/x.app/x")) && !Allow(["path": "/tmp/nothing-here"]).matches(Proc(pid: 9, exe: "/tmp/nothing-here")),
