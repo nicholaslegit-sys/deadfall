@@ -20,6 +20,8 @@ Malware no longer needs a launch agent to come back. The helper reads these as w
 - **Logins:** keys in `~/.ssh/authorized_keys` and root's, sshd settings that hand logins to a program or allow empty passwords, sudo rules (`NOPASSWD` is high), and password modules (PAM) loaded from outside macOS.
 - **Network:** the hosts file (a redirect is high; a block of Apple, GitHub, VirusTotal or Objective-See medium), web and SOCKS proxies, proxy scripts, DNS servers, and certificates trusted for every user. `networksetup` setting a proxy, `security add-trusted-cert` and `profiles install` alert as they run, unless you typed them.
 
+Claude Code plugins' hooks and MCP servers are read too, and so are curl's and wget's own settings files (`~/.curlrc`, `~/.wgetrc`), for a proxy, switched-off certificate checks or an address that goes elsewhere. A settings file that won't parse, or names a key twice so two programs read it differently, is flagged rather than skipped, and so is one too deep or too large to read whole.
+
 These alert; none freezes. Changes you make yourself in a settings window or a terminal still alert, quietly when the change is everyday (a new DNS server you typed, a credential helper).
 
 ## Permissions

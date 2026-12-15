@@ -33,7 +33,7 @@ A signal or suspend aimed at the app, the helper or its `eslogger` is a critical
 
 ### Its pieces stay put
 
-Renaming, deleting, truncating or re-permissioning the app, the helper, its LaunchDaemon plist, the catch log, the status file or root's copy of the settings is a critical catch. So is anything but Deadfall changing its scan memory, rules or quarantine, including through a hard link, a clone or an access list. "Deadfall" here means the installed app or the helper, by path: a copy signed the same way somewhere else doesn't count. `launchctl`, `defaults`, `tccutil` and friends run against Deadfall are frozen too. Scripts Deadfall itself runs as root (installing, applying, turning off) write `/Library/Application Support/Deadfall/.applying` first; the helper allows that script's process group for two minutes. Apple's Installer updating the app is allowed.
+Renaming, deleting, truncating or re-permissioning the app, the helper, its LaunchDaemon plist, the catch log, the status file or root's copy of the settings is a critical catch. So is anything but Deadfall changing its scan memory, rules or quarantine, including through a hard link, a clone or an access list. "Deadfall" here means the installed app or the helper, by path: a copy signed the same way somewhere else doesn't count. `launchctl`, `defaults`, `tccutil` and friends run against Deadfall are frozen too. Scripts Deadfall itself runs as root (installing, applying, turning off) write `/Library/Application Support/Deadfall/.applying` first; the helper allows that script's process group for two minutes. Only one of macOS's own shells, running as root and writing the marker, opens that window: reading it, or any other program writing it, opens nothing. The catch log, its archives and root's copy of the settings are root's, closed to every other account, with read access for you alone. Apple's Installer updating the app is allowed.
 
 ### Frozen stays frozen
 
@@ -41,7 +41,7 @@ Anything but Deadfall or root sending SIGCONT to a frozen program is frozen too,
 
 ### A dead helper shows
 
-The helper writes its status every 30 seconds and says "stopped" when it's told to quit. The app counts protection as on only while that's fresh, the pid is the helper and it isn't paused, and it notifies you when protection drops without you turning it off. It also notifies you when the catch log gets shorter, and when Full Disk Access for the helper or Deadfall's login item is removed.
+The helper writes its status every 30 seconds and says "stopped" when it's told to quit. It says "stalled" when it has been stuck on one event for a minute, and warns when macOS drops events because they come faster than it reads them, or when it can't write a catch to the log. The app counts protection as on only while that's fresh, the pid is the helper and it isn't paused, and it notifies you when protection drops without you turning it off. It also notifies you when the catch log gets shorter, and when Full Disk Access for the helper or Deadfall's login item is removed.
 
 ### Settings in force come from root
 
@@ -55,7 +55,9 @@ Settings › Ask for Touch ID to change settings. While it's on, every control t
 
 - It still acts a moment after the fact. Whatever a program sends between touching the bait and being frozen is gone. The fire drill measures that gap on your Mac. Freezing the whole family and locking what it packed narrow the gap. Closing it takes Endpoint Security AUTH events or a network filter extension, and both need Apple's paid developer program and Apple's approval.
 - A catch doesn't cut the network. A pf rule would cut off the whole Mac, would leave connections that are already open running, and would fight Apple's own pf rules.
-- The program that started the one caught is frozen only when it shares its process group. Otherwise it could be your shell or Terminal. How it happened shows it.
+- The program that started the one caught is frozen when it shares its process group. Outside the group, for a stealer's or ransomware's catch, it's frozen up to three steps back only when it's a script or a program with no developer, runs as you, and isn't at a terminal prompt: otherwise it could be your shell or Terminal. How it happened shows it.
+- The helper sees the commands programs run, not their environment. An Electron app told to run as plain Node through a variable looks like the app itself.
+- Anything running as you can read your settings, so it can learn where your decoys are; other accounts can't open your home folder to reach them. A file whose download mark a script removed is remembered until the helper restarts.
 - Files the family wrote and closed before the catch aren't locked, and neither are files it keeps outside the temporary folders or gives a second name. Programs it had launchd start for it (`launchctl`) aren't part of its family. Startup items flags those.
 - Malware running as root can still win in the end. It can write the marker itself, or unload the helper faster than Deadfall reacts. An Endpoint Security entitlement (a system extension that can deny events) is the real fix.
 - Deadfall never acts on its own app in /Applications while only root can change every folder down to it, and only when it's signed as the app (reading your keychain for the keys you saved in it, for one). A copy anywhere else, or another program put at its path, gets no such pass. Check for tampering in Settings › About, or the Terminal check in [Install](install.md#check-it-hasnt-been-tampered-with), tells you whether that app is still the release.

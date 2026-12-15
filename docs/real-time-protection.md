@@ -81,7 +81,7 @@ Browsers' password and cookie stores are held tighter. Only the browser itself, 
 
 ## Ransomware guard
 
-The same helper freezes any process that itself rewrites 8 or more files in Documents, Desktop, Pictures or iCloud Drive with ciphertext within 20 seconds. Each process is counted on its own. Ciphertext here means high entropy with no known file-format header. Files under 2 KB are too small to tell, so they don't count, and neither do zip-based documents, images, media, hidden folders or Apple's own services.
+The same helper freezes any process group that rewrites 8 or more files in Documents, Desktop, Pictures, Movies, Music or iCloud Drive with ciphertext within 20 seconds. A group is counted as one, so ransomware that starts a new program for each file is still one. Writing a file elsewhere and renaming it over yours counts as rewriting it. Ciphertext here means high entropy with no known file-format header, or a header that doesn't hold up (a database's or a zip's on scrambled data), or a long file that reads as text at the start and is scrambled from the middle. Files under 2 KB are too small to tell, so they don't count, and neither do real zip-based documents, images, media, hidden folders or Apple's own services in the system. A copy of one of Apple's tools put somewhere else counts like any other program.
 
 ## Crypto miners
 

@@ -416,7 +416,9 @@ private struct RemoveSheet: View {
         .padding(24)
         .frame(width: 640)
         .task {
-            let (app, id, name, helpers, team) = (report.app, report.bundleID, report.name, report.helpers, report.main.team)
+            let (app, id, name, helpers) = (report.app, report.bundleID, report.name, report.helpers)
+            // Only a developer Apple vouches for: a broken or self-made signature can name any developer's team.
+            let team = Uninstall.vouched(report.main.signer) ? report.main.team : nil
             let groups = report.main.entitlements["com.apple.security.application-groups"] as? [String] ?? []
             let claimed = !id.isEmpty && NSWorkspace.shared.urlsForApplications(withBundleIdentifier: id)
                 .contains { $0.standardizedFileURL.path != app.standardizedFileURL.path }

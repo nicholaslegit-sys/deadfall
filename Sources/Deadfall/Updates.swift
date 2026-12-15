@@ -241,9 +241,18 @@ struct ChangeRow: View {
                 .background(change.kind.color, in: RoundedRectangle(cornerRadius: 3))
                 .fixedSize()
                 .frame(width: 104, alignment: .leading)
-            Text(LocalizedStringKey(change.text)).fixedSize(horizontal: false, vertical: true)
+            Text(Updates.inline(change.text)).fixedSize(horizontal: false, vertical: true)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+extension Updates {
+    /// Release notes come from the release, not from the app: bold and code show, but no link in them can be clicked.
+    nonisolated static func inline(_ s: String) -> AttributedString {
+        var a = (try? AttributedString(markdown: s, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(s)
+        for run in a.runs where run.link != nil { a[run.range].link = nil }
+        return a
     }
 }
 

@@ -16,7 +16,7 @@ final class Telemetry {
     nonisolated static let kinds: [String: Kind?] = [
         "decoy": .stealer, "browser-credentials": .stealer, "guarded-file": .stealer, "fake-password-prompt": .stealer,
         "password-check": .stealer, "browser-key": .stealer, "finder-file-grab": .stealer, "archive-upload": .stealer,
-        "wallet-changed": .stealer,
+        "wallet-changed": .stealer, "notes-grab": .stealer,
         "ransomware": .ransomware, "backup-wipe": .ransomware,
         "first-run": .dropper, "disk-image-script": .dropper, "loader": .dropper, "hidden-home-binary": .dropper, "script-editor": .dropper,
         "crypto-miner": .miner,

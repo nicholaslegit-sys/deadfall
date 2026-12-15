@@ -2,8 +2,8 @@ import Foundation
 import Security
 
 /// Tor for the cage's Tor mode. Deadfall runs a private tor from Tor Browser, but only once macOS confirms it is the
-/// Tor Project's own signed build. Without Tor Browser it uses a Tor already running on this Mac (port 9050 or 9150), if
-/// it's Tor Browser's or another account's, such as a system service: any program running as you could be listening there.
+/// Tor Project's own signed build. Without Tor Browser it uses a Tor already running on this Mac (port 9050 or 9150), only
+/// if it's a program of yours that macOS confirms is the Tor Project's tor: another account's listener can't be checked.
 /// It never runs a tor it can't check, such as Homebrew's, which any program running as you could swap out.
 @Observable @MainActor
 final class Tor {
@@ -23,7 +23,7 @@ final class Tor {
 
     nonisolated static let untrusted = "Tor Browser is here, but its tor didn't pass the Tor Project's signature check, so Deadfall won't run it. Reinstall Tor Browser, or run Tor on port 9050."
     nonisolated static func impostor(_ port: UInt16) -> String {
-        "A program running as you takes connections on port \(port), and it isn't the Tor Project's tor, so Deadfall won't send anything through it. Install Tor Browser, or run Tor as a system service."
+        "Something takes connections on port \(port) that Deadfall can't confirm is the Tor Project's tor, so Deadfall won't send anything through it. Install Tor Browser, and quit whatever else uses that port."
     }
 
     init(dir: URL) { self.dir = dir }
@@ -142,8 +142,8 @@ final class Tor {
         }
     }
 
-    /// Whether the port's listener can be trusted to be Tor: no program of yours listens there, or each one that does is the
-    /// Tor Project's signed tor. Without root, lsof lists only your own programs' sockets, which are the ones that matter.
+    /// Whether the port's listener can be trusted to be Tor: a program of yours listens there, and each one that does is the
+    /// Tor Project's signed tor. Without root, lsof lists only your own programs' sockets, so another account's is never trusted.
     nonisolated static func vouched(_ port: UInt16) -> Bool {
         let out = sh("/usr/sbin/lsof", ["-nP", "-a", "-iTCP:\(port)", "-sTCP:LISTEN", "-u", String(getuid()), "-Fp"]).out
         let pids = out.split(separator: "\n").compactMap { $0.hasPrefix("p") ? pid_t($0.dropFirst()) : nil }
@@ -152,7 +152,7 @@ final class Tor {
     nonisolated static func vouched(paths: [String]) -> Bool {
         var req: SecRequirement?
         guard SecRequirementCreateWithString(requirement as CFString, [], &req) == errSecSuccess, let req else { return false }
-        return paths.allSatisfy { path in
+        return !paths.isEmpty && paths.allSatisfy { path in
             var code: SecStaticCode?
             return !path.isEmpty && SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess
                 && code.map { SecStaticCodeCheckValidity($0, [], req) == errSecSuccess } == true

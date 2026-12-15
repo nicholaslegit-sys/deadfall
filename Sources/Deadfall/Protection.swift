@@ -501,12 +501,12 @@ final class Protection {
         let path = TrustedApp.owner(of: i.exe)
         guard !trusts(i), await lock.unlock("trust \(appName(i.exe))", always: true) else { return }
         // What's there now must be signed as what was caught: if not, something else took its place since.
-        let now = TrustedApp.from(path)
-        guard now == nil || now?.team == i.team else {
+        // With no developer to pin, the code that was caught must still be among it, so a swap during Touch ID is refused.
+        guard let now = TrustedApp.trusting(TrustedApp.from(path), caught: i) else {
             message = "\(appName(i.exe)) has changed since it was caught, so it wasn't trusted. If you updated it, trust it in Settings."
             return
         }
-        tripwire.trusted.append(now ?? TrustedApp(path: path, team: i.team))
+        tripwire.trusted.append(now)
     }
 
     /// Turns the settings lock on or off, which asks either way.
@@ -699,6 +699,7 @@ final class Protection {
     nonisolated static func installLines(app: String, helper: String, plist: Data, settings: Data, requirement: String, appRequirement: String) -> [String] {
         let dir = shellQuote(Paths.systemSupport.path), incidents = shellQuote(Paths.incidents.path)
         let marker = shellQuote(Paths.applying.path), copy = shellQuote(Paths.rootSettings.path), bundle = shellQuote(app)
+        let reader = Self.reader
         let tools = shellQuote((Paths.daemonBinary as NSString).deletingLastPathComponent)
         var lines = [
             "set -e",
@@ -726,7 +727,7 @@ final class Protection {
         }
         return lines + [
             "if [ -L \(incidents) ]; then rm -f \(incidents); fi",
-            "touch \(incidents)", "chown root:wheel \(incidents)", "chmod 644 \(incidents)",
+            "touch \(incidents)", "chown root:wheel \(incidents)", "chmod 600 \(incidents)", "chmod -N \(incidents)", "chmod +a \(reader) \(incidents)",
             // A Mac that has never had a privileged helper has no folder for one yet. One that has keeps it as it is.
             "[ -d \(tools) ] || install -d -m 1755 -o root -g wheel \(tools)",
             // Copy first, then verify the root-owned copy: nothing can change it after the check.
@@ -736,7 +737,7 @@ final class Protection {
             "chown root:wheel \(Paths.daemonPlist)", "chmod 644 \(Paths.daemonPlist)",
             "/usr/bin/plutil -lint \(Paths.daemonPlist) >/dev/null",
             "printf '%s' '\(settings.base64EncodedString())' | /usr/bin/base64 -D > \(copy)",
-            "chown root:wheel \(copy)", "chmod 644 \(copy)",
+            "chown root:wheel \(copy)", "chmod 600 \(copy)", "chmod -N \(copy)", "chmod +a \(reader) \(copy)",
             "launchctl bootout system/\(Paths.daemonLabel) 2>/dev/null || true",
             // bootout can return while the old helper is still exiting, and bootstrap fails until it's gone: an update
             // from 0.9.0 did. Up to 15 seconds.
@@ -843,7 +844,7 @@ final class Protection {
         let marker = shellQuote(Paths.applying.path), log = shellQuote(Paths.incidents.path)
         let archive = shellQuote(Paths.systemSupport.appending(path: "incidents-\(stamp).jsonl").path)
         clearing = true
-        let r = await runAsAdmin(Self.clearLines(log: log, archive: archive, marker: marker))
+        let r = await runAsAdmin(Self.clearLines(log: log, archive: archive, marker: marker, reader: Self.reader))
         clearing = false
         guard r.ok else {
             if !r.err.contains("-128") { message = "The list wasn't cleared: \(r.err)" }      // -128: you cancelled the password
@@ -861,9 +862,14 @@ final class Protection {
 
     /// Clear all's root script, paths already quoted. A catch the helper records while it runs lands in a new log,
     /// which `touch` keeps: emptying the log there would lose that catch, with its program still frozen.
-    nonisolated static func clearLines(log: String, archive: String, marker: String) -> [String] {
-        [": > \(marker)", "/bin/mv \(log) \(archive)", "/usr/bin/gzip -f \(archive)", "/usr/bin/touch \(log)", "/bin/chmod 644 \(log)", "/bin/rm -f \(marker)"]
+    nonisolated static func clearLines(log: String, archive: String, marker: String, reader: String) -> [String] {
+        [": > \(marker)", "/bin/mv \(log) \(archive)", "/usr/bin/gzip -f \(archive)", "/usr/bin/touch \(log)",
+         "/bin/chmod 600 \(log) \(archive).gz", "/bin/chmod -N \(log) \(archive).gz", "/bin/chmod +a \(reader) \(log) \(archive).gz", "/bin/rm -f \(marker)"]
     }
+
+    /// The access-list entry that lets you, and no other account, read what the helper writes as root: the catch log and
+    /// its archives, and the settings copy (your guards and trusted apps). Quoted for the shell.
+    nonisolated static var reader: String { shellQuote(NSUserName() + " allow read") }
 
     /// Whether a process is paused (SIGSTOP) right now.
     nonisolated static func stopped(_ pid: Int32) -> Bool {

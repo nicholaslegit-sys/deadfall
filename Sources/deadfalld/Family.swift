@@ -232,7 +232,7 @@ func restoreFamily(_ d: [String: Any], _ id: Int32) {
 // MARK: - Locking what it made
 
 /// The rules that mean something was taken: what it made next is likely what it was about to send.
-let lockRules: Set<String> = ["decoy", "guarded-file", "browser-credentials", "browser-key", "archive-upload"]
+let lockRules: Set<String> = ["decoy", "guarded-file", "browser-credentials", "notes-grab", "browser-key", "archive-upload"]
 
 /// Where stealers pack what they take: the shared and per-user temporary folders, on this Mac's own disk. Never your
 /// documents or an app's own data, so a program caught by mistake can't be left unable to open its files.

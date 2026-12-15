@@ -17,11 +17,23 @@ struct TrustedApp: Codable, Hashable, Identifiable {
     static func from(_ path: String) -> TrustedApp? {
         switch signature(of: URL(fileURLWithPath: path)) {
         case .developer(let team): TrustedApp(path: path, team: team)
-        case .apple: TrustedApp(path: path, team: "")
+        // Apple's own on the sealed system can't change; anywhere else, an Apple app is a folder of files you can edit.
+        case .apple: sealed(path) ? TrustedApp(path: path, team: "") : TrustedApp(path: path, team: "", code: codeHashes(path))
         case .adhoc, .unsigned, .selfSigned: TrustedApp(path: path, team: "", code: codeHashes(path))
         case .broken: nil
         }
     }
+
+    /// What to trust from a catch, given what's on disk now: nil when it can't be tied to what was caught. Never by place
+    /// alone: a broken signature, another developer, or code without the caught build in it is refused.
+    static func trusting(_ now: TrustedApp?, caught i: Incident) -> TrustedApp? {
+        guard let now, now.team == i.team else { return nil }
+        if now.pinned || (now.code == nil && sealed(now.path)) { return now }
+        guard let h = i.cdhash, h.count == 40, h.contains(where: { $0 != "0" }), now.code?.contains(h) == true else { return nil }
+        return now
+    }
+
+    static func sealed(_ path: String) -> Bool { ["/System/", "/usr/", "/bin/", "/sbin/"].contains(where: path.hasPrefix) }
 
     /// The code hash of every program in an app, or of the one program: what the helper sees run.
     static func codeHashes(_ path: String) -> [String] {
@@ -29,7 +41,7 @@ struct TrustedApp: Codable, Hashable, Identifiable {
         let files = path.hasSuffix(".app") ? (fm.enumerator(atPath: path)?.compactMap { $0 as? String }.map { path + "/" + $0 } ?? []) : [path]
         var out: Set<String> = []
         for f in files.prefix(20_000) where fm.isExecutableFile(atPath: f) {
-            guard let head = try? FileHandle(forReadingFrom: URL(fileURLWithPath: f)).read(upToCount: 4), head.count == 4,
+            guard let head = Analysis.plainBytes(f, max: 4, follow: false), head.count == 4,
                   [[0xCF, 0xFA, 0xED, 0xFE], [0xCA, 0xFE, 0xBA, 0xBE], [0xCE, 0xFA, 0xED, 0xFE]].contains(Array(head)) else { continue }
             var code: SecStaticCode?, info: CFDictionary?
             guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: f) as CFURL, [], &code) == errSecSuccess, let code,
@@ -171,6 +183,9 @@ struct Tripwire: Codable, Equatable {
         if !readers.isEmpty { parts.append("let " + GuardedFile.list(readers) + " read files you guarded") }
         if let n = approved?.count, n > 0 { parts.append("let \(n) paused download\(n == 1 ? "" : "s") run") }
         if response == .alert { parts.append("only alert, never freeze") }
+        if response == .end || response == .askThenEnd { parts.append("end caught programs" + (response == .end ? "" : " you don't answer for")) }
+        let added = customGuards.filter { !disabledGuards.contains($0.id) }.map(\.label)
+        if !added.isEmpty { parts.append("guard " + GuardedFile.list(added) + " from every app but Apple's") }
         if !disabledGuards.isEmpty { parts.append("leave \(disabledGuards.count) guarded place\(disabledGuards.count == 1 ? "" : "s") unwatched") }
         return parts.isEmpty ? nil : "Deadfall will " + GuardedFile.list(parts) + ". If you didn't choose that, cancel and check its Settings."
     }

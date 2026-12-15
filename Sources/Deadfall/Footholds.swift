@@ -80,6 +80,24 @@ enum Footholds {
             if w.hasPrefix("/Users/") { folders = folders.dropFirst(3) } else if !w.hasPrefix("/") { folders = folders.dropFirst(2) }
             return folders.contains { $0.hasPrefix(".") && $0 != "." && $0 != ".." }
         }
+        /// In your Library folder, where apps keep their own files and nothing you start by hand lives.
+        func library(_ w: String) -> Bool { has(w, #"^(~|\$HOME|\$\{HOME\}|/Users/[^/]+)/Library/"#) }
+        let assignment = try! Regex(#"(?:^|[\s;&|(])([A-Z_][A-Z0-9_]*)="#)
+        /// A variable the line sets, or launchctl sets for every app, that makes programs load code: always for those nobody
+        /// sets by hand, and for the rest when what it names is tucked away. A project folder on PYTHONPATH is fine.
+        func loads(_ line: String, _ cmds: [[String]]) -> String? {
+            let set = line.matches(of: assignment).map { (String($0.output[1].substring ?? ""), String(line[$0.range.upperBound...])) }
+                + cmds.filter { $0.count > 2 && $0[0].hasSuffix("launchctl") && $0[1] == "setenv" }.map { ($0[2], $0.dropFirst(3).joined(separator: " ")) }
+            for (name, value) in set {
+                let words = value.split(whereSeparator: { " \t:=\"'".contains($0) }).map(String.init)
+                if name == "DYLD_INSERT_LIBRARIES" || name.hasPrefix("GIT_CONFIG") { return name }
+                if ["BASH_ENV", "ENV"].contains(name) && words.first.map(pathlike) == true { return name }
+                if name == "NODE_OPTIONS" && has(value, #"(^|[\s"'=])(-r|--require|--import|--loader|--experimental-loader)\b"#) { return name }
+                if ["NODE_OPTIONS", "PYTHONPATH", "PYTHONSTARTUP", "GIT_SSH", "GIT_SSH_COMMAND"].contains(name) || name.hasPrefix("DYLD_"),
+                   words.contains(where: { tucked($0) || library($0) }) { return name }
+            }
+            return nil
+        }
         func why(_ line: String) -> String? {
             if line == tooBig { return "can't be checked" }
             let cmd = #"(^|[^\w.$-])"#      // the command itself, bare or with its folder, not the end of a longer name
@@ -91,9 +109,18 @@ enum Footholds {
             let cmds = commands(line)
             if cmds.contains(where: { $0.first.map(hidden) == true }) { return "runs a hidden program" }
             if cmds.contains(where: { ["source", "."].contains($0.first ?? "") && $0.count > 1 && tucked($0[1]) }) { return "runs a file from a hidden or shared folder" }
-            let background = has(line, #"(^|[^&])&\s*\)?\s*(disown\s*)?$|\bnohup\s|\bdisown\b|\bsetsid\s"#)
+            let background = endsInBackground(line) || has(line, #"\bnohup\s|\bdisown\b|\bsetsid\s"#)
             if background && cmds.contains(where: { $0.first.map(tucked) == true }) { return "starts something in the background from a hidden or shared folder" }
+            if background && cmds.contains(where: { $0.first.map(library) == true }) { return "starts something in the background from your Library folder" }
+            if let name = loads(line, cmds) { return "sets \(name), which makes other programs load code from somewhere else" }
             return nil
+        }
+        /// Ends in & (zsh's &| and &! too), maybe inside a ): a program left running. Read from the end, never with a pattern
+        /// that tries every run of spaces, which a line padded with thousands of them would make take hours.
+        func endsInBackground(_ line: String) -> Bool {
+            var end = Substring(line)
+            while let c = end.last, c.isWhitespace || c == ")" { end.removeLast() }
+            return (end.hasSuffix("&") && !end.hasSuffix("&&")) || end.hasSuffix("&|") || end.hasSuffix("&!")
         }
         /// Braces outside quotes, from `depth`: the depth after the line, and what follows a body that closed on it.
         func body(_ s: String, _ depth: Int) -> (Int, String) {
@@ -117,11 +144,19 @@ enum Footholds {
         for raw in text.split(whereSeparator: \.isNewline) {
             let whole = raw.trimmingCharacters(in: .whitespaces)
             if whole.isEmpty || whole.hasPrefix("#") { continue }
+            // A line too long to check quickly is a finding of its own, like a file too big to read: no pattern runs over it, so
+            // none can be made to crawl. Its braces still count, so a function it closes stays closed.
+            if whole.utf8.count > 8 << 10 || whole.hasSuffix(longLine) {
+                out.append((whole.hasSuffix(longLine) ? whole : String(String.UnicodeScalarView(whole.unicodeScalars.prefix(80))) + longLine, "can't be checked"))
+                if depth > 0 || has(whole, header) { depth = body(whole, depth).0 }
+                continue
+            }
             var line = whole, found: String?, inside: String?
             if depth > 0 || has(whole, header) {
                 var code = whole
                 if depth == 0, let r = whole.range(of: header, options: .regularExpression) {
-                    fn = String(whole[r]).replacingOccurrences(of: #"^function\s+|\s*\(\s*\)\s*$|\s+$"#, with: "", options: .regularExpression)
+                    // The name alone: what's left of "function name ()" or "name()" before a space or the parenthesis.
+                    fn = String(String(whole[r]).replacingOccurrences(of: #"^function\s+"#, with: "", options: .regularExpression).prefix { $0 != "(" && !$0.isWhitespace })
                     if has(whole, #"^(function\s+sudo\b|sudo\s*\(\s*\))"#) { found = sudo }
                     code = String(whole[r.upperBound...])
                 }
@@ -162,6 +197,8 @@ enum Footholds {
 
     /// Stands for the middle of a startup file too big to read whole, which can't be checked. Keep in step with deadfalld's.
     nonisolated static let tooBig = "[the middle of this file: it's over 512 KB, more than Deadfall reads]"
+    /// Ends the start of a line too long to check, which stands for it. Keep in step with deadfalld's.
+    nonisolated static let longLine = " … [the rest of this line: it's over 8 KB, more than Deadfall checks]"
 
     /// A startup file's text: a regular file only, at most 256 KB from each end with `tooBig` between, bytes that aren't UTF-8 replaced rather than
     /// refused (zsh runs a file with one). Doesn't wait on a pipe. Keep in step with `readStartupFile` in deadfalld.
@@ -506,6 +543,21 @@ extension Audits {
 
 extension Footholds {
     static func selftest(dir: URL, _ check: (Bool, String) -> Void) {
+        // A line padded with spaces once took the background check hours; a very long line is reported, not read.
+        let clock = Date()
+        let longLine = riskyLines(": 'x&" + String(repeating: " ", count: 20_000) + "y'")
+        let spaced = riskyLines("f" + String(repeating: " ", count: 6_000) + "() { :; }\n( /Users/Shared/a " + String(repeating: " ", count: 6_000) + "& )")
+        check(Date().timeIntervalSince(clock) < 1 && longLine.map(\.why) == ["can't be checked"] && spaced.count == 1,
+              "a long or padded startup line can't make the check slow (\(Date().timeIntervalSince(clock)) s, \(longLine.map(\.why)), \(spaced.map(\.why)))")
+        check(riskyLines("( /Users/Shared/a & )").count == 1 && riskyLines("/Users/Shared/a &disown").count == 1
+              && riskyLines("/Users/Shared/a && echo ok").isEmpty && riskyLines("/Users/Shared/a & echo").isEmpty,
+              "a program from a shared folder left running when the line ends, and not a line that goes on or uses &&")
+        check(riskyLines("/Users/Shared/a &!").count == 1 && riskyLines("( ~/Library/Caches/com.apple.updater/agent & )").count == 1
+              && riskyLines("export DYLD_INSERT_LIBRARIES=/usr/local/lib/x.dylib").count == 1
+              && riskyLines("export NODE_OPTIONS=\"--require $HOME/Library/Caches/n.js\"").count == 1
+              && riskyLines("launchctl setenv BASH_ENV ~/.config/x").count == 1
+              && riskyLines("export NODE_OPTIONS=--max-old-space-size=4096\nexport PYTHONPATH=~/Projects/lib\nexport DYLD_LIBRARY_PATH=/opt/homebrew/lib").isEmpty,
+              "zsh's &!, a Library program left running, and variables that make programs load code; not everyday ones")
         // Shell startup lines: what installers and dotfile managers write stays quiet. Same cases as the helper's.
         let innocent = """
         eval "$(/opt/homebrew/bin/brew shellenv)"

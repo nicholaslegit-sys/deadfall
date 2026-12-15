@@ -378,11 +378,22 @@ enum Analysis {
         return (gk.ok, field("source="), field("origin="))
     }
 
-    nonisolated static func machO(_ path: String) -> Bool {
-        guard let h = FileHandle(forReadingAtPath: path) else { return false }
-        defer { try? h.close() }
-        guard let b = try? h.read(upToCount: 4), b.count == 4 else { return false }
+    nonisolated static func machO(_ path: String, follow: Bool = true) -> Bool {
+        guard let b = plainBytes(path, max: 4, follow: follow), b.count == 4 else { return false }
         return [[0xCF, 0xFA, 0xED, 0xFE], [0xCE, 0xFA, 0xED, 0xFE], [0xCA, 0xFE, 0xBA, 0xBE], [0xCA, 0xFE, 0xBA, 0xBF]].contains(Array(b))
+    }
+
+    /// At most `max` bytes of a plain file. Never waits on a pipe or reads a device such as /dev/zero, which a disk image
+    /// can hold under any name; `follow: false` won't go through a link either.
+    nonisolated static func plainBytes(_ path: String, max: Int, follow: Bool = true) -> Data? {
+        let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (follow ? 0 : O_NOFOLLOW))
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+        var buf = [UInt8](repeating: 0, count: max)
+        let n = read(fd, &buf, max)
+        return n >= 0 ? Data(buf.prefix(n)) : nil
     }
 
     nonisolated static func xattr(_ path: String, _ name: String) -> Data? {
@@ -448,6 +459,9 @@ extension Analysis {
             .flatMap { (try? fm.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)) ?? [] }
         for url in items {
             let name = url.lastPathComponent, ext = url.pathExtension.lowercased()
+            // Only files and folders of its own: a link can point anywhere on this Mac, and a pipe or device never ends.
+            var st = stat()
+            guard lstat(url.path, &st) == 0, [S_IFREG, S_IFDIR].contains(st.st_mode & S_IFMT) else { continue }
             if ext == "app" {
                 v.apps.append(url)
                 switch inspect(url).signer {
@@ -460,9 +474,9 @@ extension Analysis {
             } else if ext == "command" || ext == "tool" {
                 v.problems.append("\(name) is a script for Terminal. Apps don't need one to install.")
             } else if !url.hasDirectoryPath, fm.isExecutableFile(atPath: url.path), !name.hasPrefix(".") {
-                if machO(url.path) {
+                if machO(url.path, follow: false) {
                     if !signature(of: url).trusted { v.problems.append("\(name) is a program that names no developer.") }
-                } else if (try? FileHandle(forReadingFrom: url).read(upToCount: 2)) == Data("#!".utf8) {
+                } else if plainBytes(url.path, max: 2, follow: false) == Data("#!".utf8) {
                     v.problems.append("\(name) is a script for Terminal. Apps don't need one to install.")
                 }
             }
@@ -472,8 +486,9 @@ extension Analysis {
             var words = ""
             if ["txt", "md", "rtf", ""].contains(ext), !url.hasDirectoryPath, size < 256_000 {
                 // Read as RTF and nothing else: left to guess, AppKit would open HTML too, which can load from the web.
-                words = ext == "rtf" ? (try? NSAttributedString(url: url, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil).string) ?? ""
-                                     : (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+                let bytes = plainBytes(url.path, max: 256_000, follow: false) ?? Data()
+                words = ext == "rtf" ? (try? NSAttributedString(data: bytes, options: [.documentType: NSAttributedString.DocumentType.rtf], documentAttributes: nil).string) ?? ""
+                                     : String(decoding: bytes, as: UTF8.self)
             } else if url.deletingLastPathComponent().lastPathComponent == ".background", ["png", "jpg", "jpeg", "tiff", "tif"].contains(ext), size < 8_000_000 {
                 words = text(in: url)
             }

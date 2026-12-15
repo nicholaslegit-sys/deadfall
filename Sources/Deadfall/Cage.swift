@@ -118,7 +118,9 @@ final class Cage {
         }
         var socks: FakeInternet.Socks?
         if mode == .tor {
-            guard case .ready(let port, _) = Tor.shared.state else { problem = Tor.shared.notReady; Tor.shared.start(); return nil }
+            guard case .ready(let port, let own) = Tor.shared.state else { problem = Tor.shared.notReady; Tor.shared.start(); return nil }
+            // A Tor that isn't Deadfall's could have quit since, and something else taken its port.
+            if !own, !Tor.vouched(port) { Tor.shared.stop(); problem = Tor.impostor(port); return nil }
             socks = .init(port: port, password: UUID().uuidString)          // its own password, so its own Tor circuits
         }
         var fake: FakeInternet?

@@ -98,11 +98,28 @@ enum EncryptedDNS {
     @MainActor static func install(_ p: Provider, url: String) -> Bool {
         guard let data = profile(name: p.id == custom ? (URL(string: url)?.host() ?? "Your provider") : p.name, url: url, servers: p.servers)
         else { return false }
-        let file = FileManager.default.temporaryDirectory.appending(path: "Deadfall encrypted DNS.mobileconfig")
-        guard (try? data.write(to: file, options: .atomic)) != nil else { return false }
+        // In Deadfall's own folder under a new name each time, never a fixed name in the temporary folder: the Cage's
+        // programs may write there, and could slip their own profile in for you to approve.
+        let fm = FileManager.default
+        for old in (try? fm.contentsOfDirectory(atPath: Paths.support.path)) ?? [] where old.hasPrefix("dns-") && old.hasSuffix(".mobileconfig") {
+            try? fm.removeItem(at: Paths.support.appending(path: old))
+        }
+        let file = Paths.support.appending(path: "dns-\(UUID().uuidString).mobileconfig")
+        guard (try? fm.createDirectory(at: Paths.support, withIntermediateDirectories: true)) != nil,
+              fm.createFile(atPath: file.path, contents: data, attributes: [.posixPermissions: 0o600]) else { return false }
+        UserDefaults.standard.set(url, forKey: chosenKey)
         NSWorkspace.shared.open(file)
         openSettings()
         return true
+    }
+
+    /// The address you last chose, to check that the profile macOS installed is the one Deadfall wrote.
+    static let chosenKey = "dnsChosen"
+
+    /// Deadfall's profile is in use with an address other than the one you chose: something else's profile under its name.
+    static func mismatch(_ using: Setting?, ours: Bool, chosen: String?) -> Bool {
+        guard ours, let using, let chosen, !chosen.isEmpty else { return false }
+        return using.address != chosen
     }
 
     @MainActor static func openSettings() {
@@ -215,6 +232,11 @@ struct EncryptedDNSPage<Picker: View>: View {
                 Button(action: apply) { Text(actionTitle) }.buttonStyle(.inked).disabled(!canApply || working)
                 Button("Check again") { settings = EncryptedDNS.now() }.buttonStyle(.outlined)
                 if ours { Button("Open Device Management") { EncryptedDNS.openSettings() }.buttonStyle(.outlined) }
+            }
+            if EncryptedDNS.mismatch(using, ours: ours, chosen: UserDefaults.standard.string(forKey: EncryptedDNS.chosenKey)) {
+                Label("The profile in use sends your lookups to \(using?.address ?? "another address"), not the provider you chose. Remove it in Device Management unless you set that up yourself.",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Palette.rust).fixedSize(horizontal: false, vertical: true)
             }
             if let note { Text(note).fixedSize(horizontal: false, vertical: true) }
             Text("macOS asks you to approve the profile in System Settings › General › Device Management, and you can remove it there any time. A VPN, iCloud Private Relay or a DNS app can use its own DNS instead. Deadfall never sees your lookups.")

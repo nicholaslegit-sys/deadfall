@@ -27,6 +27,14 @@ enum Uninstall {
     /// The app, its launchd helpers, and the files named after its bundle ID (or, unticked, its name) in both Libraries.
     /// `team`: the app's developer. `claimed`: another app on this Mac has the same bundle ID, so files named after it may
     /// be that app's: an app can claim any ID it likes.
+    /// A signature that ties its team to a developer Apple knows. Any other can carry a team copied from someone else's.
+    nonisolated static func vouched(_ s: Analysis.Signer) -> Bool {
+        switch s {
+        case .appStore, .developerID, .development: true
+        default: false
+        }
+    }
+
     nonisolated static func leftovers(app: URL, bundleID id: String, name: String, helpers: [Analysis.Helper], groups: [String],
                                       team: String? = nil, claimed: Bool = false,
                                       home: String = Paths.home.path, system: String = "/Library") -> [Item] {
@@ -126,20 +134,33 @@ enum Uninstall {
         }
         var cancelled = false
         if !rest.isEmpty {
-            let user = shellQuote(NSUserName())
-            var lines = rest.compactMap(\.job).filter { $0.hasPrefix("system/") }.map { "/bin/launchctl bootout \(shellQuote($0)) 2>/dev/null || true" }
-            var taken = Set<String>()
-            for i in rest {
-                let name = (i.path as NSString).lastPathComponent
-                var dest = Paths.home.path + "/.Trash/" + name, n = 2
-                while taken.contains(dest) || fm.fileExists(atPath: dest) { dest = Paths.home.path + "/.Trash/\(name) \(n)"; n += 1 }
-                taken.insert(dest)
-                let (s, d) = (shellQuote(i.path), shellQuote(dest))     // root checks the name is free: never overwrite the Trash
-                lines.append("{ [ ! -e \(d) ] && /bin/mv \(s) \(d) && /usr/sbin/chown -R \(user) \(d); } || true")
+            let holding = "/Library/Caches/deadfall-trash-" + UUID().uuidString
+            cancelled = await runAsAdmin(rootScript(rest, holding: holding, user: NSUserName())).err.contains("-128")
+            // As you, from root's holding folder into your Trash. Then only the folders left empty go: anything the Trash
+            // didn't take stays where it is, never deleted.
+            for slot in (try? fm.contentsOfDirectory(atPath: holding)) ?? [] {
+                let dir = holding + "/" + slot
+                for name in (try? fm.contentsOfDirectory(atPath: dir)) ?? [] {
+                    _ = try? fm.trashItem(at: URL(fileURLWithPath: dir + "/" + name), resultingItemURL: nil)
+                }
+                rmdir(dir)
             }
-            cancelled = await runAsAdmin(lines).err.contains("-128")
+            rmdir(holding)
         }
         let failed = items.filter { fm.fileExists(atPath: $0.path) }.map { ($0.path as NSString).lastPathComponent }
         return (items.count - failed.count, failed, cancelled)
+    }
+
+    /// Root never resolves a path in your home, where anything of yours could swap the Trash for a link into a system
+    /// folder. It moves the items into a new folder only it can open, a numbered slot each so no name can clash, then
+    /// hands that folder to you. If the folder's name is taken, it moves nothing.
+    nonisolated static func rootScript(_ rest: [Item], holding: String, user: String) -> [String] {
+        let h = shellQuote(holding)
+        let moves = rest.enumerated().map { k, i in
+            let slot = shellQuote(holding + "/\(k)")
+            return "{ /bin/mkdir \(slot) && /bin/mv \(shellQuote(i.path)) \(slot)/; } || true"
+        }
+        return rest.compactMap(\.job).filter { $0.hasPrefix("system/") }.map { "/bin/launchctl bootout \(shellQuote($0)) 2>/dev/null || true" }
+            + ["if /bin/mkdir -m 700 \(h); then " + moves.joined(separator: "; ") + "; /usr/sbin/chown -R \(shellQuote(user)) \(h); fi"]
     }
 }

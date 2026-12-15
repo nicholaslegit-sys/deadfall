@@ -139,6 +139,30 @@ final class ClipboardGuard {
             || url.range(of: #"^https://raw\.githubusercontent\.com/nvm-sh/nvm/v[0-9]+\.[0-9]+\.[0-9]+/install\.sh$"#, options: .regularExpression) != nil
     }
 
+    /// curl's long options an official one-liner uses. Keep in step with `Loader.plainLong` in deadfalld.
+    nonisolated static let plainLong: Set<String> = ["--fail", "--silent", "--show-error", "--location", "--proto", "--tlsv1.2", "--tlsv1.3", "--compressed",
+                                                     "--progress-bar", "--quiet", "--https-only", "--no-verbose", "--fail-with-body"]
+
+    /// A command that decodes text, piped into a shell: base64 -D, openssl base64 -d, openssl enc -d -a, xxd -r. By the
+    /// words around each pipe rather than one pattern over the text, which copied text could make crawl.
+    /// Keep in step with `Loader.decodes` in deadfalld.
+    nonisolated static func decodedIntoShell(_ t: String, _ shell: String) -> Bool {
+        let parts = t.components(separatedBy: "|")
+        return parts.indices.dropLast().contains { i in
+            let cmd = (parts[i].components(separatedBy: CharacterSet(charactersIn: ";&(")).last ?? "").split(separator: " ")
+                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "'\"")) }
+            guard let tool = cmd.first.map({ ($0 as NSString).lastPathComponent.lowercased() }) else { return false }
+            let w = cmd.dropFirst()
+            let decodes = switch tool {
+            case "base64": w.contains { ["-d", "-D", "--decode"].contains($0) }
+            case "openssl": w.contains("-d") && w.contains { ["base64", "-base64", "-a", "-A", "enc"].contains($0) }
+            case "xxd": w.contains { $0.hasPrefix("-") && !$0.hasPrefix("--") && $0.contains("r") }
+            default: false
+            }
+            return decodes && parts[i + 1].range(of: #"^\s*(\(\s*)?"# + shell, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+    }
+
     /// Why copied text looks like a Terminal lure, finishing "a command that …", or nil.
     nonisolated static func lure(_ text: String) -> String? {
         guard text.count < 20_000 else { return nil }
@@ -148,11 +172,16 @@ final class ClipboardGuard {
             guard let re = try? NSRegularExpression(pattern: p, options: .caseInsensitive) else { return [] }
             return re.matches(in: t, range: NSRange(t.startIndex..., in: t)).compactMap { Range($0.range(at: 1), in: t).map { String(t[$0]) } }
         }
-        // What each curl or wget fetches: official only when its words are flags and one official address.
-        let fetches = all(#"\b(?:curl|wget)\b([^|;&)]*)"#).map { $0.split(separator: " ").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "'\"")) } }
+        // What each curl or wget fetches: official only when its words are plain flags and one official address. Not -K-,
+        // which reads more addresses from what's piped in, nor -x or -k: as deadfalld's Loader.Fetch decides it.
+        let fetches = all(#"(\b(?:curl|wget|nscurl)\b[^|;&)]*)"#).map { $0.split(separator: " ").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "'\"")) } }
         let official = !fetches.isEmpty && fetches.allSatisfy { w in
-            let rest = w.filter { !$0.isEmpty && !$0.hasPrefix("-") && $0 != "=https" }
-            return rest.count == 1 && installer(rest[0])
+            let short = w.first == "wget" ? "qnv" : w.first == "curl" ? "fsSLqv#" : ""
+            let plain = w.dropFirst().allSatisfy { f in
+                !f.hasPrefix("-") || (f.hasPrefix("--") ? Self.plainLong.contains(f) : f.count > 1 && f.dropFirst().allSatisfy(short.contains))
+            }
+            let rest = w.dropFirst().filter { !$0.isEmpty && !$0.hasPrefix("-") && $0 != "=https" }
+            return plain && rest.count == 1 && installer(rest[0])
         }
         // Where it downloads from, by name: GitHub addresses with their account, since anyone can have one there.
         let places = all(#"https?://([^\s"'`)|;]+)"#).compactMap { u -> String? in
@@ -166,19 +195,21 @@ final class ClipboardGuard {
         // python, perl and ruby only when they read the program from the pipe: not python3 -m json.tool or perl -pe.
         let shell = #"(sudo\s+(-\S+\s+)*)?(\S*/)?((ba|z|da|k)?sh\b|osascript\b|(python3?|perl|ruby)(\s+-[A-Za-z]+)*(\s+-)?\s*($|[;&|)]))"#
         // Piped in, even through a subshell that waits first; or handed over as text: bash -c "$(curl …)", eval, source, <<<.
-        if !official && (has(#"\b(curl|wget)\b[^|;&]*\|\s*(\(\s*[^()|]*;\s*)?("# + shell + ")")
-                         || has(#"(\b((ba|z)?sh|eval|source)|(^|[;&|(]\s*)\.)\s+(-c\s+)?(<<<\s*)?["']?(\$\(|<\(|`)\s*(curl|wget)\b"#)) {
+        if !official && (has(#"\b(curl|wget|nscurl)\b[^|;&]*\|\s*(\(\s*[^()|]*;\s*)?("# + shell + ")")
+                         || has(#"(\b((ba|z)?sh|eval|source)|(^|[;&|(]\s*)\.)\s+(-c\s+)?(<<<\s*)?["']?(\$\(|<\(|`)\s*(curl|wget|nscurl)\b"#)) {
             return "downloads a script\(from) and runs it.\(homebrew)"
         }
-        if !official && has(#"\b(curl|wget)\b"#) && has(#"\bchmod\s+(-\w+\s+)*([ugoa]*\+[rwXst]*x[rwxXst]*|[0-7]*[1357][0-7]*)\b"#) {
+        if !official && has(#"\b(curl|wget|nscurl)\b"#) && has(#"\bchmod\s+(-\w+\s+)*([ugoa]*\+[rwXst]*x[rwxXst]*|[0-7]*[1357][0-7]*)\b"#) {
             return "downloads a program\(from) and makes it runnable."
         }
-        if has(#"base64\s+(-d|--decode)\b[^|]*\|\s*("# + shell + ")") || has(#"\becho\s+["']?[A-Za-z0-9+/=]{80,}"#) { return "runs hidden code decoded from base64." }
+        if has(#"base64\s+(-d|--decode)\b[^|]*\|\s*("# + shell + ")") || has(#"\becho\s+["']?[A-Za-z0-9+/=]{80,}"#) || decodedIntoShell(t, shell) {
+            return "runs hidden code decoded from base64."
+        }
         if has(#"\bxattr\s+(-[a-z]+\s+)*(-[a-z]*c[a-z]*\b|-[a-z]*d[a-z]*\s+com\.apple\.quarantine)"#) {
             return "removes the mark macOS uses to check downloaded apps before they open."
         }
         if has(#"\bosascript\b.*do shell script"#) { return "runs shell commands through AppleScript." }
-        if !official && has(#"\bsudo\s+(-\S+\s+)*(\S*/)?(curl|wget)\b|(^|[;&|]\s*)(\S*/)?(curl|wget)\b.*\bsudo\b"#) { return "downloads something\(from) with administrator rights.\(homebrew)" }
+        if !official && has(#"\bsudo\s+(-\S+\s+)*(\S*/)?(curl|wget|nscurl)\b|(^|[;&|]\s*)(\S*/)?(curl|wget|nscurl)\b.*\bsudo\b"#) { return "downloads something\(from) with administrator rights.\(homebrew)" }
         return nil
     }
 

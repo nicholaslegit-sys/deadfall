@@ -36,6 +36,8 @@ enum Storyline {
         "browser-credentials": Rule(layer: "Browser store guard", outcome: "It could have sent your browser passwords and cookies to someone else, who could then sign in to your accounts as you.", steps: theft),
         "browser-key": Rule(layer: behavior, outcome: "It could have unlocked every password and cookie your browser saved, and sent them to someone else.", steps: theft),
         "archive-upload": Rule(layer: behavior, outcome: "It could have finished sending a packed archive of your files to someone else.", steps: theft),
+        "notes-grab": Rule(layer: "Browser store guard", outcome: "It could have copied everything in your notes, including any passwords or codes kept there, and sent it to someone else.",
+                           steps: [Step(text: "Change any passwords, recovery codes or keys you keep in Notes"), startup, scan]),
         "guarded-file": Rule(layer: "Guarded file", outcome: "It could have copied a file you guarded and sent it to someone else.", steps: [
             Step(text: "Change the passwords and keys kept in what it read"), crypto,
             Step(text: "If it was Telegram, end other sessions in Telegram, Settings, Devices"), startup, scan]),
@@ -45,7 +47,7 @@ enum Storyline {
                                steps: [loginPassword, passwords, startup, scan]),
         "finder-file-grab": Rule(layer: behavior, outcome: "It could have gathered your documents in one place and sent them to someone else.",
                                  steps: [Step(text: "Change any passwords or keys kept in your documents"), startup, scan]),
-        "ransomware": Rule(layer: "Ransomware guard", outcome: "It could have encrypted your Documents, Desktop and Pictures, then asked for money to give them back.", steps: [
+        "ransomware": Rule(layer: "Ransomware guard", outcome: "It could have encrypted your documents, photos, music and iCloud Drive, then asked for money to give them back.", steps: [
             Step(text: "Don't pay. Keep your backup drive unplugged until a scan comes back clean"),
             Step(text: "Restore the files it scrambled from your backup"), scan, startup]),
         "crypto-miner": Rule(layer: behavior, outcome: "It could have kept your processor busy mining cryptocurrency for someone else, draining your battery and slowing the Mac.",

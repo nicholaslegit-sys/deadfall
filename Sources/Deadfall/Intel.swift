@@ -87,6 +87,7 @@ enum Intel {
         "decoy": ["T1552.001", "T1552.004"],
         "guarded-file": ["T1555.001", "T1005"],
         "browser-credentials": ["T1555.003", "T1539"],
+        "notes-grab": ["T1005", "T1059.002"],
         "fake-password-prompt": ["T1056.002"],
         "password-check": ["T1056.002"],
         "browser-key": ["T1555.001", "T1555.003"],

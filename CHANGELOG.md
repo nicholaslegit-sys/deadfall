@@ -93,6 +93,25 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 - ⚑ Tor mode won't send anything through a program of yours on Tor's port that isn't the Tor Project's own.
 - ⚑ An app that moves itself into the process group of Deadfall's own app, or of a macOS service, can't get the helper to freeze them along with it when it's caught: only it and what it started are frozen.
 - ⚑ A program that renames a signed app's file over its own can't pass for that app: the helper believes a running program's signature only while the file on disk is still what runs.
+- ⚑ The catch log, its archives and root's copy of your settings can be read by you and no other account on the Mac. Every account could read them before, and with them what ran in yours.
+- ⚑ The helper watches decoys and guarded files only in your own home folder: a settings file can't point it at another account's files.
+- ⚑ Apple's tools are known by their signature, not their name, so a renamed copy of `osascript`, `curl`, `security`, `launchctl` and the rest is caught like the original, and a copy outside the system counts as no service of macOS's.
+- ⚑ A fake password prompt is caught however its script spells it, including in JavaScript and in pieces put together as it runs. A password handed to `dscl` or piped into `sudo -S` is caught too, and hidden in the catch log.
+- ⚑ The keychain tool asked for a browser's key with its options in another order, asked for every secret at once, or fed commands from a script is caught. So is a browser opened for remote control on your own profile, and anything but Notes reading your notes.
+- ⚑ Arc, Dia, Chrome Beta and Canary, and Edge's other channels are guarded like the browsers they come from. A program that only asks a file server, or swaps a folder with a guarded one, no longer gets past.
+- ⚑ curl sending a file is caught however the option is written, and so is a miner by its other settings or the Monero address it's paid to. A script making a background job outside the startup folders, or taking the download mark off a file, alerts; that file still counts as a download when it first runs.
+- ⚑ More ways of fetching and running a script are caught: a renamed curl, `nscurl`, decoding with `openssl` or `xxd`, an archive downloaded and unpacked first, a program downloaded into a hidden folder in your home, and a script started from Script Editor without a terminal. An official installer's address with options that make curl fetch more, or through a proxy, isn't official any more.
+- ⚑ Ransomware is counted per process group, so one started once per file is still caught; copies of Apple's tools, files encrypted elsewhere and renamed over yours, a real file type's header put on scrambled data, and files encrypted from the middle all count. Movies and Music are watched too.
+- ⚑ When a stealer's tool is caught, the script or unsigned program that started it is frozen too, up to three steps back, if it's yours and not at a terminal prompt.
+- ⚑ Only a root shell of macOS's writing the install marker opens the window Deadfall's own scripts use. Reading the marker, or another program writing it, opens nothing.
+- ⚑ The helper says when it falls behind: macOS dropping events because a flood came faster than it reads them, the catch log that can't be written, or the helper stuck on one event.
+- ⚑ Startup lines that set variables to make programs load code (`DYLD_INSERT_LIBRARIES`, `NODE_OPTIONS`, `BASH_ENV` and others) are flagged, as are programs left running from your Library folder and zsh's other ways to background one. A line padded to make the check crawl is flagged as too long to check instead.
+- ⚑ Git settings are read through every included file, with a byte-order mark, and `insteadOf` redirects; AI tool settings written twice, or that won't parse, and Claude Code plugins' hooks and servers are flagged; Codex's settings are read in all of TOML's forms; and password modules from outside macOS are flagged however they're named. curl's and wget's own settings files are watched for proxies and switched-off certificate checks.
+- ⚑ The paste guard knows the same tricks: `nscurl`, `openssl` and `xxd` decoding into a shell, and options that make an official installer fetch something else.
+- ⚑ The threat-count collector adds at most 10 of each kind from one Mac a day, limits a whole IPv6 site as well as an address, turns away reports that aren't JSON, and shows a country's numbers for today only once three Macs there have reported, so nobody can watch the map to see what one Mac caught.
+- ⚑ The threat map's page runs only its own scripts and styles, and sends no referrer when you follow a link from it.
+- ⚑ Release builds check their own checksums before they're published, and the attestation check in [Install](docs/install.md) now pins the workflow and branch that built the download.
+- ⚑ What's new shows release notes as plain text, with no links. Analyze won't follow a link or wait on a pipe put in a file's place, and the Encrypted DNS profile is written so only you can read it.
 
 ## 0.9.0 · 2026-12-11
 
