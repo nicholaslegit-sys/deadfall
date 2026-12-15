@@ -51,12 +51,12 @@ Mac malware stopped trying to break your computer a while ago. Now it wants what
 
 | Page | What's in it |
 |---|---|
-| **[Real-time protection](docs/real-time-protection.md)** | The tripwire, your real secrets guarded, downloads caught on first run, `curl \| sh` in a terminal and backup wipes stopped, plus ransomware, miner, clipboard, mic, camera and keylogger watches. |
+| **[Real-time protection](docs/real-time-protection.md)** | The tripwire, your real secrets guarded, downloads caught on first run, `curl \| sh` in a terminal, ready-made scripts in Script Editor and backup wipes stopped, plus ransomware, miner, clipboard, mic, camera and keylogger watches. |
 | **[Scanning and analysis](docs/scanning.md)** | A full scanner that needs no decoys: XProtect's and YARA-Forge's rules, MalwareBazaar hashes and Deadfall's own heuristics on every core. Unchanged files aren't read again until the rules change, so a quick rescan takes about two seconds. |
 | **[The Cage](docs/cage.md)** | Run a sketchy app in Apple's sandbox, in a fake home full of trash passwords, with its own connections cut, sent to a fake internet, or sent through Tor. See exactly what it reached for. |
-| **[Your Mac's weak spots](docs/weak-spots.md)** | Startup places well beyond launchd, privacy permissions, wallet app integrity, browser extensions, Time Machine health. |
+| **[Your Mac's weak spots](docs/weak-spots.md)** | Startup places well beyond launchd, Git and AI-tool hooks, privacy permissions, wallet app integrity, browser extensions, Time Machine health, and encrypted DNS in two clicks. |
 | **[Fire drill](docs/fire-drill.md)** | Fourteen real malware behaviors, re-enacted against fake data, so you can watch each one get caught on your own Mac. |
-| **[How it defends itself](docs/security-model.md)** | Root-owned app, tamper alarms, frozen stays frozen, an optional Touch ID lock, and an honest list of what it can't do yet. |
+| **[How it defends itself](docs/security-model.md)** | Root-owned app, tamper alarms, a tamper check you can run, frozen stays frozen, an optional Touch ID lock, and an honest list of what it can't do yet. |
 | **[Privacy](docs/privacy.md)** | The two opt-in switches, word for word what each one sends, and what the collector keeps. |
 
 Five themes print the app in different inks and type, each with a light and a dark print: Linocut (the icon's own), Cyanotype, Trail camera, Ranger station and Graphite. Open them from the palette button at the top of the sidebar, Deadfall › Themes…, or Settings › General.

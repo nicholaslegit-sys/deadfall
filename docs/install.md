@@ -48,7 +48,7 @@ The release workflow publishes that hash along with the files it built, so the c
 Something with your administrator password could change that check along with the app. This one doesn't rely on Deadfall at all, only on Apple's `codesign`:
 
 ```bash
-v=0.9.0; d=$(mktemp -d) && cd "$d" \
+v=0.9.1; d=$(mktemp -d) && cd "$d" \
   && curl -fsSLO "https://github.com/nicholaslegit-sys/deadfall/releases/download/v$v/Deadfall-$v.zip" \
   && curl -fsSLO "https://github.com/nicholaslegit-sys/deadfall/releases/download/v$v/SHA256SUMS.txt" \
   && grep " Deadfall-$v.zip" SHA256SUMS.txt | shasum -a 256 -c && ditto -xk "Deadfall-$v.zip" . \
@@ -61,6 +61,10 @@ The two `CDHash` lines must match.
 ## Updates
 
 Deadfall asks once, after its first run, whether to look for a new version every day. If you say yes, it asks GitHub for the newest release once a day. When there is one, it shows what changed. **Update** downloads the package and checks it against the release's `SHA256SUMS.txt`. macOS then asks for your password, and as root Deadfall copies the package into a folder only root can open, checks that copy against the same hash, and installs it. Deadfall then reopens as the new version and shows what's new. Turn the daily look on or off, or look now, in Settings › About.
+
+## Uninstall
+
+Settings › About › Uninstall Deadfall asks for your administrator password, then removes the helper and its startup file, the system folder with the catch log, the decoys and the app. Your scan history, rules and quarantine stay in `~/Library/Application Support/Deadfall`, so nothing you quarantined is lost; delete that folder yourself to remove them too.
 
 ## Build it yourself
 

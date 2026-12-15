@@ -68,7 +68,7 @@ The public numbers, on the map and from the collector, are rebuilt once an hour 
 *Off until you turn it on.* When an installed copy of Deadfall or its helper crashes, macOS writes a crash report. With this on, Deadfall sends a stripped-down version the next time it opens. With it off, Deadfall shows you the exact text once per crash and asks: **Send** or **Don't send**. macOS keeps the helper's crash reports where only administrator accounts can read them, so on a standard account only the app's own crashes come up.
 
 ```json
-{"v": 1, "app": "0.9.0", "os": "26.2", "arch": "arm64", "process": "deadfalld",
+{"v": 1, "app": "0.9.1", "os": "26.2", "arch": "arm64", "process": "deadfalld",
  "exception": "EXC_BAD_ACCESS (SIGSEGV)",
  "frames": ["deadfalld Engine.onExec(_:_:script:cwd:by:) + 412", "libsystem_kernel.dylib", "…"]}
 ```
