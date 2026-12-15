@@ -29,6 +29,7 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 - ✚ **Watches Git, AI tools, logins and your network settings.** The helper now reads and alerts on settings that run a program every time you use Git (a hooks folder, as the LawfulRAT backdoor sets, helpers, aliases); the MCP servers and hooks of Claude Code, Claude, Cursor, VS Code, Windsurf, Gemini CLI and Codex; SSH login keys, sudo rules and password modules; and the hosts file, proxies, DNS servers and trusted certificates. The Startup items page lists them all.
 - ✚ **Script Editor downloads are frozen.** The newest ClickFix trick opens a ready-made script in Script Editor instead of asking you to paste into Terminal. A shell started from Script Editor, or from a script saved as an app, that downloads or decodes something is caught.
 - ✚ **Bait for AI tool keys:** decoy MCP settings for Cursor and Windsurf, where stealers now look for API keys.
+- ✚ **Encrypted DNS**, on the Network page: pick Quad9, Cloudflare, AdGuard DNS or your own provider, with icons for what each blocks and keeps. macOS installs it as a profile once you approve it; Deadfall never sees your lookups.
 - ✚ **Uninstall Deadfall**, in Settings › About. It removes the helper, its system folder, the decoys and the app, and keeps your scan history and quarantine.
 
 ![Improved](https://img.shields.io/badge/IMPROVED-4F6D7A?style=flat-square)

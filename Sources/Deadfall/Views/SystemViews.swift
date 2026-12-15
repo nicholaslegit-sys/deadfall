@@ -55,7 +55,7 @@ struct NetworkView: View {
     @State private var tab = Tab.ports
     @State private var clearing = false
 
-    enum Tab: String, CaseIterable { case ports = "Open ports", connections = "Connections", history = "History" }
+    enum Tab: String, CaseIterable { case ports = "Open ports", connections = "Connections", history = "History", dns = "Encrypted DNS" }
 
     var body: some View {
         let a = model.audits
@@ -127,6 +127,8 @@ struct NetworkView: View {
                     Button("Clear all", role: .destructive) { SettingsLock.shared.guarded("clear the network history") { a.clearHistory() } }
                     Button("Cancel", role: .cancel) {}
                 } message: { Text("All \(a.signals.formatted()) signals are deleted. Deadfall starts recording again at its next check.") }
+            case .dns:
+                EncryptedDNSPage(picker: picker)
             }
         }
     }

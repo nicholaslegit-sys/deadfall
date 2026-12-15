@@ -709,6 +709,26 @@ enum SelfTest {
             } else { check(false, "stub Tor and the way out to it start") }
             socks.cancel()
         } else { check(false, "stub Tor listens") }
+        // Encrypted DNS: a profile macOS takes, addresses you paste, and the settings read back as macOS keeps them
+        let dnsProfile = EncryptedDNS.profile(name: "Quad9", url: "https://dns.quad9.net/dns-query", servers: ["9.9.9.9"])
+            .flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) as? [String: Any] }
+        let dnsPayload = (dnsProfile?["PayloadContent"] as? [[String: Any]])?.first
+        check(dnsProfile?["PayloadIdentifier"] as? String == EncryptedDNS.identifier && dnsProfile?["PayloadType"] as? String == "Configuration"
+              && dnsPayload?["PayloadType"] as? String == "com.apple.dnsSettings.managed"
+              && (dnsPayload?["DNSSettings"] as? [String: Any])?["ServerURL"] as? String == "https://dns.quad9.net/dns-query"
+              && (dnsPayload?["DNSSettings"] as? [String: Any])?["ServerAddresses"] as? [String] == ["9.9.9.9"], "an encrypted DNS profile macOS can install")
+        check(EncryptedDNS.address(" https://dns.nextdns.io/abc123 ")?.absoluteString == "https://dns.nextdns.io/abc123"
+              && ["http://dns.example/q", "https://user:pw@dns.example/q", "https://dns example/q", "javascript:alert(1)", "https://localhost/q", ""]
+                .allSatisfy { EncryptedDNS.address($0) == nil }, "only a plain https DNS address is taken")
+        let neFile = FileManager.default.temporaryDirectory.appending(path: "deadfall-ne-\(UUID().uuidString).plist")
+        let neWant = [EncryptedDNS.Setting(name: "NextDNS", app: "NextDNS", address: "https://dns.example/abc", on: false),
+                      EncryptedDNS.Setting(name: "Encrypted DNS: Quad9", app: "", address: "https://dns.quad9.net/dns-query", on: true)]
+        try? EncryptedDNS.fixture(neWant).write(to: neFile)
+        let neGot = EncryptedDNS.now(neFile.path)
+        check(neGot.count == 2 && neWant.allSatisfy(neGot.contains) && EncryptedDNS.provider(neGot.first(where: \.on)?.address ?? "")?.id == "quad9",
+              "the encrypted DNS settings macOS has are read back (\(neGot))")
+        check(EncryptedDNS.now(neFile.path + ".missing").isEmpty, "no network settings file, no DNS settings")
+        try? FileManager.default.removeItem(at: neFile)
         check(Tor.event("Dec 10 01:59:12.102 [notice] Opened Socks listener connection (ready) on 127.0.0.1:50481") == .port(50481)
               && Tor.event("Dec 10 01:59:19.000 [notice] Bootstrapped 95% (circuit_create): Establishing a Tor circuit") == .progress(95)
               && Tor.event("Dec 10 01:59:20.000 [notice] Bootstrapped 100% (done): Done") == .progress(100)

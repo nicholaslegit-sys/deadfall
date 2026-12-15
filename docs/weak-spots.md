@@ -38,6 +38,12 @@ Time Machine check on the Hardening page: whether it's set up, how old the last 
 
 Hardening, network and startup audits with one-click fixes. The Startup page also lists system extensions and third-party kernel extensions, with each one's team and whether macOS loaded it, as Objective-See's KextViewr does. Startup items in your own LaunchAgents can be stopped and moved to Quarantine, and restored from there. Fixes that need admin rights go through the macOS password dialog; Deadfall never sees the password.
 
+
+## Encrypted DNS
+
+Network › Encrypted DNS sets up DNS-over-HTTPS with Quad9, Cloudflare (plain, malware blocking, or for families), AdGuard DNS (plain, family, or non-filtering), or any provider whose DNS-over-HTTPS address you paste, such as NextDNS or Control D. Icons show what each one does: encrypted, blocks malware, blocks ads, blocks adult sites, keeps no IP address, non-profit, or your own lists; point at one for what it means. Each claim is from the provider's own policy or setup page.
+
+Deadfall makes a configuration profile and hands it to macOS, which asks you to approve it in System Settings › General › Device Management. It needs no extension, and Deadfall never sees your lookups. A new choice replaces Deadfall's last profile, and "Go back to regular DNS" removes it with your administrator password. The page says which encrypted DNS is on now, from a profile or an app such as NextDNS's, and which are set up but off.
 ## Browser extensions
 
 For Chrome, Brave, Edge, Vivaldi, Opera, Arc and Chromium, Deadfall lists every extension with what it can do. That covers reading every site, talking to programs on the Mac, controlling tabs, rerouting traffic and reading cookies.
