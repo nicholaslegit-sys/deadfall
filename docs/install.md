@@ -28,7 +28,8 @@ Release builds are signed ad hoc: they aren't notarized or signed with an Apple 
 
 ```bash
 shasum -a 256 Deadfall-*.pkg    # compare with SHA256SUMS.txt from the same release
-gh attestation verify Deadfall-*.pkg --repo nicholaslegit-sys/deadfall
+gh attestation verify Deadfall-*.pkg --repo nicholaslegit-sys/deadfall \
+  --signer-workflow nicholaslegit-sys/deadfall/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
 The second line proves the package came out of this repository's release workflow, from a tagged commit, and nobody touched it in between. It works for releases from 0.9.1 on; 0.9.0 has no attestation.
@@ -42,7 +43,7 @@ Settings › About › **Check for tampering** checks four things:
 - the helper installed as root is the one the app carries;
 - the app's code hash is the one published with its version's release on GitHub. The code hash covers the program, its `Info.plist` and the seal over every other file, so the same hash means the same files.
 
-The release workflow publishes that hash along with the files it built, so the check proves the app matches the release on GitHub, not who made the release. For releases from 0.9.1 on, `gh attestation verify Deadfall-<version>.zip --repo nicholaslegit-sys/deadfall` proves a download was built by the release workflow from this repository's code.
+The release workflow publishes that hash along with the files it built, so the check proves the app matches the release on GitHub, not who made the release. For releases from 0.9.1 on, `gh attestation verify Deadfall-<version>.zip --repo nicholaslegit-sys/deadfall --signer-workflow nicholaslegit-sys/deadfall/.github/workflows/release.yml --source-ref refs/heads/main` proves a download was built by the release workflow from this repository's code.
 
 Something with your administrator password could change that check along with the app. This one doesn't rely on Deadfall at all, only on Apple's `codesign`:
 

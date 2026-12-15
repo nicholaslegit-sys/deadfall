@@ -32,7 +32,7 @@ That's your [anonymous ID](#your-anonymous-id), the number of threats Deadfall c
 
 A catch counts when it's high or critical severity. The same file found again by a later scan doesn't count twice, and the fire drill's fakes never count: not while it runs, not in the two minutes after, and not its program or files however it was started. Neither does the EICAR file that tests whether an antivirus is listening. If a report can't get through (offline, say), its counts wait and go out with the next day's.
 
-Some counts never reach the map. A report carries at most 50 of each kind and tripwire; anything over that is dropped. Tripwires are never more than the `stealer` catches they break down: on a day with more than 50, the breakdown is left out. And up to five Macs sharing an internet address (one home network, or a mobile carrier's shared address) are counted a day; a sixth Mac's counts wait for the next day.
+Some counts never reach the map. A report carries at most 50 of each kind and tripwire, and the map adds at most 10 of each from one Mac a day; anything over that is dropped. Tripwires are never more than the `stealer` catches they break down: on a day with more than 50, the breakdown is left out. And up to five Macs sharing an internet address (one home network, or a mobile carrier's shared address) are counted a day, and twenty from one IPv6 site; the next Mac's counts wait for the next day.
 
 | Tripwire | What was taken |
 |---|---|
@@ -51,7 +51,7 @@ When you turn sharing on, Deadfall asks the collector for an anonymous ID, much 
 
 Every report carries the ID, so the collector counts each Mac once a day and turns away reports from Macs it never gave an ID to. Turning sharing off deletes the ID from your Mac; turning it on again gets a new one, with nothing linking the two. After a year the collector forgets it, and Deadfall quietly gets a new one. Deadfall 0.9.0 sent reports without an ID; those are no longer counted.
 
-None of this can stop a modified copy of Deadfall from lying, since Deadfall is open source. What it does is limit how much one person can add: 50 of each kind per ID per day, a few new IDs per internet address per day, and work to pay for each one.
+None of this can stop a modified copy of Deadfall from lying, since Deadfall is open source. What it does is limit how much one person can add: 10 of each kind per ID per day, a few new IDs per internet address per day, and work to pay for each one.
 
 ### What the collector does with it
 
@@ -59,9 +59,9 @@ Reports go to a small Cloudflare Worker. It reads the country from the connectio
 
 The Worker keeps your ID only as a hash, with the day it was made, and deletes it after a year. To count a Mac once a day, it notes that the ID reported today, hashed with a random value made fresh each day. Once that value is gone, nobody can tell which days an ID reported, let alone what it sent.
 
-To keep one internet address from inflating the map, the Worker limits what each one gets in a day: three new IDs, five Macs counted, five crash reports. For that it keeps a hash of the connection's address (for IPv6, its /64 network, or its /48 for new IDs) mixed with the same daily random value. That value lives only in memory and in a store that deletes it when the day ends; it never goes into the database, so not even the database's backups can turn a hash back into an address. The hashes themselves are deleted within the hour after the day ends. The IP address itself is never stored, and request logging is off.
+To keep one internet address from inflating the map, the Worker limits what each one gets in a day: three new IDs, five Macs counted (twenty from one IPv6 /48), five crash reports. For that it keeps a hash of the connection's address (for IPv6, its /64 network, or its /48 for new IDs, crash reports and the twenty) mixed with the same daily random value. That value lives only in memory and in a store that deletes it when the day ends; it never goes into the database, so not even the database's backups can turn a hash back into an address. The hashes themselves are deleted within the hour after the day ends. The IP address itself is never stored, and request logging is off.
 
-The public numbers, on the map and from the collector, are rebuilt once an hour rather than live, so they don't show a single report arriving to the minute.
+The public numbers, on the map and from the collector, are rebuilt once an hour rather than live, so they don't show a single report arriving to the minute. And a country's numbers for today show only once three Macs there have reported: until then they count in the worldwide totals only, and show under the country once the day is over. So in a country where you're the only one sharing, nobody can watch the map to see what your Mac caught today.
 
 ## Send crash reports
 
@@ -77,9 +77,9 @@ The public numbers, on the map and from the collector, are rebuilt once an hour 
 
 **Dropped:** everything else macOS puts in its report. That includes your user name, every path, the Mac's serial number and hardware identifiers, the crash reporter key, timestamps, other running programs, memory contents and register values.
 
-So that one connection can't flood the list, the collector takes at most five crash reports from it a day. To count them it keeps a hash made with the same daily value as above but different from the threat-count one, so a crash report can't be matched to a Mac's counts. It's deleted within the hour after the day ends.
+So that one connection can't flood the list, the collector takes at most five crash reports from it a day (for IPv6, from its /48). To count them it keeps a hash made with the same daily value as above but different from the threat-count one, so a crash report can't be matched to a Mac's counts. It's deleted within the hour after the day ends.
 
-Crashes are grouped by where they happened, and each group keeps the first stripped report it got, with a count and the days it was first and last seen. Each new kind opens a GitHub issue labelled `crash` holding that report. The list holds 2,000 kinds; when it's full, a new kind takes the place of the longest-quiet one that was reported only once. The stripped reports are public, which is why everything above is dropped before anything is sent.
+Crashes are grouped by where they happened, and each group keeps the first stripped report it got, with a count and the days it was first and last seen. Each new kind opens a GitHub issue labelled `crash` holding that report. The list holds 2,000 kinds; when it's full, a new kind takes the place of the one reported least, and of those the longest quiet. So the list always has room for a new crash. The stripped reports are public, which is why everything above is dropped before anything is sent.
 
 ## Turning it off
 

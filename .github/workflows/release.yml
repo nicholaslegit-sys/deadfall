@@ -47,7 +47,10 @@ jobs:
           node .github/scripts/changelog.mjs check
           v=$(sed -n '/CFBundleShortVersionString/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' Resources/Info.plist)
           echo "version=$v" >> "$GITHUB_OUTPUT"
-          released=$(gh release view "v$v" --json isDraft -q 'if .isDraft then "draft" else "yes" end' 2>/dev/null || echo no)
+          # Only "not found" means not released: any other error stops here, or a published release could be rebuilt
+          if out=$(gh release view "v$v" --json isDraft -q 'if .isDraft then "draft" else "yes" end' 2>&1); then released=$out
+          elif grep -q 'release not found' <<< "$out"; then released=no
+          else echo "::error::$out"; exit 1; fi
           if [ "$PUBLISH" != true ]; then
             notes=$v; node .github/scripts/changelog.mjs notes "$v" >/dev/null 2>&1 || notes=Unreleased
             echo "Rehearsing $v with the $notes notes." && echo "mode=rehearse" >> "$GITHUB_OUTPUT" && echo "notes=$notes" >> "$GITHUB_OUTPUT"
@@ -64,21 +67,23 @@ jobs:
     if: needs.plan.outputs.mode != 'skip'
     runs-on: macos-26
     timeout-minutes: 30
+    outputs:
+      sums: ${{ steps.pack.outputs.sums }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install YARA
-        run: brew install yara
-
-      - name: Build and self-test
-        run: ./scripts/build.sh
+      # No Homebrew code runs here: nothing third-party may touch the app between its signing and its code hash. The
+      # test job runs both self-tests on the app as downloaded.
+      - name: Build
+        run: DEADFALL_SKIP_SELFTEST=1 ./scripts/build.sh
 
       - name: Build the installer
         run: ./scripts/make-installer.sh
 
       - name: Zip, code hash, checksums and notes
+        id: pack
         env:
           V: ${{ needs.plan.outputs.version }}
           NOTES: ${{ needs.plan.outputs.notes }}
@@ -90,6 +95,7 @@ jobs:
           codesign -dvvv build/Deadfall.app 2>&1 | sed -n 's/^CDHash=//p' > "out/Deadfall-$V.cdhash"
           (cd out && shasum -a 256 "Deadfall-$V.pkg" "Deadfall-$V.zip" "Deadfall-$V.cdhash" > SHA256SUMS.txt)
           node .github/scripts/changelog.mjs notes "$NOTES" > notes.md
+          echo "sums=$(shasum -a 256 out/SHA256SUMS.txt | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -183,12 +189,17 @@ jobs:
     env:
       V: ${{ needs.plan.outputs.version }}
       MODE: ${{ needs.plan.outputs.mode }}
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
+      SUMS: ${{ needs.build.outputs.sums }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
+
+      # The files are the ones the build job hashed: the test job, which runs Homebrew and sudo, can't have swapped them
+      - name: Same files the build made
+        run: |
+          test "$(shasum -a 256 out/SHA256SUMS.txt | cut -d' ' -f1)" = "$SUMS"
+          (cd out && shasum -a 256 -c SHA256SUMS.txt)
 
       # Lets anyone check a download came from this workflow: gh attestation verify <file> --repo <owner>/deadfall
       # Free on public repositories; private ones need GitHub Enterprise Cloud.
@@ -202,9 +213,13 @@ jobs:
 
       # A draft first, checked, then published: publishing creates the tag on this commit.
       - name: Draft, check, then publish or throw away
+        env:              # the write token goes only to this step, not to the actions above
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           tag="v$V"; [ "$MODE" = publish ] || tag="rehearsal-$GITHUB_RUN_ID"
-          gh release delete "$tag" --yes 2>/dev/null || true      # a draft left by a failed run
+          # A draft left by a failed run; never a published release
+          [ "$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null)" != true ] || gh release delete "$tag" --yes
           gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Deadfall $V" --notes-file notes.md \
             "out/Deadfall-$V.pkg" "out/Deadfall-$V.zip" "out/Deadfall-$V.cdhash" out/SHA256SUMS.txt
           mkdir back && gh release download "$tag" --dir back

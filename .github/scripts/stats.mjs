@@ -57,6 +57,18 @@ function fenced(text) {
   return `${fence}json\n${text}\n${fence}`;
 }
 
+// Only what the collector itself accepts, so a collector that lies (or one taken over) can't put anything else in an issue.
+// Keep in step with crash() in collector/src/index.js.
+export function crashOk(c) {
+  const text = (t, max) => typeof t === "string" && t.length >= 1 && t.length <= max && /^[\x20-\x7E]+$/.test(t) && !t.includes("/");
+  const date = (d) => typeof d === "string" && /^\d{4}-\d\d-\d\d$/.test(d);
+  const s = c?.sample;
+  return !!c && /^[0-9a-f]{16}$/.test(c.sig) && isCount(c.n) && c.n >= 1 && date(c.first) && date(c.last) &&
+    typeof c.app === "string" && /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(c.app) && !!s && typeof s === "object" &&
+    (s.process === "Deadfall" || s.process === "deadfalld") && text(s.exception, 120) &&
+    Array.isArray(s.frames) && s.frames.length >= 1 && s.frames.length <= 40 && s.frames.every((f) => text(f, 200));
+}
+
 export function issueFor(c, repo) {
   const s = c.sample;
   const exception = String(s.exception).replace(/[@#`\[\]<>]/g, "");
@@ -87,7 +99,7 @@ async function openIssues() {
   const repo = process.env.GH_REPO ?? fail("GH_REPO is not set");
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) fail("GH_REPO is malformed");
   const { crashes } = await get("/v1/crashes");
-  const valid = crashes.filter((c) => /^[0-9a-f]{16}$/.test(c.sig) && isCount(c.n) && c.sample?.process && c.sample?.exception);
+  const valid = crashes.filter(crashOk);
   await github("POST", `/repos/${repo}/labels`, { name: "crash", color: "B23A2E", description: "Reported by Deadfall's opt-in crash reports" });
   const known = new Set();
   let open = 0;
@@ -130,6 +142,14 @@ function selftest() {
   check(rejects({ ...good, tripwires: { total: 1, types: { ...tz, keychain: 1 } } }), "rejects an unknown tripwire type");
   check(rejects({ ...good, tripwires: { total: 99, types: tw.types } }), "rejects a tripwire total that disagrees with its types");
   check(rejects({ ...good, daily: good.daily.map((d) => ({ ...d, tripwires: undefined })) }), "rejects daily entries without a tripwire total");
+
+  const crash = { sig: "0123456789abcdef", n: 2, first: "2026-12-01", last: "2026-12-02", app: "0.9.1",
+    sample: { v: 1, app: "0.9.1", os: "26.2", arch: "arm64", process: "deadfalld", exception: "EXC_BAD_ACCESS (SIGSEGV)", frames: ["deadfalld main + 8"] } };
+  check(crashOk(crash), "takes a well-formed crash");
+  for (const [what, bad] of [["a markdown link in the version", { ...crash, app: "[x](https://evil.example)" }], ["a day that isn't a date", { ...crash, first: "today @everyone" }],
+    ["another program", { ...crash, sample: { ...crash.sample, process: "Safari" } }], ["a path in a frame", { ...crash, sample: { ...crash.sample, frames: ["/Users/me/x"] } }],
+    ["a frame that isn't text", { ...crash, sample: { ...crash.sample, frames: [{}] } }], ["a long exception", { ...crash, sample: { ...crash.sample, exception: "x".repeat(121) } }]])
+    check(!crashOk(bad), `skips a crash with ${what}`);
 
   const out = mkdtempSync(join(tmpdir(), "deadfall-site-"));
   writeSite(good, out);

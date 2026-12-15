@@ -68,6 +68,11 @@ try {
   check((await call("/v1/health")).json?.ok === true, "health check answers");
   check((await call("/nope")).status === 404, "unknown path is 404");
   check((await call("/v1/catches")).status === 404, "GET on a POST-only path is 404");
+  // A web page can send text/plain without asking first; JSON it can't. So only JSON is taken.
+  for (const [what, type] of [["text/plain, as any web page can send", "text/plain"], ["no content type", ""], ["a form", "application/x-www-form-urlencoded"]]) {
+    const r = await fetch(base + "/v1/crash", { method: "POST", headers: { "cf-connecting-ip": "192.0.2.200", ...(type && { "content-type": type }) }, body: JSON.stringify(crashReport()) });
+    check(r.status === 415, `a report sent as ${what} is turned away (${r.status})`);
+  }
   const before = (await call("/v1/stats", { ip: "198.51.100.97" })).json;
   check(before?.total === 0, "stats start at zero");
 
@@ -110,9 +115,13 @@ try {
   check(busy.status === 400 && busy.json?.bits === BITS + 2, `on a busy day, the usual work isn't enough and the answer asks for more (${busy.status} ${busy.text})`);
   const paid = await register("198.51.100.42", { v: 1, day: utcDay(), work: solve(utcDay(), true, BITS + 2) });
   check(paid.status === 201, `the extra work buys the ID (${paid.status})`);
-  sql(`UPDATE quota SET n = 5000 WHERE h = 'ids'`);
-  const full = (await register("198.51.100.40", { v: 1, day: utcDay(), work: solve(utcDay(), true, BITS + 5) })).status;
-  check(full === 429, `past 5,000 new IDs in a day, no more are given out, whatever the work (${full})`);
+  // However busy, never more than six extra bits: the app gives up past 28, so asking more would lock every Mac out.
+  sql(`UPDATE quota SET n = ${10 * STEP} WHERE h = 'ids'`);
+  const capped = await register("198.51.100.43", { v: 1, day: utcDay(), work: solve(utcDay(), false, BITS + 6) });
+  check(capped.status === 400 && capped.json?.bits === BITS + 6, `the work asked for stops at six extra bits (${capped.status} ${capped.text})`);
+  sql(`UPDATE quota SET n = 20000 WHERE h = 'ids'`);
+  const full = (await register("198.51.100.40", { v: 1, day: utcDay(), work: solve(utcDay(), true, BITS + 6) })).status;
+  check(full === 429, `past 20,000 new IDs in a day, no more are given out, whatever the work (${full})`);
   sql(`UPDATE quota SET n = ${issuedSoFar} WHERE h = 'ids'`);
 
   // What the test sends, so the expected totals are computed here, not copied from the Worker.
@@ -141,6 +150,28 @@ try {
   check(old.status === 400, `a report without an ID, as Deadfall 0.9.0 sent, is turned away (${old.status})`);
   const stranger = await call("/v1/catches", { ip: "198.51.100.61", body: report("0".repeat(32), { stealer: 1 }) });
   check(stranger.status === 403, `an ID the collector never gave out is turned away (${stranger.status})`);
+  // Sending an ID that already counted today, again and again, doesn't use up a shared address's five Macs.
+  const shared = [];
+  for (let i = 0; i < 6; i++) shared.push((await call("/v1/catches", { ip: "198.51.100.88", body: report(sent[0].id, { miner: 1 }) })).json?.counted);
+  const neighbour = await call("/v1/catches", { ip: "198.51.100.88", body: report(await idOf("198.51.100.89"), { clipper: 1 }) });
+  check(shared.every((c) => c === false) && neighbour.json?.counted === true, `a replayed ID can't crowd out the other Macs on its address (${shared}, ${neighbour.status})`);
+  sent.push({ ip: "198.51.100.88", counts: { clipper: 1 } });
+  // One IPv6 site (/48) counts twenty Macs a day, however many of its /64s they come from.
+  const site = [];
+  for (let i = 1; i <= 21; i++) {
+    const r = await call("/v1/catches", { ip: `2001:db8:77:${i.toString(16)}::1`, body: report(await idOf(`100.64.7.${i}`), { persistence: 1 }) });
+    site.push(r.json?.counted ? "counted" : r.status);
+  }
+  check(site.slice(0, 20).every((s) => s === "counted") && site[20] === 429, `one /48 counts twenty Macs a day (${site.filter((s) => s === "counted").length} counted, then ${site[20]})`);
+  sent.push({ ip: "2001:db8:77::/48", counts: { persistence: 20 } });
+  // A report adds at most ten of anything, and its tripwires stay within its stealer catches.
+  const bigBefore = sql(`SELECT (SELECT IFNULL(SUM(n), 0) FROM daily WHERE kind = 'miner') AS miner, (SELECT IFNULL(SUM(n), 0) FROM daily WHERE kind LIKE 'trip.%') AS trips`)[0];
+  const capped10 = await call("/v1/catches", { ip: "198.51.100.90", body: report(await idOf("198.51.100.91"), { stealer: 30, miner: 50 }, { wallet: 15, browser: 15 }) });
+  check(capped10.json?.counted === true, `a report with big counts is taken (${capped10.status})`);
+  const bigAfter = sql(`SELECT (SELECT IFNULL(SUM(n), 0) FROM daily WHERE kind = 'miner') AS miner, (SELECT IFNULL(SUM(n), 0) FROM daily WHERE kind LIKE 'trip.%') AS trips`)[0];
+  check(bigAfter.miner - bigBefore.miner === 10 && bigAfter.trips - bigBefore.trips === 10,
+    `a report adds at most ten of anything, tripwires within its stealer catches (${JSON.stringify([bigBefore, bigAfter])})`);
+  sent.push({ ip: "198.51.100.90", counts: { stealer: 30, miner: 50 }, tripwires: { wallet: 15, browser: 15 } });
 
   const id = sent[2].id, r2 = (o) => JSON.stringify({ v: 2, id, app: "0.9.0", ...o });
   const bad = [
@@ -211,9 +242,18 @@ try {
   const after = sql("SELECT sig, n FROM crashes");
   check(fresh.status === 200 && after.length === 3 && after.some((r) => r.sig === fresh.json.sig) && !after.some((r) => once1.includes(r.sig)) &&
     after.some((r) => r.sig === c1.json?.sig), `when full, a new crash replaces one reported only once (${fresh.status}, ${after.length} kept)`);
+  // Full of crashes reported twice or more: still room, the least reported goes. Junk sent twice can't lock real ones out.
+  sql(`UPDATE crashes SET n = n + 5`);
   sql(`UPDATE crashes SET n = 2 WHERE sig = '${fresh.json?.sig}'`);
-  const locked = await call("/v1/crash", { ip: "192.0.2.71", body: crashReport(["deadfalld another + 1"]) });
-  check(locked.status === 429 && sql("SELECT COUNT(*) AS n FROM crashes")[0].n === 3, `when full of crashes reported twice or more, a new one waits (${locked.status})`);
+  const roomy = await call("/v1/crash", { ip: "192.0.2.71", body: crashReport(["deadfalld another + 1"]) });
+  const kept2 = sql("SELECT sig FROM crashes").map((r) => r.sig);
+  check(roomy.status === 200 && kept2.length === 3 && kept2.includes(roomy.json?.sig) && !kept2.includes(fresh.json?.sig),
+    `when full, a new crash always gets in, in place of the least reported (${roomy.status})`);
+  sql(`UPDATE crashes SET n = n - 5 WHERE sig != '${roomy.json?.sig}'`);
+  // A later sender adds to a crash's count but can't change the version it names.
+  const c1Sig = c1.json?.sig, c1App = sql(`SELECT app FROM crashes WHERE sig = '${c1Sig}'`)[0]?.app;
+  await call("/v1/crash", { ip: "192.0.2.72", body: { ...crashReport(), app: "9999.9999.9999" } });
+  check(sql(`SELECT app FROM crashes WHERE sig = '${c1Sig}'`)[0]?.app === c1App, "a later report can't rewrite a crash's version");
   sql("UPDATE counters SET n = 3 WHERE name = 'signatures'");
 
   const stale = (await call("/v1/stats", { ip: "198.51.100.96" })).json;
@@ -221,6 +261,12 @@ try {
   check((await fetch(base + "/__scheduled")).ok, "the hourly rebuild runs");
 
   // Expected totals, measured from what was sent.
+  // As the collector counts them: at most 10 of each name per report, tripwires within the (capped) stealer catches.
+  for (const s of sent) {
+    let room = Math.min(s.counts.stealer ?? 0, 10);
+    s.counts = Object.fromEntries(Object.entries(s.counts).map(([k, n]) => [k, s.ip.endsWith("/48") ? n : Math.min(n, 10)]));
+    if (s.tripwires) s.tripwires = Object.fromEntries(Object.entries(s.tripwires).map(([t, n]) => { const m = Math.min(n, room); room -= m; return [t, m]; }).filter(([, n]) => n > 0));
+  }
   const want = Object.fromEntries(KINDS.map((k) => [k, 0]));
   for (const { counts } of sent) for (const [k, n] of Object.entries(counts)) want[k] += n;
   const wantTotal = Object.values(want).reduce((a, b) => a + b, 0);
@@ -249,7 +295,7 @@ try {
 
   const crashes = (await call("/v1/crashes", { ip: "198.51.100.98" })).json;
   const ours = crashes?.crashes?.find((c) => c.sig === c1.json?.sig);
-  check(ours?.n === 3 && ours.app === "0.9.0" && /^\d{4}-\d\d-\d\d$/.test(ours.first) && ours.sample?.process === "deadfalld", "crash list shows the grouped crash, its count, latest version and day only");
+  check(ours?.n === 4 && ours.app === "0.9.0" && /^\d{4}-\d\d-\d\d$/.test(ours.first) && ours.sample?.process === "deadfalld", `crash list shows the grouped crash, its count, first version and day only (${ours?.n} ${ours?.app})`);
 
   let limited = 0;
   for (let i = 0; i < 15; i++) if ((await call("/v1/stats", { ip: "198.51.100.200" })).status === 429) limited++;
@@ -289,7 +335,7 @@ try {
   const [{ ids }] = sql("SELECT COUNT(*) AS ids FROM installs");
   sql(`UPDATE seen SET day = '2000-01-01'; UPDATE crashseen SET day = '2000-01-01'; UPDATE quota SET day = '2000-01-01'; UPDATE installs SET since = '2000-01-01' WHERE h = '${sha(sent[1].id)}';`);
   await fetch(base + "/__scheduled");
-  const [left] = sql("SELECT (SELECT COUNT(*) FROM seen) AS seen, (SELECT COUNT(*) FROM crashseen) AS crashseen, (SELECT COUNT(*) FROM quota) AS quota, (SELECT COUNT(*) FROM installs) AS ids, (SELECT SUM(n) FROM daily) AS tallies");
+  const [left] = sql("SELECT (SELECT COUNT(*) FROM seen) AS seen, (SELECT COUNT(*) FROM crashseen) AS crashseen, (SELECT COUNT(*) FROM quota) AS quota, (SELECT COUNT(*) FROM installs) AS ids, (SELECT SUM(n) FROM daily WHERE kind != 'macs') AS tallies");
   check(left.seen === 0 && left.crashseen === 0 && left.quota === 0 && left.tallies === wantTotal + wantTripTotal, `a past day's connection hashes and allowances are deleted, tallies kept (${JSON.stringify(left)})`);
   const expired = await call("/v1/catches", { ip: "198.51.100.62", body: { v: 2, id: sent[1].id, app: "0.9.1", counts: { stealer: 1 } } });
   check(left.ids === ids - 1 && expired.status === 403, `an ID a year old is deleted, and its Mac must get a new one (${ids} → ${left.ids}, ${expired.status})`);
@@ -314,6 +360,15 @@ try {
   sql("DELETE FROM snapshot WHERE name = 'base'");
   await fetch(base + "/__scheduled");
   check((await call("/v1/stats", { ip: "198.51.100.93" })).json.total === wantTotal + 18, "folding twice doesn't count twice");
+  // A country with fewer than three Macs today counts in the totals, but its own numbers wait for the day to end.
+  sql(`INSERT INTO daily (day, country, kind, n) VALUES ('${today}', 'ZZ', 'stealer', 7), ('${today}', 'ZZ', 'macs', 2)`);
+  await fetch(base + "/__scheduled");
+  const few = (await call("/v1/stats", { ip: "198.51.100.92" })).json;
+  check(few.windows.today.total === wantTotal + 7 && !few.windows.today.countries.ZZ && !few.windows.all.countries.ZZ,
+    `today's numbers from a country with two Macs show in the totals only (${few.windows.today.total})`);
+  sql(`UPDATE daily SET n = 3 WHERE country = 'ZZ' AND kind = 'macs'`);
+  await fetch(base + "/__scheduled");
+  check((await call("/v1/stats", { ip: "198.51.100.91" })).json.windows.today.countries.ZZ?.kinds.stealer === 7, "with a third Mac, the country shows");
 } catch (e) {
   failures.push(String(e));
   console.log("FAIL " + e);

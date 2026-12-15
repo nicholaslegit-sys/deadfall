@@ -140,6 +140,17 @@ for (const f of files) {
     if (!OK_URL.test(text.slice(m.index, m.index + m[0].length + 1))) fail(`${r}: absolute URL not allowed: ${m[0].slice(0, 80)}`);
 }
 
+// 6. A content security policy that allows only the page's own files, and nothing it would block.
+{
+  const html = readFileSync(join(SITE, "index.html"), "utf8");
+  const csp = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/)?.[1] ?? "";
+  for (const want of ["default-src 'none'", "script-src 'self'", "style-src 'self'", "base-uri 'none'", "form-action 'none'"])
+    if (!csp.includes(want)) fail(`index.html: the content security policy lacks ${want}`);
+  if (/unsafe-/.test(csp)) fail("index.html: the content security policy allows something unsafe");
+  if (/<script(?![^>]*\bsrc=)|<style|\son\w+=|style="/i.test(html)) fail("index.html: inline script, style or handler, which the policy blocks");
+  if (/style=/i.test(readFileSync(join(SITE, "app.js"), "utf8"))) fail("app.js: an inline style attribute, which the policy blocks");
+}
+
 if (errors.length) {
   for (const e of errors) console.error(`✗ ${e}`);
   process.exit(1);

@@ -37,7 +37,9 @@ jobs:
       - name: Zip the app
         run: ditto -c -k --keepParent build/Deadfall.app build/Deadfall.zip
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # Not for pull requests: a fork's code must never be offered as a Deadfall download on this repository
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Deadfall-${{ github.sha }}
           path: build/Deadfall.zip

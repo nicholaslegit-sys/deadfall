@@ -39,8 +39,12 @@ for f in "$APP" "$APP/Contents/Resources/deadfalld"; do
   fi
 done
 
-"$APP/Contents/Resources/deadfalld" --selftest
-"$APP/Contents/MacOS/Deadfall" --selftest
+# The release build skips these: the self-tests run Homebrew's YARA, which must not touch the app between its signing and
+# its code hash. The release's test job runs both on the app as downloaded instead.
+if [ -z "${DEADFALL_SKIP_SELFTEST:-}" ]; then
+  "$APP/Contents/Resources/deadfalld" --selftest
+  "$APP/Contents/MacOS/Deadfall" --selftest
+fi
 
 if [ "${1:-}" = "--install" ]; then
   # One root shell does it all, so one password. The marker tells the helper this is you updating Deadfall, not

@@ -203,6 +203,7 @@ h3 { font-size: 1rem; font-weight: 700; }
 .key { display: flex; align-items: center; gap: 14px; }
 .key svg { display: block; overflow: visible; }
 .key .k-ink { fill: var(--ink); }
+.key .k-trip { fill: var(--rust); }
 .key .k-core { fill: var(--rust); stroke: var(--paper); stroke-width: 1px; }
 .key-item { display: flex; align-items: center; gap: 6px; }
 

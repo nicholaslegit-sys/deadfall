@@ -217,7 +217,7 @@
     for (const v of vals) {
       const r = radius(v) * k;
       const item = el("span", "key-item");
-      item.innerHTML = `<svg width="${2 * r + 2}" height="${2 * r + 2}"><circle class="k-ink" cx="${r + 1}" cy="${r + 1}" r="${r}" ${state.trip ? 'style="fill:var(--rust)"' : ""}/></svg>`;
+      item.innerHTML = `<svg width="${2 * r + 2}" height="${2 * r + 2}"><circle class="k-ink${state.trip ? " k-trip" : ""}" cx="${r + 1}" cy="${r + 1}" r="${r}"/></svg>`;
       item.append(el("span", null, fmt(v)));
       key.append(item);
     }

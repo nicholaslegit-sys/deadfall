@@ -6,19 +6,26 @@ const KINDS = ["stealer", "ransomware", "dropper", "miner", "clipper", "spyware"
 const TRIPS = ["browser", "wallet", "devkey", "messaging", "custom", "guarded"];
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/;
 const PRINTABLE = /^[\x20-\x7E]+$/;
-// When it's full, a new crash takes the place of the longest-quiet one reported only once, so junk can't lock real
-// crashes out, and a crash that came twice stays.
+// When it's full, a new crash takes the place of the least-reported, longest-quiet one: there is always room, so junk
+// can't lock real crashes out.
 const MAX_SIGNATURES = 2000;
-// A launch sends at most five crash reports; more than this from one connection in a day is someone else.
+// A launch sends at most five crash reports; more than this from one site (an IPv6 /48) in a day is someone else.
 const CRASHES_PER_DAY = 5;
 // An anonymous ID costs its Mac about a second of work, once: nothing for a Mac, a lot for someone minting thousands.
 // Each ID_STEP IDs given out in a day doubles the work for the next, so whoever tries to use up the day's IDs pays
 // more for every one, and a Mac on a quiet day still pays a second.
-const WORK_BITS = 22, ID_STEP = 250;
-// New IDs a connection may get in a day (a few Macs behind one router), and new IDs in all.
-const IDS_PER_CONNECTION = 3, IDS_PER_DAY = 5000;
-// Macs counted from one connection in a day.
-const COUNTED_PER_CONNECTION = 5;
+// Never more than six extra bits (28 in all): the app gives up past that, so asking more would lock every Mac out.
+const WORK_BITS = 22, ID_STEP = 250, MAX_EXTRA_BITS = 6;
+// New IDs a connection may get in a day (a few Macs behind one router), and new IDs in all: high enough that minting
+// the day's IDs to lock others out takes thousands of addresses, each paying the full work.
+const IDS_PER_CONNECTION = 3, IDS_PER_DAY = 20000;
+// Macs counted from one connection in a day, and from one IPv6 site (/48), which holds 65,536 /64s.
+const COUNTED_PER_CONNECTION = 5, COUNTED_PER_SITE = 20;
+// The most one report adds to any kind or tripwire: a stockpile of IDs can move the map only so far.
+const PER_REPORT = 10;
+// A country's numbers for today show once this many Macs there have reported, so the hourly numbers can't be diffed
+// into one Mac's report. Until then they count in the totals only; after the day ends they show in full.
+const FEW = 3;
 // After a year a Mac quietly gets a new ID, so nothing ties its reports together for longer.
 const ID_DAYS = 365;
 const ID = /^[0-9a-f]{32}$/;
@@ -36,6 +43,9 @@ const hasExactly = (o, keys) =>
   Object.keys(o).length === keys.length && keys.every((k) => Object.hasOwn(o, k));
 
 async function body(request, max) {
+  // JSON only: a web page can't send that without asking first, and nothing here answers that question, so no site
+  // can make its visitors' browsers send reports.
+  if (!/^application\/json\s*(;|$)/i.test(request.headers.get("content-type") ?? "")) return { status: 415 };
   const length = request.headers.get("content-length");
   if (length === null || !/^\d+$/.test(length)) return { status: 411 };
   if (Number(length) > max) return { status: 413 };
@@ -60,7 +70,10 @@ function counts(b) {
   if (!kinds || !trips) return null;
   const stealers = Object.hasOwn(b.counts, "stealer") ? b.counts.stealer : 0;
   if (trips.reduce((a, [, n]) => a + n, 0) > stealers) return null;
-  return [...kinds, ...trips.map(([t, n]) => ["trip." + t, n])];
+  // Each name counts up to PER_REPORT, and the tripwires still never more than the stealer catches they break down.
+  let room = Math.min(stealers, PER_REPORT);
+  const tripped = trips.map(([t, n]) => { const m = Math.min(n, room); room -= m; return ["trip." + t, m]; }).filter(([, n]) => n > 0);
+  return [...kinds.map(([k, n]) => [k, Math.min(n, PER_REPORT)]), ...tripped];
 }
 
 // {"v":1,"day":"2026-12-13","work":"1f3a…"}: today, and a nonce whose hash with it starts with WORK_BITS zero bits.
@@ -142,12 +155,13 @@ async function postRegister(request, env, today) {
   if (value.day !== today) return json({ error: "wrong day", today }, 400);
   const proof = await sha256(`deadfall-register\n${value.day}\n${value.work}`);
   const given = (await env.DB.prepare("SELECT n FROM quota WHERE day = ? AND h = 'ids'").bind(today).first())?.n ?? 0;
-  const bits = (Number(env.WORK_BITS) || WORK_BITS) + Math.floor(given / (Number(env.ID_STEP) || ID_STEP));
+  const bits = (Number(env.WORK_BITS) || WORK_BITS) + Math.min(MAX_EXTRA_BITS, Math.floor(given / (Number(env.ID_STEP) || ID_STEP)));
   if (zeroBits(proof) < bits) return json({ error: "not enough work", bits }, 400);
+  // The connection's allowance first: a connection that has used it up writes nothing more.
+  if (!(await spend(env, today, await connection(request, env, today, "id:", 48), IDS_PER_CONNECTION))) return enough();
   // Each piece of work buys one ID.
   if (!(await env.DB.prepare("INSERT OR IGNORE INTO seen (day, h) VALUES (?, ?)").bind(today, "work:" + proof).run()).meta.changes)
     return json({ error: "work already used" }, 400);
-  if (!(await spend(env, today, await connection(request, env, today, "id:", 48), IDS_PER_CONNECTION))) return enough();
   if (!(await spend(env, today, "ids", IDS_PER_DAY))) return enough();
   const id = hex(crypto.getRandomValues(new Uint8Array(16)));
   await env.DB.prepare("INSERT INTO installs (h, since) VALUES (?, ?)").bind(await sha256(id), today).run();
@@ -160,12 +174,17 @@ async function postCatches(request, env, today) {
   const entries = counts(value);
   if (!entries) return json({ error: "malformed" }, 400);
   if (!(await env.DB.prepare("SELECT 1 FROM installs WHERE h = ?").bind(await sha256(value.id)).first())) return json({ error: "unknown id" }, 403);
-  if (!(await spend(env, today, await connection(request, env, today, "counted:"), COUNTED_PER_CONNECTION))) return enough();
-  const country = /^[A-Z][A-Z0-9]$/.test(request.cf?.country ?? "") ? request.cf.country : "XX";
   // Once a day per ID, marked under the day's salt: when the salt is gone, nobody can tell which days an ID reported.
-  const first = await env.DB.prepare("INSERT OR IGNORE INTO seen (day, h) VALUES (?, ?)").bind(today, await sha256((await saltFor(env, today)) + "install:" + value.id)).run();
+  // Looked up before the allowances, so sending one ID again can't use up a shared address's for the Macs behind it.
+  const mark = await sha256((await saltFor(env, today)) + "install:" + value.id);
+  if (await env.DB.prepare("SELECT 1 FROM seen WHERE day = ? AND h = ?").bind(today, mark).first()) return json({ counted: false });
+  if (!(await spend(env, today, await connection(request, env, today, "counted:"), COUNTED_PER_CONNECTION))) return enough();
+  if (!(await spend(env, today, await connection(request, env, today, "counted48:", 48), COUNTED_PER_SITE))) return enough();
+  const country = /^[A-Z][A-Z0-9]$/.test(request.cf?.country ?? "") ? request.cf.country : "XX";
+  const first = await env.DB.prepare("INSERT OR IGNORE INTO seen (day, h) VALUES (?, ?)").bind(today, mark).run();
   if (!first.meta.changes) return json({ counted: false });
-  await env.DB.batch(entries.map(([kind, n]) =>
+  // "macs" counts the Macs that reported from a country today, for FEW; the stats skip it as an unknown kind.
+  await env.DB.batch([...entries, ["macs", 1]].map(([kind, n]) =>
     env.DB.prepare("INSERT INTO daily (day, country, kind, n) VALUES (?, ?, ?, ?) ON CONFLICT (day, country, kind) DO UPDATE SET n = n + excluded.n")
       .bind(today, country, kind, n)));
   return json({ counted: true });
@@ -177,18 +196,19 @@ async function postCrash(request, env, today, who) {
   if (!crash(value)) return json({ error: "malformed" }, 400);
   // Its own salted hash, so a connection's crash reports can't be matched to its threat counts.
   const quota = await env.DB.prepare("INSERT INTO crashseen (day, h, n) VALUES (?, ?, 1) ON CONFLICT (day, h) DO UPDATE SET n = n + 1 WHERE n < ?")
-    .bind(today, await connection(request, env, today, "crash:"), CRASHES_PER_DAY).run();
+    .bind(today, await connection(request, env, today, "crash:", 48), CRASHES_PER_DAY).run();
   if (!quota.meta.changes) return json({ error: "enough for today" }, 429, { "retry-after": "86400" });
   // Grouped by where it happened: the program, the kind of crash, and the top of the stack without offsets.
   const where = [value.process, value.exception.split(" ")[0], ...value.frames.slice(0, 8).map((f) => f.replace(/ \+ \d+$/, ""))];
   const sig = (await sha256(where.join("\n"))).slice(0, 16);
   const sample = JSON.stringify(value);
-  // The first report's sample stays: a later sender can add to the count but not rewrite what the crash says.
-  const known = await env.DB.prepare("UPDATE crashes SET last = ?, n = n + 1, app = ? WHERE sig = ?").bind(today, value.app, sig).run();
+  // The first report's sample and version stay: a later sender can add to the count but not rewrite what the crash says.
+  const known = await env.DB.prepare("UPDATE crashes SET last = ?, n = n + 1 WHERE sig = ?").bind(today, sig).run();
   if (!known.meta.changes) {
     const room = await env.DB.prepare("UPDATE counters SET n = n + 1 WHERE name = 'signatures' AND n < ?").bind(MAX_SIGNATURES).run();
+    // Indexed (migration 0005), so finding the one to drop reads one row, not the table.
     const made = room.meta.changes ||
-      (await env.DB.prepare("DELETE FROM crashes WHERE sig = (SELECT sig FROM crashes WHERE n = 1 ORDER BY last, first LIMIT 1)").run()).meta.changes;
+      (await env.DB.prepare("DELETE FROM crashes WHERE sig = (SELECT sig FROM crashes ORDER BY n, last, first LIMIT 1)").run()).meta.changes;
     if (!made) return json({ error: "full" }, 429, { "retry-after": "86400" });
     await env.DB.prepare("INSERT OR IGNORE INTO crashes (sig, first, last, n, app, sample) VALUES (?, ?, ?, 1, ?, ?)").bind(sig, today, today, value.app, sample).run();
   }
@@ -225,7 +245,8 @@ async function buildStats(env) {
     await env.DB.prepare("INSERT INTO snapshot (name, body) VALUES ('base', ?) ON CONFLICT (name) DO UPDATE SET body = excluded.body").bind(JSON.stringify(base)).run();
   }
   const { results } = await env.DB.prepare("SELECT day, country, kind, n FROM daily WHERE day = ?").bind(today).all();
-  for (const r of results) tally(base, r);
+  const macs = Object.fromEntries(results.filter((r) => r.kind === "macs").map((r) => [r.country, r.n]));
+  for (const r of results) tally(base, r, (macs[r.country] ?? 0) >= FEW);
   const generated = new Date().toISOString().replace(/\.\d+Z$/, "Z");
   const { windows, daily } = base, { total, kinds, tripwires } = windows.all;
   return { v: 1, generated, total, kinds, tripwires, windows, daily };
@@ -241,11 +262,12 @@ function empty(today) {
   };
 }
 
-// A row is either a threat kind or "trip.<type>"; anything else in the table is ignored.
-function add(w, country, kind, n) {
+// A row is either a threat kind or "trip.<type>"; anything else in the table is ignored. `shown`: false adds it to the
+// totals only, not to its country.
+function add(w, country, kind, n, shown = true) {
   const trip = kind.startsWith("trip.") ? kind.slice(5) : null;
   if (trip ? !TRIPS.includes(trip) : !KINDS.includes(kind)) return;
-  const c = (w.countries[country] ??= { total: 0, kinds: {} });
+  const c = shown ? (w.countries[country] ??= { total: 0, kinds: {} }) : { kinds: {}, tripwires: {} };
   if (trip) {
     w.tripwires.total += n;
     w.tripwires.types[trip] += n;
@@ -260,19 +282,19 @@ function add(w, country, kind, n) {
 }
 
 // One daily row into every window and day it belongs to. Day boundaries come from the base's own day.
-function tally(s, { day: d, country, kind, n }) {
+function tally(s, { day: d, country, kind, n }, shown = true) {
   const ago = (Date.parse(s.day) - Date.parse(d)) / 864e5;
   const b = s.daily[89 - ago];
   if (b && KINDS.includes(kind)) { b.total += n; b.kinds[kind] += n; }
   if (b && kind.startsWith("trip.") && TRIPS.includes(kind.slice(5))) b.tripwires += n;
-  if (ago === 0) add(s.windows.today, country, kind, n);
-  if (ago <= 6) add(s.windows["7d"], country, kind, n);
-  if (ago <= 29) add(s.windows["30d"], country, kind, n);
-  add(s.windows.all, country, kind, n);
+  if (ago === 0) add(s.windows.today, country, kind, n, shown);
+  if (ago <= 6) add(s.windows["7d"], country, kind, n, shown);
+  if (ago <= 29) add(s.windows["30d"], country, kind, n, shown);
+  add(s.windows.all, country, kind, n, shown);
 }
 
 async function buildCrashes(env) {
-  const { results } = await env.DB.prepare("SELECT sig, first, last, n, app, sample FROM crashes ORDER BY last DESC, n DESC LIMIT 100").all();
+  const { results } = await env.DB.prepare("SELECT sig, first, last, n, app, sample FROM crashes ORDER BY first DESC, n DESC LIMIT 100").all();
   return { v: 1, crashes: results.map((r) => ({ ...r, sample: JSON.parse(r.sample) })) };
 }
 
