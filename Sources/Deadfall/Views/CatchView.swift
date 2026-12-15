@@ -76,8 +76,14 @@ enum Storyline {
             Step(text: "Don't plug in or unlock your backup disk until a scan comes back clean"), backups, scan, startup]),
         "permission": Rule(layer: "Permission watch", outcome: "An app with this permission could read your files, watch your screen or type for you without asking again.", steps: [
             Step(text: "Check which apps hold powerful permissions, and take back any you didn't give", link: .privacy), scan, startup]),
-        "startup-changed": Rule(layer: "Startup watch", outcome: "It could have run again at every login or in every new Terminal window, even after you quit it.", steps: [
+        "startup-changed": Rule(layer: "Startup watch", outcome: "It could have run again at every login, in every new Terminal window, or whenever you use Git or an AI tool, even after you quit it.", steps: [
             Step(text: "Remove the change if you don't know it", link: .startup), scan, passwords]),
+        "backdoor-access": Rule(layer: "Access watch", outcome: "Someone could have logged in to this Mac, or used administrator rights, without your password.", steps: [
+            Step(text: "Remove the change if you don't know it", link: .startup), loginPassword, scan]),
+        "traffic-hijack": Rule(layer: "Network watch", outcome: "It could have read or changed what you send and receive online, passwords included.", steps: [
+            Step(text: "Remove the change if you don't know it", link: .startup), passwords, scan]),
+        "script-editor": Rule(layer: behavior, outcome: "It could have downloaded and run a stealer the moment you pressed Run.", steps: [
+            Step(text: "If a website or a message gave you that script, end it"), startup, scan, passwords]),
         "wallet-changed": Rule(layer: "Wallet app check", outcome: "A changed wallet app could show the wrong address or send your recovery phrase to someone else.", steps: [
             Step(text: "Don't open the wallet app or type your recovery phrase into it"),
             Step(text: "Delete the app and download it again from its maker's own website"), crypto, scan]),

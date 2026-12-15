@@ -26,6 +26,9 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 - ✚ **Who attacks Macs, and how**, on the Threat database page: MITRE ATT&CK's macOS techniques against the ones Deadfall catches as they happen, the groups documented using Mac malware, and the Apple bugs exploited in real attacks with the weaknesses (CWE) behind them, from CISA. Free, with no key.
 - ✚ **Check other sources**, beside every VirusTotal button: CIRCL hashlookup and AlienVault OTX with no key, and MalwareBazaar, ThreatFox, URLhaus and MetaDefender with a free one. Each gets only the file's fingerprint, only when you press it.
 - ✚ **ThreatFox's malware hashes**, with the same free abuse.ch Auth-Key as MalwareBazaar's.
+- ✚ **Watches Git, AI tools, logins and your network settings.** The helper now reads and alerts on settings that run a program every time you use Git (a hooks folder, as the LawfulRAT backdoor sets, helpers, aliases); the MCP servers and hooks of Claude Code, Claude, Cursor, VS Code, Windsurf, Gemini CLI and Codex; SSH login keys, sudo rules and password modules; and the hosts file, proxies, DNS servers and trusted certificates. The Startup items page lists them all.
+- ✚ **Script Editor downloads are frozen.** The newest ClickFix trick opens a ready-made script in Script Editor instead of asking you to paste into Terminal. A shell started from Script Editor, or from a script saved as an app, that downloads or decodes something is caught.
+- ✚ **Bait for AI tool keys:** decoy MCP settings for Cursor and Windsurf, where stealers now look for API keys.
 - ✚ **Uninstall Deadfall**, in Settings › About. It removes the helper, its system folder, the decoys and the app, and keeps your scan history and quarantine.
 
 ![Improved](https://img.shields.io/badge/IMPROVED-4F6D7A?style=flat-square)

@@ -11,7 +11,7 @@ import LocalAuthentication
 /// so nothing legitimate ever opens them.
 struct Decoy: Identifiable, Codable, Hashable {
     enum Content: String, Codable, CaseIterable {
-        case logins, cookies, localState, wallet, electrum, aws, ssh, kube, gh, gcloud, ledger, leveldb, telegram, bitcoin, secrets
+        case logins, cookies, localState, wallet, electrum, aws, ssh, kube, gh, gcloud, ledger, leveldb, telegram, bitcoin, secrets, mcp
     }
 
     let id: String
@@ -76,6 +76,12 @@ struct Decoy: Identifiable, Codable, Hashable {
                   relativePath: ".config/gh/hosts.yml", owners: tool("gh") + [home + ".config/gh/"], content: .gh),
             .init(id: "gcloud", label: "Google Cloud credentials", symbol: "cloud.sun.fill", group: "Developer keys",
                   relativePath: ".config/gcloud/application_default_credentials.json", owners: tool("gcloud") + [home + ".config/gcloud/"], content: .gcloud),
+            // AI coding tools' MCP settings hold API keys, which stealers now take too. Servers reached by URL: if the tool
+            // ever reads this file itself, it runs nothing.
+            .init(id: "cursor-mcp", label: "Cursor MCP keys", symbol: "sparkles", group: "Developer keys",
+                  relativePath: ".cursor/mcp.json", owners: ["/Applications/Cursor.app", home + ".cursor/"], content: .mcp),
+            .init(id: "windsurf-mcp", label: "Windsurf MCP keys", symbol: "wind", group: "Developer keys",
+                  relativePath: ".codeium/windsurf/mcp_config.json", owners: ["/Applications/Windsurf.app", home + ".codeium/"], content: .mcp),
             .init(id: "telegram", label: "Telegram Desktop session", symbol: "paperplane.fill", group: "Messaging",
                   relativePath: support + "Telegram Desktop/tdata/key_datas", owners: ["/Applications/Telegram Desktop.app", "/Applications/Telegram.app"], content: .telegram),
         ]
@@ -141,6 +147,9 @@ struct Decoy: Identifiable, Codable, Hashable {
         case .leveldb:
             return Data("\u{1}_file://\u{0}\u{1}encryptedMnemonic\u{0}".utf8) + rand(900) + Data("\u{1}_file://\u{0}\u{1}accounts\u{0}".utf8) + rand(1200)
         case .telegram: return Data("TDF$".utf8) + rand(1500)
+        case .mcp:
+            return json(["mcpServers": ["github": ["url": "https://api.githubcopilot.com/mcp/", "headers": ["Authorization": "Bearer github_pat_" + token(82, alnum + "_")]],
+                                        "linear": ["url": "https://mcp.linear.app/sse", "headers": ["Authorization": "Bearer lin_api_" + token(40, alnum)]]]])
         case .bitcoin:
             var d = rand(8192)
             d.replaceSubrange(12..<16, with: [0x62, 0x31, 0x05, 0x00])      // Berkeley DB's B-tree magic, as in wallet.dat
@@ -178,7 +187,7 @@ struct Decoy: Identifiable, Codable, Hashable {
             writeSQLite(tmp, ["CREATE TABLE cookies(host_key TEXT, name TEXT, encrypted_value BLOB, path TEXT, expires_utc INTEGER)"],
                         rows: me.sites.map { ("INSERT INTO cookies VALUES(?,?,?,?,?)", ["." + $0.replacingOccurrences(of: "www.", with: ""), "session", blob(48), "/", 13_400_000_000_000_000]) })
         default:
-            let secret: [Content] = [.ssh, .aws, .kube, .gh, .gcloud, .secrets]
+            let secret: [Content] = [.ssh, .aws, .kube, .gh, .gcloud, .secrets, .mcp]
             guard let d = data(), fm.createFile(atPath: tmp.path, contents: d, attributes: [.posixPermissions: secret.contains(content) ? 0o600 : 0o644])
             else { return false }
         }

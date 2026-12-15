@@ -20,6 +20,10 @@ enum Footholds {
         case spotlight = "Spotlight importers"
         case quickLook = "Quick Look plugins"
         case policies = "Browser and managed policies"
+        case git = "Git settings"
+        case ai = "AI tool commands"
+        case access = "Logins, sudo and passwords"
+        case network = "Where your traffic goes"
 
         var detail: String {
             switch self {
@@ -36,6 +40,10 @@ enum Footholds {
             case .spotlight: "Importers that run on every file Spotlight indexes."
             case .quickLook: "Plugins that run whenever you preview a file."
             case .policies: "Settings that can force browser extensions, a home page or a proxy on you. Work and school Macs have some."
+            case .git: "Git settings that run a program whenever you use Git: hooks, helpers, pagers and aliases."
+            case .ai: "MCP servers and hooks your AI tools start every time they open, or as they work."
+            case .access: "Keys that can log in over SSH, sudo's rules, and the modules that check passwords."
+            case .network: "The hosts file, proxies, DNS servers and certificates trusted for everyone: they decide where your traffic goes."
             }
         }
     }
@@ -260,7 +268,16 @@ enum Footholds {
                                    signature: nil, concerns: forced(d), kind: .policies))
         }
 
-        let note = root == nil ? "Login items, background items, other users' scheduled tasks and root's login hooks need Deadfall's helper, which has the administrator rights to read them. Turn on protection to see them." : nil
+        // Git, AI tool, access and network settings, as the helper read them
+        let kinds: [String: Kind] = ["git": .git, "ai": .ai, "access": .access, "network": .network]
+        for s in root?["settings"] as? [[String: String]] ?? [] {
+            guard let path = s["path"], let text = s["text"], let kind = kinds[s["spot"] ?? ""] else { continue }
+            let serious = ["high", "critical"].contains(s["severity"] ?? "")
+            out.append(StartupItem(label: text, plist: path + "|" + text, program: path, scope: path.hasPrefix(h + "/") ? "You" : "All users",
+                                   signature: nil, concerns: serious ? ["It " + (s["what"] ?? "")] : [], kind: kind))
+        }
+
+        let note = root == nil ? "Login items, background items, other users' scheduled tasks, root's login hooks, and the Git, AI tool, login and network settings need Deadfall's helper, which has the administrator rights to read them. Turn on protection to see them." : nil
         return (out, note)
     }
 

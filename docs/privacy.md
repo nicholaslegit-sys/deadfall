@@ -38,7 +38,7 @@ Some counts never reach the map. A report carries at most 50 of each kind and tr
 |---|---|
 | `browser` | A decoy browser password store, cookie jar or encryption key. |
 | `wallet` | A decoy crypto wallet. |
-| `devkey` | Decoy developer keys: AWS, SSH, Kubernetes, GitHub CLI or Google Cloud. |
+| `devkey` | Decoy developer keys: AWS, SSH, Kubernetes, GitHub CLI, Google Cloud, or Cursor's or Windsurf's MCP keys. |
 | `messaging` | A decoy Telegram session. |
 | `custom` | A decoy you laid yourself. |
 | `guarded` | One of your real secret files that the tripwire guards. Only the word `guarded` is sent, never which file. |

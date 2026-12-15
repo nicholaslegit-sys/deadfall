@@ -111,6 +111,9 @@ enum Intel {
         "backup-wipe": ["T1490"],
         "permission": ["T1548.006"],
         "startup-changed": ["T1546.004", "T1053.003", "T1543.001"],
+        "backdoor-access": ["T1098.004", "T1548.003", "T1556.003"],
+        "traffic-hijack": ["T1557", "T1553.004", "T1090"],
+        "script-editor": ["T1059.002", "T1204.002", "T1105"],
         "wallet-changed": ["T1554"],
     ]
 

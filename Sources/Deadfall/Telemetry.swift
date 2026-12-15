@@ -18,7 +18,7 @@ final class Telemetry {
         "password-check": .stealer, "browser-key": .stealer, "finder-file-grab": .stealer, "archive-upload": .stealer,
         "wallet-changed": .stealer,
         "ransomware": .ransomware, "backup-wipe": .ransomware,
-        "first-run": .dropper, "disk-image-script": .dropper, "loader": .dropper, "hidden-home-binary": .dropper,
+        "first-run": .dropper, "disk-image-script": .dropper, "loader": .dropper, "hidden-home-binary": .dropper, "script-editor": .dropper,
         "crypto-miner": .miner,
         "tamper": .tamper,
         "xprotect": .malware,
@@ -27,7 +27,7 @@ final class Telemetry {
         "pipe-to-shell": nil, "terminal-killed": nil, "gatekeeper-off": nil, "gatekeeper-override": nil, "unsigned-temp": nil,
         "new-user": nil, "screen-sharing": nil, "permission": nil,
         // A new startup item counts when you remove it through Deadfall ("startup-removed"), not when it appears.
-        "persistence": nil, "startup-changed": nil,
+        "persistence": nil, "startup-changed": nil, "backdoor-access": nil, "traffic-hijack": nil,
         // The app's own catches.
         "cage-bait": .stealer, "cage-blocked": .stealer,
         "cage-upload": nil,                         // caged apps phone home harmlessly too; what they reach for counts above
@@ -43,7 +43,7 @@ final class Telemetry {
     nonisolated static let tripwires: [String: String] = [
         "arc-logins": "browser", "arc-cookies": "browser", "arc-key": "browser", "yandex-logins": "browser",
         "exodus": "wallet", "electrum": "wallet", "atomic": "wallet", "ledger": "wallet", "trezor": "wallet", "bitcoin": "wallet",
-        "aws": "devkey", "ssh": "devkey", "kube": "devkey", "gh": "devkey", "gcloud": "devkey",
+        "aws": "devkey", "ssh": "devkey", "kube": "devkey", "gh": "devkey", "gcloud": "devkey", "cursor-mcp": "devkey", "windsurf-mcp": "devkey",
         "telegram": "messaging",
     ]
     nonisolated static let tripwireKinds: Set = ["browser", "wallet", "devkey", "messaging", "custom", "guarded"]

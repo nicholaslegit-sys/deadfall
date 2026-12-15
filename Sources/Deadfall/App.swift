@@ -1626,7 +1626,7 @@ enum SelfTest {
               && Telemetry.tripwire("browser-credentials", target: yours.path, custom: [yours]) == nil,
               "telemetry: every decoy is one of the six tripwires, yours are custom and guarded files guarded (unmapped: \(Decoy.catalog.filter { Telemetry.tripwires[$0.id] == nil }.map(\.id)))")
         let alertOnly: Set = ["pipe-to-shell", "terminal-killed", "gatekeeper-off", "gatekeeper-override", "unsigned-temp", "new-user",
-                              "screen-sharing", "permission", "persistence", "startup-changed", "cage-upload"]
+                              "screen-sharing", "permission", "persistence", "startup-changed", "cage-upload", "backdoor-access", "traffic-hijack"]
         check(Set(Storyline.rules.keys).isSubset(of: Telemetry.kinds.keys) && Set(Telemetry.kinds.filter { $0.value == nil }.keys) == alertOnly,
               "telemetry: every helper rule that freezes or ends something has a kind, and only alert-only ones count nothing (unlisted: \(Set(Storyline.rules.keys).subtracting(Telemetry.kinds.keys).sorted()))")
         check(Telemetry.settled(204, "test") && !Telemetry.settled(429, "test") && !Telemetry.settled(nil, "test"),
