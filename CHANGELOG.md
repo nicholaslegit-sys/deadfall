@@ -58,6 +58,7 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 - ✔ Two crashes: a caged app sending a negative Content-Length, and a hash pasted in full-width digits.
 - ✔ The miner watch no longer flags Homebrew and Rust tools that are just busy, and a script that only reads a browser's key isn't called a stealer.
 - ✔ A decoy is no longer placed where the real tool already keeps its files, such as ~/.aws/config.
+- ✔ Installing or updating Deadfall no longer reports its own helper as a new startup item, and the fire drill tidying away its fake startup item no longer says Deadfall won't start at login. Deadfall knows its own helper and app by their code hash and that only root can change them, never by name: a copy anywhere else, or one that's been changed, is reported like anything else.
 
 ![Removed](https://img.shields.io/badge/REMOVED-B23A2E?style=flat-square)
 

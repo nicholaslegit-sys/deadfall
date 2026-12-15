@@ -240,6 +240,26 @@ func signer(_ path: String, quick: Bool = false) -> String? {
     return satisfies("anchor apple") ? "apple" : "self-signed"
 }
 
+/// A file's or bundle's code hash and signing identifier, once its signature checks out against what's on disk: the
+/// hash then stands for every byte of it.
+func codeIdentity(_ path: String) -> (hash: String, id: String)? {
+    var code: SecStaticCode?, info: CFDictionary?
+    guard isCode(path), SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code,
+          SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSStrictValidate), nil) == errSecSuccess,
+          SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+          let d = info as? [String: Any], let unique = d[kSecCodeInfoUnique as String] as? Data, let id = d[kSecCodeInfoIdentifier as String] as? String else { return nil }
+    return (unique.map { String(format: "%02x", $0) }.joined(), id)
+}
+
+/// This helper's code hash as the kernel checked it when it started, not as the file at its path reads now: an update
+/// puts a new helper there while this one still runs.
+@_silgen_name("csops") func csops(_ pid: pid_t, _ ops: UInt32, _ addr: UnsafeMutableRawPointer?, _ size: Int) -> Int32
+let runningCodeHash: String? = {
+    var hash = [UInt8](repeating: 0, count: 20)
+    guard csops(getpid(), 5 /* CS_OPS_CDHASH */, &hash, hash.count) == 0, hash.contains(where: { $0 != 0 }) else { return nil }
+    return hash.map { String(format: "%02x", $0) }.joined()
+}()
+
 /// A file or a bundle, the only things worth a signature check. Opening a pipe planted at a program's path waits
 /// for a writer that never comes, and that would stop the event loop for good.
 func isCode(_ path: String) -> Bool {
@@ -261,6 +281,8 @@ struct Engine {
     var ancestry: (Int32) -> [Proc] = { ancestors($0) }
     var exists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
     var signedBy: (String) -> String? = { signer($0) }
+    var codeOf: (String) -> (hash: String, id: String)? = { codeIdentity($0) }
+    var runningHash: String? = runningCodeHash
 
     // Spotlight, Time Machine, Quick Look, XProtect and iCloud's sync daemons read every file in their reach.
     // Trusted only when they run from the sealed, read-only system volume.
@@ -415,7 +437,7 @@ struct Engine {
         // Below, the event's process is the Apple service reporting it. The catch is about the program behind it, or,
         // when no program did it, the file itself (pid 0, so no chain of programs is told for it).
         if let btm = event["btm_launch_item_add"] as? [String: Any] {
-            return ((btm["instigator"] as? [String: Any]).map { Proc($0) } ?? actor, onPersistence(btm))
+            return onPersistence(btm).map { ((btm["instigator"] as? [String: Any]).map { Proc($0) } ?? actor, $0) }
         }
         if let xp = event["xp_malware_detected"] as? [String: Any] {
             let what = xp["malware_identifier"] as? String ?? "malware"
@@ -795,9 +817,10 @@ struct Engine {
                        freeze: true, target: path)
     }
 
-    func onPersistence(_ btm: [String: Any]) -> Verdict {
+    func onPersistence(_ btm: [String: Any]) -> Verdict? {
         let exe = btm["executable_path"] as? String ?? ""
         let url = (btm["item"] as? [String: Any])?["item_url"] as? String ?? ""
+        if ownStartupItem(exe: exe, url: url) { return nil }
         let by = Proc(btm["instigator"] as? [String: Any])
         let shown = exe.isEmpty ? url : exe
         let risky = ["/tmp/", "/private/tmp/", "/Users/Shared/"].contains(where: shown.hasPrefix)
@@ -806,6 +829,37 @@ struct Engine {
         return Verdict(rule: "persistence", severity: risky ? .high : .medium, title: "New startup item",
                        detail: "\(shown) will now start automatically" + (by.exe.isEmpty ? "." : ", added by \(by.name)."),
                        freeze: false, target: shown)
+    }
+}
+
+extension Engine {
+    /// Deadfall's own startup items, which installing or updating it registers with macOS: known by what they are, never by
+    /// name. The helper at its path, from its LaunchDaemon, everything down to both only root's to change, and its code
+    /// this helper's own or the helper the installed app carries: an update puts the new helper in place while the old
+    /// one still runs, after the app that carries it. Or the app itself as a login item, where only root can change it,
+    /// signed as Deadfall's app and carrying this very helper. A copy of either anywhere else, or changed, is anyone's.
+    func ownStartupItem(exe: String, url: String) -> Bool {
+        let item = Self.filePath(url), carried = cfg.app + "/Contents/Resources/deadfalld"
+        let appIsRoots = cfg.app.hasPrefix("/Applications/")
+            && [cfg.app, cfg.app + "/Contents", cfg.app + "/Contents/MacOS", cfg.app + "/Contents/Resources", appExe, carried].allSatisfy(rootOnly)
+        let carries = appIsRoots ? codeOf(carried)?.hash : nil
+        if exe == helperPath, item == nil || item == plistPath,
+           ["/Library", "/Library/PrivilegedHelperTools", helperPath, "/Library/LaunchDaemons", plistPath].allSatisfy(rootOnly),
+           let helper = codeOf(helperPath), helper.id == "local.deadfall.daemon", helper.hash == runningHash || helper.hash == carries {
+            return true
+        }
+        if exe == appExe || (exe.isEmpty && item == cfg.app), appIsRoots, let me = runningHash, carries == me,
+           codeOf(cfg.app)?.id == "local.deadfall.app" {
+            return true
+        }
+        return false
+    }
+
+    /// A startup item's file URL as a path, without a trailing slash.
+    static func filePath(_ url: String) -> String? {
+        guard !url.isEmpty else { return nil }
+        let p = url.hasPrefix("file://") ? (URL(string: url)?.path ?? "") : url
+        return p.count > 1 && p.hasSuffix("/") ? String(p.dropLast()) : p
     }
 }
 
@@ -1398,7 +1452,10 @@ extension Engine {
             let item = b["item"] as? [String: Any] ?? [:]
             let what = [item["item_url"], item["app_url"], path((b["app"] as? [String: Any])?["executable"])].compactMap { $0 as? String }
             let by = (b["instigator"] as? [String: Any]).map { Proc($0) } ?? actor
-            guard what.contains(where: { $0.contains("Deadfall") || $0.contains("local.deadfall") }), !ours(by),
+            // Its own items, by path: the app, its program, the helper and its LaunchDaemon. Not the fire drill's fake agent,
+            // which the drill takes away itself.
+            let own = [cfg.app, appExe, helperPath, plistPath].filter { !$0.isEmpty }
+            guard what.contains(where: { w in Self.filePath(w).map(own.contains) == true }), !ours(by),
                   !applyingGroups.values.contains(where: { $0 > now }) else { return nil }
             return hit(by, "Deadfall will no longer start at login", "\(what.first ?? "Deadfall") was removed from the items macOS starts on its own" + (by.exe.isEmpty ? "." : ", by \(by.name)."),
                        freeze: false, severity: .high, target: what.first ?? "")
@@ -3275,6 +3332,41 @@ func selftest() -> Never {
     precondition(ev(stranger, ["btm_launch_item_remove": ["item": ["item_url": "file:///Applications/Deadfall.app/", "item_type": 1]]])?.severity == .high
                  && ev(deadfall, ["btm_launch_item_remove": ["item": ["item_url": "file:///Applications/Deadfall.app/"]]]) == nil
                  && ev(stranger, ["btm_launch_item_remove": ["item": ["item_url": "file:///Applications/Other.app/"]]]) == nil, "Deadfall's login item removed")
+    precondition(ev(stranger, ["btm_launch_item_remove": ["item": ["item_url": "file://" + plistPath]]])?.severity == .high
+                 && ev(stranger, ["btm_launch_item_remove": ["item": ["item_url": "file:///Users/u/Library/LaunchAgents/local.deadfall.drill.plist"]]]) == nil
+                 && ev(stranger, ["btm_launch_item_remove": ["item": ["item_url": "file:///Applications/Deadfall%20Pro.app/"]]]) == nil,
+                 "the helper's LaunchDaemon removed is news; the fire drill taking its fake agent away, or a name like Deadfall's, isn't")
+    // Deadfall's own startup items, known by code: installing or updating it isn't a new startup item
+    var ownItems = Engine(cfg: Config(["deadfalld", "--home", "/Users/u", "--app", app]))
+    let newHelper = "6f647bc36f081adfdeb067837cbdbeabe66257af", oldHelper = "1111111111111111111111111111111111111111"
+    var codes: [String: (hash: String, id: String)] = [helperPath: (newHelper, "local.deadfall.daemon"), app: ("2222222222222222222222222222222222222222", "local.deadfall.app"),
+                                                     app + "/Contents/Resources/deadfalld": (newHelper, "local.deadfall.daemon")]
+    var notRoots: Set<String> = []
+    ownItems.codeOf = { codes[$0] }
+    ownItems.rootOnly = { !notRoots.contains($0) }
+    ownItems.runningHash = oldHelper
+    func startup(_ exe: String, _ url: String = "") -> Verdict? { ownItems.onPersistence(["executable_path": exe, "item": ["item_url": url]]) }
+    let daemonURL = "file://" + plistPath
+    precondition(startup(helperPath, daemonURL) == nil, "an update: the old helper sees the new one, which the installed app carries")
+    ownItems.runningHash = newHelper
+    precondition(startup(helperPath, daemonURL) == nil && startup(app + "/Contents/MacOS/Deadfall", "file://" + app + "/") == nil,
+                 "the new helper sees itself, and the app that carries it as a login item")
+    precondition(startup(helperPath, "file:///Library/LaunchDaemons/com.evil.plist") != nil, "Deadfall's helper started by someone else's LaunchDaemon")
+    codes[helperPath] = (oldHelper.replacingOccurrences(of: "1", with: "3"), "local.deadfall.daemon")
+    precondition(startup(helperPath, daemonURL) != nil, "a program put at the helper's path that isn't the helper, whatever it calls itself")
+    codes[helperPath] = (newHelper, "local.deadfall.daemon")
+    notRoots = [helperPath]
+    precondition(startup(helperPath, daemonURL) != nil, "the helper where something other than root could change it")
+    notRoots = [app + "/Contents/Resources"]
+    ownItems.runningHash = oldHelper
+    precondition(startup(helperPath, daemonURL) != nil && startup(app + "/Contents/MacOS/Deadfall") != nil,
+                 "the app's copy of the helper vouches for nothing unless only root can change the app")
+    notRoots = []
+    precondition(startup(app + "/Contents/MacOS/Deadfall") != nil, "an app that doesn't carry this very helper")
+    precondition(startup("/tmp/local.deadfall.daemon") != nil && startup("/Users/u/Applications/Deadfall.app/Contents/MacOS/Deadfall") != nil,
+                 "Deadfall's name anywhere else is anyone's")
+    precondition(runningCodeHash != nil && runningCodeHash == codeIdentity(CommandLine.arguments[0])?.hash,
+                 "the kernel's code hash for this helper is the one its file's signature gives (\(runningCodeHash ?? "none"))")
     // Signed with Deadfall's team and identifier, but not the installed app: build/'s app here, or malware that signed itself
     let lookalike = proc(URL(fileURLWithPath: selfExe).deletingLastPathComponent().deletingLastPathComponent().appending(path: "MacOS/Deadfall").path,
                          team: ownTeam, signing: "local.deadfall.app")
