@@ -819,13 +819,22 @@ struct Engine {
 
     func onPersistence(_ btm: [String: Any]) -> Verdict? {
         let exe = btm["executable_path"] as? String ?? ""
-        let url = (btm["item"] as? [String: Any])?["item_url"] as? String ?? ""
+        let item = btm["item"] as? [String: Any] ?? [:]
+        var url = item["item_url"] as? String ?? ""
+        // A login item inside an app comes relative to the app: where it really is decides how much it weighs.
+        if !url.isEmpty, !url.hasPrefix("/"), !url.contains("://"), let app = (item["app_url"] as? String).flatMap(Self.filePath) { url = app + "/" + url }
         if ownStartupItem(exe: exe, url: url) { return nil }
         let by = Proc(btm["instigator"] as? [String: Any])
         let shown = exe.isEmpty ? url : exe
+        let who = exe.isEmpty ? Self.filePath(url).flatMap(signedBy) : signedBy(exe)
         let risky = ["/tmp/", "/private/tmp/", "/Users/Shared/"].contains(where: shown.hasPrefix)
             || shown.contains("/.")
-            || (!exe.isEmpty && [nil, "adhoc", "self-signed"].contains(signer(exe)))
+            || (!exe.isEmpty && [nil, "adhoc", "self-signed"].contains(who))
+        if !risky, let who, !["adhoc", "self-signed"].contains(who), !shown.contains("\n"), !shown.contains("\t") {
+            let key = shown + "\t" + who
+            if knownStartup.contains(key) { return nil }
+            rememberStartup(key)
+        }
         return Verdict(rule: "persistence", severity: risky ? .high : .medium, title: "New startup item",
                        detail: "\(shown) will now start automatically" + (by.exe.isEmpty ? "." : ", added by \(by.name)."),
                        freeze: false, target: shown)
@@ -1546,6 +1555,31 @@ extension Engine {
 
 /// Groups allowed to change Deadfall's pieces, until when: the scripts that wrote the marker.
 var applyingGroups: [Int32: Date] = [:]
+
+/// Startup items already reported, each as where it is and who signed it, so an app registering its login item again
+/// each time it starts (AdGuard, OONI Probe) isn't news. Only programs signed by a developer Apple knows, or by Apple, are
+/// remembered: a different developer's program in the same place, or one somewhere new, is reported again, and an ad hoc,
+/// unsigned or hidden one every time. Kept across restarts in a file only root can change; the self-test writes none.
+let knownStartupPath = supportDir + "/startup-known"
+var knownStartup = Set<String>()
+var knownStartupFile: String?
+
+func rememberStartup(_ key: String) {
+    guard knownStartup.count < 2000 else { return }                 // full: everything new is reported, as before
+    knownStartup.insert(key)
+    if let f = knownStartupFile { _ = append(f, Data((key + "\n").utf8)) }
+}
+
+func loadKnownStartup() {
+    knownStartupFile = knownStartupPath
+    let fd = Darwin.open(knownStartupPath, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    guard fd >= 0 else { return }
+    defer { close(fd) }
+    var st = stat()
+    guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_uid == 0, st.st_mode & 0o022 == 0, st.st_size < 1 << 20 else { return }
+    let text = String(decoding: FileHandle(fileDescriptor: fd).readDataToEndOfFile(), as: UTF8.self)
+    knownStartup = Set(text.split(separator: "\n").prefix(2000).map(String.init))
+}
 /// Process groups the Cage started. A group's number can't be handed out again while any process is in it, and the event
 /// loop drops emptied ones every half minute.
 var cageGroups = Set<Int32>()
@@ -2385,6 +2419,7 @@ func run(_ cfg: Config) -> Never {
     let pats = needles(cfg), writePats = writeNeedles(engine), btmPats = Needles([Array("\"btm_launch_item_".utf8)])
     restoreFrozenGroups()
     refreshStartup(cfg)
+    loadKnownStartup()
     // Earlier versions left these readable by every account on the Mac: what ran in yours, your guards and trusted apps.
     let archives = ((try? FileManager.default.contentsOfDirectory(atPath: supportDir)) ?? []).filter { $0.hasPrefix("incidents-") }.map { supportDir + "/" + $0 }
     for f in [incidentsPath, rootSettingsPath, "/Library/Logs/deadfalld.log"] + archives { privatize(f, uid: cfg.uid) }
@@ -3446,7 +3481,37 @@ func selftest() -> Never {
     lastNetworkCommand = .distantPast
     let added: [String: Any] = ["btm_launch_item_add": ["executable_path": "/tmp/.agent", "item": ["item_url": "file:///Users/u/Library/LaunchAgents/x.plist"]]]
     let calculator: [String: Any] = ["btm_launch_item_add": ["executable_path": "/System/Applications/Calculator.app/Contents/MacOS/Calculator", "item": [:]]]
+    knownStartup = []
     precondition(any(added)?.severity == .high && any(calculator)?.severity == .medium, "a hidden startup item weighs more than Apple's")
+    precondition(any(added)?.severity == .high && any(calculator) == nil, "Apple's item registered again is old news; a hidden one is news every time")
+    // An app that registers its login item each time it starts: known by where it is and who signed it
+    knownStartup = []
+    var again = e
+    var team = "TEAM111111"
+    again.signedBy = { _ in team }
+    let helperItem: [String: Any] = ["executable_path": "/Applications/Ad.app/Contents/Library/LoginItems/AdHelper.app/Contents/MacOS/AdHelper",
+                                     "item": ["item_url": "file:///Applications/Ad.app/Contents/Library/LoginItems/AdHelper.app/"]]
+    precondition(again.onPersistence(helperItem)?.severity == .medium && again.onPersistence(helperItem) == nil,
+                 "an app registering its login item again each time it starts")
+    team = "TEAM222222"
+    precondition(again.onPersistence(helperItem) != nil, "the same place, signed by another developer")
+    team = "adhoc"
+    precondition(again.onPersistence(helperItem)?.severity == .high && again.onPersistence(helperItem)?.severity == .high, "an ad hoc program there, every time")
+    team = "TEAM111111"
+    var elsewhere = helperItem, hidden = helperItem, broken = helperItem
+    elsewhere["executable_path"] = "/Applications/Other.app/Contents/MacOS/Other"
+    hidden["executable_path"] = "/Users/u/.x/agent"
+    broken["executable_path"] = "/Applications/A.app/a\n/Applications/B.app/b\tTEAM111111"
+    precondition(again.onPersistence(elsewhere) != nil && again.onPersistence(hidden)?.severity == .high && again.onPersistence(hidden) != nil,
+                 "the same developer's program somewhere new; a hidden one every time")
+    precondition(again.onPersistence(broken) != nil && again.onPersistence(broken) != nil && !knownStartup.contains { $0.contains("\n") },
+                 "a path with a line break isn't remembered, so it can't add a line of its own")
+    let inApp: [String: Any] = ["item": ["item_url": "Contents/Library/LoginItems/AdHelper.app", "app_url": "file:///Applications/Ad.app/"]]
+    let inTmpApp: [String: Any] = ["item": ["item_url": "Contents/Library/LoginItems/AdHelper.app", "app_url": "file:///private/tmp/Ad.app/"]]
+    precondition(again.onPersistence(inApp)?.target == "/Applications/Ad.app/Contents/Library/LoginItems/AdHelper.app" && again.onPersistence(inApp) == nil
+                 && again.onPersistence(inTmpApp)?.severity == .high && again.onPersistence(inTmpApp)?.target == "/private/tmp/Ad.app/Contents/Library/LoginItems/AdHelper.app",
+                 "a login item inside its app is where its app is: remembered in /Applications, high and every time in /tmp")
+    knownStartup = []
     precondition(any(["xp_malware_detected": ["malware_identifier": "OSX.Test", "detected_path": "/tmp/x"]])?.rule == "xprotect"
                  && any(["gatekeeper_user_override": ["file": ["path": "/Users/u/Downloads/x.app"]]])?.rule == "gatekeeper-override"
                  && any(["od_create_user": ["user_name": "support"]])?.rule == "new-user"
