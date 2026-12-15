@@ -891,6 +891,17 @@ func footholdSelftest() -> Set<String> {
     precondition(oddPlace("~/.git-hooks", home: "/Users/u/") == nil && oddPlace("~/.config/git/hooks", home: "/Users/u/") == nil
                  && oddPlace("/Users/u/Library/x/hooks", home: "/Users/u/") != nil && oddPlace("/tmp/h", home: "/Users/u/") != nil
                  && oddPlace("~/a/.b/h", home: "/Users/u/") != nil, "your own dot folders are fine; Library, a shared folder or a deeper hidden one isn't")
+    let gk = "\"/Users/u/Library/Application Support/GitKrakenCLI/gk\" ai hook run --host claude-code"
+    precondition(oddCommand(gk, home: "/Users/u/", vouched: { p, _ in p.hasSuffix("/gk") }) == nil
+                 && oddCommand(gk, home: "/Users/u/", vouched: { _, _ in false }) != nil
+                 && oddCommand("/tmp/gk run", home: "/Users/u/", vouched: { _, _ in true }) != nil
+                 && oddCommand("~/a/.b/gk run", home: "/Users/u/", vouched: { _, _ in true }) != nil,
+                 "a notarized tool in your Library is a developer's own; anything unnotarized there, or in a temporary or hidden folder, isn't")
+    precondition(libraryTool("/Users/u/Library/Application Support/GitKrakenCLI/versions/gk_3_1_80/gk_3_1_80", home: "/Users/u/")
+                 && !libraryTool("/Users/u/Library/x/node", home: "/Users/u/") && !libraryTool("/Users/u/Library/x/python3.12", home: "/Users/u/")
+                 && !libraryTool("/Users/u/Library/x/Foo.app/Contents/MacOS/Foo", home: "/Users/u/") && !libraryTool("/tmp/gk", home: "/Users/u/")
+                 && !libraryTool("/Users/u/Library/.x/gk", home: "/Users/u/") && !notarizedTool("/Users/u/Library/x/missing", home: "/Users/u/"),
+                 "never an interpreter, an app's program, a link out of your Library, or a file that isn't there")
     try! (usualGit + "[core]\n\thooksPath = ~/Library/Application Support/.tv/hooks\n").write(toFile: gitconfig, atomically: true, encoding: .utf8)
     let hooked = ev(proc("/usr/bin/git", pid: 4260, platform: true), changed(gitconfig))
     precondition(hooked?.rule == "startup-changed" && hooked?.severity == .high && hooked?.title == "git changed your Git settings"

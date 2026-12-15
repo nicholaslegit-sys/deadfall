@@ -119,24 +119,46 @@ func settings(_ path: String, _ spot: Spot, home: String, uid: uid_t, unchecked:
 /// Where a program or folder lives, if that's odd: a folder any program writes to, a hidden folder deeper than your
 /// home's own dot folders such as ~/.config, or your Library folder, where apps keep their files.
 func oddPlace(_ path: String, home: String) -> String? {
-    let p = path.hasPrefix("~/") ? home + path.dropFirst(2) : path.hasPrefix("$HOME/") ? home + path.dropFirst(6) : path
+    let p = expanded(path, home: home)
     guard p.hasPrefix("/") else { return nil }
     if ["/tmp/", "/private/tmp/", "/var/tmp/", "/private/var/tmp/", "/Users/Shared/"].contains(where: p.hasPrefix) { return "is in a folder any program can write to" }
     let folders = p.hasPrefix(home) ? p.dropFirst(home.count).split(separator: "/").dropFirst() : p.split(separator: "/")[...]
     if folders.contains(where: { $0.hasPrefix(".") && $0 != "." && $0 != ".." }) { return "is in a hidden folder" }
-    if p.hasPrefix(home + "Library/") { return "is in your Library folder, where apps keep their own files" }
+    if p.hasPrefix(home + "Library/") { return inLibrary }
     return nil
+}
+let inLibrary = "is in your Library folder, where apps keep their own files"
+func expanded(_ path: String, home: String) -> String {
+    path.hasPrefix("~/") ? home + path.dropFirst(2) : path.hasPrefix("$HOME/") ? home + path.dropFirst(6) : path
+}
+
+/// A program in your Library folder that its developer had Apple notarize, as tools that install themselves there are
+/// (GitKraken's gk, say): Apple checked it for malware, so where it lives says nothing. Not an interpreter, which runs
+/// whatever script it's handed, nor an app's program, which an Electron app can be told to run as plain Node, and
+/// followed through links, which must stay in your Library.
+/// Limit: anything running as you can replace the program later. The hook is listed either way, and seen again when
+/// its file changes; the program itself isn't watched.
+func notarizedTool(_ path: String, home: String) -> Bool {
+    guard let r = realpath(path, nil) else { return false }
+    let real = String(cString: r)
+    free(r)
+    return libraryTool(real, home: home) && isNotarized(real)
+}
+func libraryTool(_ real: String, home: String) -> Bool {
+    oddPlace(real, home: home) == inLibrary && !real.contains(".app/") && !Engine.interpreter(Proc(pid: 0, exe: real))
 }
 
 /// What's odd about a command: a risky line, or a program run from an odd place.
-func oddCommand(_ command: String, home: String) -> String? {
+func oddCommand(_ command: String, home: String, vouched: (String, String) -> Bool = notarizedTool) -> String? {
     var c = command.trimmingCharacters(in: .whitespaces)
     if c.hasPrefix("!") { c.removeFirst() }
     if let why = riskyLines(c).first?.why { return why }
     let first: String
     if let q = c.first, q == "\"" || q == "'" { first = String(c.dropFirst().prefix { $0 != q }) }
     else { first = String(c.prefix { !$0.isWhitespace }) }
-    return oddPlace(first, home: home).map { "runs a program that \($0)" }
+    guard let odd = oddPlace(first, home: home) else { return nil }
+    if odd == inLibrary, vouched(expanded(first, home: home), home) { return nil }
+    return "runs a program that \(odd)"
 }
 
 /// The first program or file a command names by its path outside the system's and the developer tools' own folders. A bare
