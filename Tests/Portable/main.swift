@@ -84,3 +84,11 @@ precondition(!ReleasePolicy.matches(attestation, name: "Deadfall-1.2.4.pkg", sha
 precondition(!ReleasePolicy.matches(attestation, name: "Deadfall-1.2.3.pkg", sha256: String(repeating: "b", count: 64)))
 precondition(!ReleasePolicy.matches("[]", name: "Deadfall-1.2.3.pkg", sha256: checksum))
 print("Verified package binding checks passed.")
+let policy: [String: Any] = ["applications": ["org.example.App"], "blocked": ["2001:db8::1"],
+                             "lockUntil": now.timeIntervalSince1970]
+precondition(FilterPolicy.deny(host: nil, identifiers: ["org.example.App"], policy: policy, now: now))
+precondition(FilterPolicy.deny(host: "2001:db8:0::1", identifiers: [], policy: policy, now: now))
+precondition(!FilterPolicy.deny(host: nil, identifiers: ["org.example.App2"], policy: policy, now: now))
+precondition(FilterPolicy.deny(host: nil, identifiers: [], policy: policy, now: now.addingTimeInterval(-1)))
+precondition(!FilterPolicy.deny(host: nil, identifiers: [], policy: policy, now: now.addingTimeInterval(1)))
+print("Application filter and timed lockdown checks passed.")

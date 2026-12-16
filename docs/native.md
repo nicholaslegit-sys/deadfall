@@ -18,7 +18,9 @@ DEADFALL_FILTER=1 builds the content filter system extension. Set DEADFALL_HOST_
 
 On Network exposure → Connections, enable the filter and approve the system prompts. The UI reports macOS configuration state. It does not certify packet delivery. Test blocking and removing an exact numeric IP against a controlled test service. Confirm unrelated IPv4 and IPv6 destinations work. Check reboot, upgrade and filter removal in System Settings. Disable the filter and remove the system extension in System Settings before uninstalling a test build.
 
-The policy covers new outbound socket flows for the whole Mac. It does not interrupt existing connections or filter by domain, protocol content or process. A shared IP may serve many unrelated sites.
+Use **Block an application** to choose a signed app. The provider resolves each flow’s audit token through Security and compares the signing identifier. All copies with that identifier match. Separately signed helpers and unidentified processes are outside that app rule. IP rules apply independently to all applications. A shared IP may serve many unrelated sites.
+
+**Lock down for 15 minutes** denies all new outbound socket flows that macOS sends to the provider. The provider checks the expiry on each flow even if the app closes. Use **End lockdown** to lift it early. Both operations preserve app and IP rules. The filter does not close existing connections or replace physical network isolation. On an isolated test Mac check a selected app and an unrelated app, expiry, early release and the behavior of existing connections.
 
 ## Disposable virtual Mac
 
