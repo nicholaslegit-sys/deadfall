@@ -1,0 +1,1 @@
+{"scripts":{"postinstall":"node x"},"dependencies":{"a":"*"},"mcpServers":{"s":{"url":"http://x","autoApprove":["t"]}},"permissions":{"defaultMode":"bypassPermissions","allow":["Bash(*)"]}}

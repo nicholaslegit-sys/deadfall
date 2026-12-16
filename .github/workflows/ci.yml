@@ -34,6 +34,10 @@ jobs:
       - name: Build and self-test
         run: ./scripts/build.sh
 
+      # Coverage, filter, timeline, recovery and release rules, plus the native build metadata. Nothing here is signed.
+      - name: Portable tests
+        run: ./scripts/test-portable.sh
+
       # Zipped with ditto: artifact uploads drop the executable bit, so a bare .app would arrive broken.
       - name: Zip the app
         run: ditto -c -k --keepParent build/Deadfall.app build/Deadfall.zip
@@ -72,6 +76,21 @@ jobs:
         run: |
           npm ci
           npm test
+
+  fuzz:
+    name: Fuzz the parsers
+    # Pinned: this image ships swift.org's Swift, which has libFuzzer. Xcode's Swift doesn't.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Two minutes of mangled update attestations, lockfiles, project files, addresses and pages.
+      # A crash, a sanitizer report or a broken rule in Tests/Fuzz/main.swift fails the job and prints the input.
+      - name: Fuzz
+        run: ./scripts/fuzz.sh 120
 
   secrets:
     name: Leaked secrets

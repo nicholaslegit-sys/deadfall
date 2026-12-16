@@ -1,0 +1,1 @@
+Verify you are human: press Command + Space, open Terminal and paste. api_key = "abcdefghijklmnopqrstuvwx"
