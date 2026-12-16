@@ -20,6 +20,16 @@ gh attestation verify Deadfall-*.pkg --repo nicholaslegit-sys/deadfall \
 
 The second line proves the package came out of this repository's release workflow, on main, and nobody touched it in between. It works for releases from 0.9.1 on; 0.9.0 has no attestation.
 
+A release that carries `SHA256SUMS.txt.asc` is also signed with Deadfall's release key, [release-key.asc](release-key.asc). Its fingerprint is `613B 7A36 8213 F0F9 2F29  8433 C4AC 48C0 26C1 59F5`. With [GnuPG](https://gnupg.org) installed, in the folder holding the release's files:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/docs/release-key.asc | gpg --import
+gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt    # "Good signature from Deadfall Release", with the fingerprint above
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt  # every file you downloaded says OK
+```
+
+The signature says the maintainer vouches for those files; the attestation says the release workflow built them.
+
 In-app updates of ad-hoc builds require a recent authenticated GitHub CLI at /opt/homebrew/bin/gh. The CLI contacts GitHub to verify the package against the repository, release workflow and main branch before Deadfall asks for administrator access. If verification fails, installation stops. On Developer ID builds the updater requires a matching installer team and Gatekeeper acceptance on the root-owned copy.
 
 ## Build a notarized installer
