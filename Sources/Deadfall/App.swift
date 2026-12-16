@@ -967,6 +967,10 @@ enum SelfTest {
             try? Data("packagf".utf8).write(to: pkg)
             check(good != nil && good == pkgHash && fetched() == nil,
                   "a package that matches its release's checksum downloads; a changed one doesn't")
+            let signed = Updates.installLines(pkg: "/tmp/test.pkg", sha256: good ?? "", team: "ABC1234567")
+            check(sh("/bin/sh", ["-n", "-c", signed.joined(separator: "; ")]).ok
+                  && signed.joined().contains("ABC1234567") && signed.joined().contains("spctl --assess")
+                  && Updates.installLines(pkg: "test", sha256: "", team: "invalid") == ["exit 1"], "signed updates require publisher and Gatekeeper checks")
             let lines = Updates.installLines(pkg: "/tmp/it's.pkg", sha256: good ?? "")
             check(sh("/bin/sh", ["-n", "-c", lines.joined(separator: "; ")]).ok && lines[1].contains(#"'/tmp/it'\''s.pkg'"#),
                   "the install script parses and quotes the package's path")

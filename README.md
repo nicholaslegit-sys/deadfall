@@ -30,7 +30,7 @@
 
 Mac malware stopped trying to break your computer a while ago. Now it wants what's on it: browser passwords, session cookies, crypto wallets, your keychain. A modern infostealer grabs the lot in a few seconds, ships it off and quits, and nothing looks wrong afterwards.
 
-**Deadfall leaves it something to find.** It plants decoy passwords, cookies and wallets exactly where stealers go looking. The moment anything touches one, Deadfall freezes it on the spot, along with everything it started, and asks you what happens next. A frozen program can't send anything anywhere.
+**Deadfall leaves it something to find.** It plants decoy passwords, cookies and wallets exactly where stealers go looking. By default Deadfall tries to pause suspicious programs and their related processes after detecting access. It asks you what happens next. Some activity may already have occurred.
 
 **It's a complete virus scanner too, decoys or not.** Scan on demand or every day against Apple's XProtect rules, YARA-Forge's community rules, MalwareBazaar's malware fingerprints and Deadfall's own infostealer checks, with ClamAV if you want it. Real-time protection still checks downloads on first run, stops ransomware and `curl | sh` typed in a terminal, and guards your real passwords with every decoy switched off. The bait is the extra layer, for the malware no signature knows yet.
 
@@ -69,15 +69,7 @@ Macs that share their counts feed the **[threat map](https://nicholaslegit-sys.g
 
 Deadfall needs macOS 26 on a Mac with Apple silicon. For scanning: `brew install yara`. Without it, scans skip every rule set.
 
-Paste this into Terminal:
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh | bash
-```
-
-It downloads the latest release, checks it against the release's checksums and installs it (macOS asks for your password). The package lays the decoys, starts the root helper and opens Deadfall. Protection starts once you give the helper Full Disk Access, which Deadfall's welcome window walks you through. **[Read the script](install.sh)** first if you like.
-
-Or download `Deadfall-<version>.pkg` from [the latest release](https://github.com/nicholaslegit-sys/deadfall/releases/latest) and open it. Release builds are signed ad hoc: they aren't notarized or signed with an Apple developer certificate yet, so a package opened from your browser's downloads needs **Open Anyway** in System Settings › Privacy & Security. To check your download or build it yourself, see **[Install](docs/install.md)**.
+Download the installer package from the [latest release](https://github.com/nicholaslegit-sys/deadfall/releases/latest). **[Verify the package before opening it](docs/install.md#from-a-release)**. Deadfall needs administrator authorization and Full Disk Access for its helper. Current public releases use ad-hoc signatures. The install guide explains how to check GitHub build provenance and how to build from source.
 
 Deadfall asks once whether to look for a new version each day, and updates only when you press Update. What changed in each release is in **[CHANGELOG.md](CHANGELOG.md)**, and Deadfall shows it after it updates.
 

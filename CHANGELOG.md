@@ -25,6 +25,10 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 
 - ✔ Scan results now report unavailable engines, failed reads and skipped files. The overview shows the applied response mode and helper warnings.
 
+![Security](https://img.shields.io/badge/SECURITY-B7791F?style=flat-square)
+
+- ⚑ In-app updates now require the same Developer ID team and Gatekeeper approval on developer-signed builds. Ad-hoc builds require GitHub CLI verification of release provenance.
+
 ## 0.9.1 · 2026-12-15
 
 ![Added](https://img.shields.io/badge/ADDED-2F7D4F?style=flat-square)

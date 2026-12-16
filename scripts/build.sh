@@ -27,8 +27,10 @@ IDENTITY="${IDENTITY:--}"
 # Hardened runtime blocks DYLD_* injection and unsigned libraries, which matters most for the root helper.
 # The helper's identifier is what the installer pins together with the team ID.
 codesign --force --options runtime --identifier local.deadfall.daemon --sign "$IDENTITY" "$APP/Contents/Resources/deadfalld"
-# The drill is ad-hoc signed on purpose: it should look like the unsigned code it imitates.
-codesign --force --options runtime --sign - --identifier local.deadfall.drill "$APP/Contents/Resources/deadfall-drill"
+# Notarization requires every executable to carry the distribution signature.
+DRILL_ID=-
+if [[ "$IDENTITY" = "Developer ID Application:"* ]]; then DRILL_ID="$IDENTITY"; fi
+codesign --force --options runtime --sign "$DRILL_ID" --identifier local.deadfall.drill "$APP/Contents/Resources/deadfall-drill"
 codesign --force --options runtime --sign "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
 # Neither may carry an entitlement that lets another program attach to it or load code into it.
