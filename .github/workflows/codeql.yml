@@ -10,9 +10,10 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request replaces its run; on main every commit runs to the end, so its badge never says cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   analyze:
