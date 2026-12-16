@@ -60,3 +60,11 @@ Choose a project before opening it in an editor. The review reads selected manif
 The same page keeps an identity recovery checklist for one incident at a time. Use a separate trusted device to revoke sessions. Catch details compare recent catches and sampled network history within two minutes of the incident by executable path. A shared path alone cannot establish that a particular process sent data.
 
 Use **Create snapshot** before changes. Local snapshots require Time Machine support and can be purged. Keep independent offline backups. **Restore a copy** takes a single regular file you select from a backup and a destination folder. It creates a new private subfolder and checks the copy against the source with SHA-256. It never replaces the current document. Confirm the backup date and scan the restored copy before use.
+
+### Automatic ransomware recovery
+
+In Safety & recovery choose **Protect documents** and enroll trusted, non-executable documents in the folders covered by the ransomware guard. Each selected path gets one fixed baseline. A later edit never replaces it. Deadfall verifies each encrypted copy when it is saved. Enable **Recover automatically** to recover files listed in a new ransomware incident. Leave the app running with real-time monitoring active. Individual copies can also be recovered manually.
+
+The app stores enrolled paths in local preferences. AES-GCM authenticates the backup contents and original path using a device-only key in the login keychain. Keep the login keychain available. Deadfall cannot recover a missing backup or a lost key. The vault under Library/Application Support/Deadfall/DocumentVault holds up to 512 MiB, with a 64 MiB limit per document. Recovered files are plaintext in separate private folders inside the vault. Review them and move clean copies to safe storage. The vault limits exclude recovered copies.
+
+The helper reports the affected paths in each group of writes that triggered detection. Only exact enrolled paths in those groups are eligible. Renamed files, additional damage and events missed while monitoring was unavailable may need manual recovery. This local vault does not survive deletion by another program or a disk failure. Maintain an independent offline backup.

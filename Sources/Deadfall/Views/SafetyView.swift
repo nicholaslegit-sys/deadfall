@@ -40,6 +40,7 @@ struct SafetyView: View {
                 })).toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
             }
             Button("Reset checklist") { completed = 0 }.buttonStyle(.outlined).disabled(completed == 0)
+            DocumentRecoveryView(monitor: model.protection.documentRecovery)
             SectionTitle(text: "Recover documents", detail: "Make a local Time Machine snapshot before changes. macOS can remove local snapshots. Keep a separate offline backup. After an incident, select a regular file from a trusted backup that predates it.")
             HStack {
                 Button("Create snapshot…") { confirmSnapshot = true }.buttonStyle(.outlined)
@@ -101,6 +102,42 @@ struct SafetyView: View {
                 message = "SHA-256 matches the backup file. This checks the copy, not the safety of its contents. Scan before opening."
             } catch { message = "Restore failed. \(error.localizedDescription)" }
             busy = false
+        }
+    }
+}
+
+private struct DocumentRecoveryView: View {
+    @Bindable var monitor: RecoveryMonitor
+
+    var body: some View {
+        SectionTitle(text: "Ransomware recovery", detail: "Choose trusted versions of important documents before an incident. Deadfall saves encrypted copies on this Mac. When the helper reports damage to a protected path, automatic recovery saves a verified copy in a separate folder. It leaves the affected document untouched.")
+        HStack {
+            Button("Protect documents…") { Task { await monitor.choose() } }.buttonStyle(.outlined)
+            if monitor.busy { ProgressView().controlSize(.small) }
+            Toggle("Recover automatically", isOn: $monitor.automatic.locked())
+                .toggleStyle(.switch).disabled(monitor.enrolled.isEmpty)
+        }.disabled(monitor.busy)
+        Text("One version per path • 64 MiB per document • 512 MiB total. A local vault can be deleted. Keep offline backups.")
+            .font(.callout).foregroundStyle(.secondary)
+        if !monitor.message.isEmpty { Text(monitor.message) }
+        if let folder = monitor.recovered {
+            Button("Show recovered files") { NSWorkspace.shared.open(folder) }.buttonStyle(.outlined)
+        }
+        if !monitor.enrolled.isEmpty {
+            DisclosureGroup("Protected documents (\(monitor.enrolled.count))") {
+                ForEach(monitor.enrolled, id: \.self) { path in
+                    HStack {
+                        Text((path as NSString).abbreviatingWithTildeInPath).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button("Recover a copy") {
+                            Task {
+                                guard await SettingsLock.shared.unlock("recover a document") else { return }
+                                monitor.restore(path)
+                            }
+                        }.buttonStyle(.outlined).disabled(monitor.busy)
+                    }
+                }
+            }
         }
     }
 }

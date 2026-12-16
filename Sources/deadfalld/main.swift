@@ -205,6 +205,7 @@ struct Verdict {
     var detail: String
     var freeze: Bool
     var target = ""
+    var affected: [String]? = nil
     var resume: Int32 = 0       // a process to send SIGCONT: Deadfall, after something paused it
     var refreeze: Int32 = 0     // a frozen group someone else let continue: stop it again
     var restop: Int32 = 0       // one frozen member of a catch's family someone else let continue
@@ -813,10 +814,10 @@ struct Engine {
         let key = p.group > 1 ? -p.group : p.pid
         let n = writes.record(key, path)
         guard n >= WriteWatch.threshold else { return nil }
-        writes.forget(key)
+        let affected = writes.take(key)
         return Verdict(rule: "ransomware", severity: .critical, title: "\(p.name) is encrypting your files",
-                       detail: "It rewrote \(n) of your files with unreadable, random-looking data in under \(Int(WriteWatch.window)) seconds, the way ransomware works. It was frozen before it reached the rest.",
-                       freeze: true, target: path)
+                       detail: "It rewrote \(n) of your files with unreadable, random-looking data in under \(Int(WriteWatch.window)) seconds, the way ransomware works.",
+                       freeze: true, target: path, affected: affected)
     }
 
     func onPersistence(_ btm: [String: Any]) -> Verdict? {
@@ -1644,7 +1645,7 @@ final class WriteWatch {
         return files.count
     }
 
-    func forget(_ pid: Int32) { seen[pid] = nil }
+    func take(_ pid: Int32) -> [String] { (seen.removeValue(forKey: pid) ?? [:]).keys.sorted() }
 
     static func looksEncrypted(_ path: String) -> Bool {
         let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -2023,6 +2024,7 @@ func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
         "exe": p.exe, "team": p.teamID, "platform": p.platform, "target": v.target, "action": action,
         "did": Engine.did[v.rule] ?? v.title, "chain": story.chain,
     ]
+    if let affected = v.affected { fields["affected"] = affected }
     if let r = story.responsible { fields["responsible"] = r }
     if !kin.isEmpty { fields["family"] = kin.map(\.record) }
     if !held.isEmpty { fields["held"] = held.map(\.record) }
@@ -3160,7 +3162,7 @@ func selftest() -> Never {
     for i in 0..<20 { precondition(write("lib\(i).heic", random(), pid: 77, platform: true, exe: "/System/Library/photolibraryd") == nil) }
     for i in 0..<7 { precondition(write("doc\(i).pdf.locked", random()) == nil, "below the threshold") }
     let hit = write("doc7.pdf.locked", random())
-    precondition(hit?.rule == "ransomware" && hit?.freeze == true, "eight encrypted files in seconds is ransomware")
+    precondition(hit?.rule == "ransomware" && hit?.freeze == true && hit?.affected?.count == 8, "eight encrypted files in seconds is ransomware")
     precondition(write("doc8.pdf.locked", random()) == nil, "counter resets after a hit")
     // Ways around the count: a process per file, a copy of Apple's tool, a rename over the original, a header put on
     // ciphertext, encrypting from the middle, and folders it didn't watch

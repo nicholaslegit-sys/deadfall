@@ -260,6 +260,7 @@ struct Incident: Identifiable, Codable, Hashable {
     /// What it had set loose that the helper froze with it, and files it had just made that were locked to root.
     var family: [Loose]? = nil
     var held: [Locked]? = nil
+    var affected: [String]? = nil
     struct Loose: Codable, Hashable { var pid: Int32; var exe: String }
     struct Locked: Codable, Hashable { var path: String }
 
@@ -392,6 +393,7 @@ final class Protection {
 
     var state = State.off
     var incidents: [Incident] = []
+    let documentRecovery = RecoveryMonitor()
     /// Called when the helper says a wallet app was changed, so its check runs again right away.
     @ObservationIgnored var onWalletChange: (() -> Void)?
     var resolutions: [String: String] = UserDefaults.standard.dictionary(forKey: "resolutions") as? [String: String] ?? [:]
@@ -570,6 +572,9 @@ final class Protection {
         incidents = log.from == 0 ? new : new + incidents
         // A repeat is more of what a frozen program did before the freeze landed: on its catch's list, not a new alert.
         let fresh = Self.unalerted(new, after: alertedThrough).filter { !seen.contains($0.id) && $0.level >= .medium && $0.action != "repeat" }
+        for incident in new where incident.rule == "ransomware" && !seen.contains(incident.id) {
+            if log.from > 0 || incident.date > Date().addingTimeInterval(-300) { documentRecovery.caught(incident) }
+        }
         seen.formUnion(new.map(\.id))
         if let newest = new.first { alertedThrough = newest.id }
         for i in fresh { Telemetry.shared.caught(i.rule, i.level, tripwire: Telemetry.tripwire(i.rule, target: i.target, custom: tripwire.customDecoys), from: i.exe + "\n" + i.target) }

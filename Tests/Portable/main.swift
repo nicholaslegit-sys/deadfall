@@ -92,3 +92,26 @@ precondition(!FilterPolicy.deny(host: nil, identifiers: ["org.example.App2"], po
 precondition(FilterPolicy.deny(host: nil, identifiers: [], policy: policy, now: now.addingTimeInterval(-1)))
 precondition(!FilterPolicy.deny(host: nil, identifiers: [], policy: policy, now: now.addingTimeInterval(1)))
 print("Application filter and timed lockdown checks passed.")
+
+// This fixture exercises vault selection and copy semantics with a test authenticator.
+// The Mac build uses AES-GCM and a device-only secret in Keychain.
+let vault = DocumentVault(directory: root.appendingPathComponent("vault"),
+    identifier: { $0 == package.path ? "one" : "other" },
+    seal: { data, path in Data(path.utf8) + data },
+    unseal: { data, path in
+        guard data.starts(with: Data(path.utf8)) else { throw DocumentVault.Fault.integrity }
+        return Data(data.dropFirst(path.utf8.count))
+    })
+try vault.enroll(package)
+do { try vault.enroll(package); fatalError("Replaced backup") } catch DocumentVault.Fault.duplicate {}
+do { try vault.enroll(link); fatalError("Enrolled a symlink") } catch DocumentVault.Fault.file {}
+try Data("new version".utf8).write(to: package)
+let incidentID = UUID()
+let batch = vault.recover([package.path, package.path, link.path], incident: incidentID)
+precondition(batch.restored == 1 && batch.failed == 0 && read(package) == "new version")
+precondition(read(batch.folder!.appendingPathComponent("one/package.json")) == fixture)
+precondition(vault.recover([package.path], incident: incidentID).restored == 0)
+try Data("wrong document".utf8).write(to: vault.item(package.path))
+let rejected = vault.recover([package.path], incident: UUID())
+precondition(rejected.restored == 0 && rejected.failed == 1 && rejected.folder == nil)
+print("Vault enrollment, selection, verification and non-overwrite checks passed.")
