@@ -29,9 +29,13 @@ final class Scanner {
         var files: Int
         var threats: Int
         var seconds: Double
+        var coverage: ScanCoverage?  // nil for summaries saved before coverage was recorded
+
+        var result: String { ScanCoverage.result(threats: threats, files: files, coverage: coverage) }
     }
 
     var running = false
+    var cancelled = false
     var kind = Kind.quick
     var stats = ScanStats()
     var findings: [Finding] = []
@@ -47,6 +51,7 @@ final class Scanner {
         guard !running else { return }
         let roots = folder.map { [$0] } ?? kind.roots
         running = true
+        cancelled = false
         self.kind = kind
         findings = []
         stats = ScanStats()
@@ -56,7 +61,7 @@ final class Scanner {
         Task.detached {
             let roots = live ? roots + Self.livePrograms(outside: roots) : roots
             let result = await Engine.scan(roots, deepApps: deep, clamAV: clam, cancel: token) { s in
-                Task { @MainActor in self.stats = s }
+                Task { @MainActor in if self.running && self.cancel === token { self.stats = s } }
             }
             await MainActor.run {
                 self.findings = result.findings
@@ -64,10 +69,10 @@ final class Scanner {
                 self.stats = result.stats
                 self.running = false
                 self.memory = (Store.shared.fileCount, Store.shared.diskSize)
-                guard !token.isSet else { return }
+                guard !token.isSet else { self.cancelled = true; return }
                 let summary = Summary(kind: kind, date: .now, files: result.stats.candidates,
                                       threats: result.findings.filter { $0.severity >= .medium }.count,
-                                      seconds: Date().timeIntervalSince(began))
+                                      seconds: Date().timeIntervalSince(began), coverage: result.stats.coverage)
                 self.last = summary
                 UserDefaults.standard.set(try? JSONEncoder().encode(summary), forKey: "lastScan")
             }

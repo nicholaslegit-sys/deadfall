@@ -23,6 +23,7 @@ struct Finding: Identifiable, Hashable, Codable {
 }
 
 struct ScanStats: Sendable {
+    var coverage = ScanCoverage()
     var phase = "Starting"
     var seen = 0          // files walked
     var candidates = 0    // files that can carry code
@@ -68,12 +69,14 @@ enum Engine {
         return .no
     }
 
-    static func hasExecutableMagic(_ path: String) -> Bool {
+    static func hasExecutableMagic(_ path: String) -> Bool? {
         let fd = open(path, O_RDONLY | O_NONBLOCK)
-        guard fd >= 0 else { return false }
+        guard fd >= 0 else { return nil }
         defer { close(fd) }
         var b = [UInt8](repeating: 0, count: 4)
-        guard read(fd, &b, 4) == 4 else { return false }
+        let bytes = read(fd, &b, 4)
+        guard bytes >= 0 else { return nil }
+        guard bytes == 4 else { return false }
         let magic = UInt32(b[0]) << 24 | UInt32(b[1]) << 16 | UInt32(b[2]) << 8 | UInt32(b[3])
         return [0xFEEDFACE, 0xFEEDFACF, 0xCEFAEDFE, 0xCFFAEDFE, 0xCAFEBABE, 0xBEBAFECA, 0x7F454C46].contains(magic)
             || b.starts(with: [0x23, 0x21]) || b.starts(with: [0x4D, 0x5A]) || b.starts(with: [0x50, 0x4B, 0x03, 0x04])
@@ -116,7 +119,11 @@ enum Engine {
 
     // MARK: Walk
 
-    struct Walk { var candidates: [Candidate] = []; var findings: [Finding] = [] }
+    struct Walk {
+        var candidates: [Candidate] = []
+        var findings: [Finding] = []
+        var errors = 0, large = 0
+    }
 
     /// Directories waiting to be listed. Every worker pulls from it, so one huge folder spreads over all cores.
     final class DirQueue: @unchecked Sendable {
@@ -163,7 +170,11 @@ enum Engine {
             for root in roots {
                 let p = root.standardizedFileURL.path
                 var st = stat()
-                guard lstat(p, &st) == 0 else { continue }
+                guard lstat(p, &st) == 0 else {
+                    // A default scan includes optional folders and transient processes.
+                    if errno != ENOENT || roots.count == 1 { result.errors += 1 }
+                    continue
+                }
                 var local = Walk()
                 if st.st_mode & S_IFMT == S_IFDIR { enter(p, &local, root: true) }
                 else if st.st_mode & S_IFMT == S_IFREG {
@@ -183,7 +194,12 @@ enum Engine {
             return result
         }
 
-        private func merge(_ w: Walk) { lock.withLock { result.candidates += w.candidates; result.findings += w.findings } }
+        private func merge(_ w: Walk) {
+            lock.withLock {
+                result.candidates += w.candidates; result.findings += w.findings
+                result.errors += w.errors; result.large += w.large
+            }
+        }
 
         /// Decides what to do with a directory: skip it, check it as an app, or queue it for listing.
         private func enter(_ path: String, _ out: inout Walk, root: Bool = false) {
@@ -204,7 +220,7 @@ enum Engine {
                     if stat(app.exe, &st) == 0 {
                         var mem = DirMemory(path: (app.exe as NSString).deletingLastPathComponent)
                         file(app.exe, st, &mem, &out)
-                    }
+                    } else { out.errors += 1 }
                     return
                 }
             }
@@ -217,10 +233,21 @@ enum Engine {
             var seen = 0, cloud = 0
             let paths: [UnsafeMutablePointer<CChar>?] = [strdup(dir), nil]
             defer { free(paths[0]) }
-            guard let fts = paths.withUnsafeBufferPointer({ fts_open($0.baseAddress, FTS_PHYSICAL | FTS_NOCHDIR, nil) }) else { return }
+            guard let fts = paths.withUnsafeBufferPointer({ fts_open($0.baseAddress, FTS_PHYSICAL | FTS_NOCHDIR, nil) }) else { out.errors += 1; return }
             defer { fts_close(fts) }
-            while let ent = fts_read(fts) {
+            var listed = true
+            while true {
+                errno = 0
+                guard let ent = fts_read(fts) else {
+                    if errno != 0 { out.errors += 1; listed = false }
+                    break
+                }
                 let e = ent.pointee
+                if [FTS_ERR, FTS_DNR, FTS_NS].contains(Int32(e.fts_info)) {
+                    out.errors += 1
+                    listed = false
+                    continue
+                }
                 guard e.fts_level == 1 else { continue }
                 let path = String(cString: e.fts_path)
                 switch Int32(e.fts_info) {
@@ -240,7 +267,7 @@ enum Engine {
                 }
             }
             tally.add(seen: seen, cloud: cloud)
-            if let _ = mem.rows, !mem.unseen.isEmpty, !cancel.isSet {
+            if listed, let _ = mem.rows, !mem.unseen.isEmpty, !cancel.isSet {
                 Store.shared.forget(dir: mem.id, names: Array(mem.unseen))      // deleted since last time
             }
         }
@@ -248,11 +275,15 @@ enum Engine {
         private func file(_ path: String, _ st: stat, _ mem: inout DirMemory, _ out: inout Walk) {
             let name = (path as NSString).lastPathComponent
             let size = Int64(st.st_size)
+            if size > maxSize { out.large += 1; return }
             let mtime = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
             let kind = classify(name, size: size, mode: st.st_mode, inLaunchFolder: mem.path.contains("/Launch"))
             if kind == .no { return }
             let row = mem.row(name)
-            if kind == .magic && row == nil && !hasExecutableMagic(path) { return }
+            if kind == .magic && row == nil {
+                guard let executable = hasExecutableMagic(path) else { out.errors += 1; return }
+                if !executable { return }
+            }
             if let row, row.size == size, row.mtime == mtime, let sha = row.sha {
                 out.candidates.append(Candidate(path: path, dir: mem.id, name: name, size: size, mtime: mtime,
                                                 sha: sha, rules: row.rules, clam: row.clam, changed: false))
@@ -261,7 +292,7 @@ enum Engine {
                 out.candidates.append(Candidate(path: path, dir: mem.id, name: name, size: size, mtime: mtime,
                                                 sha: sha, rules: 0, clam: 0, changed: true))
                 tally.add(candidates: 1, hashed: 1)
-            }
+            } else { out.errors += 1 }
         }
     }
 
@@ -372,7 +403,7 @@ enum Engine {
                 : l.hasSuffix(" ERROR") ? l.range(of: ": ", options: .backwards).map { l[..<$0.lowerBound] } ?? "" : ""
             return s.isEmpty ? nil : String(s)
         })
-        if r.status == 2 && unread.isEmpty { unread = Set(paths) }
+        if r.status == 2 && unread.isDisjoint(with: paths) { unread = Set(paths) }
         let found: [Finding] = r.out.split(separator: "\n").compactMap { line in
             guard line.hasSuffix(" FOUND"), let colon = line.range(of: ": ", options: .backwards) else { return nil }
             let sig = String(line[colon.upperBound...].dropLast(6))
@@ -417,7 +448,12 @@ enum Engine {
         var byShaClam: [Data: [Candidate]] = [:]
         if clamAV { for c in candidates where c.clam != clamVer { byShaClam[c.sha, default: []].append(c) } }
 
-        stats.scanned = bySha.count
+        stats.coverage.accessErrors = walked.errors
+        stats.coverage.large = walked.large
+        stats.coverage.cloud = stats.cloud
+        stats.coverage.hashOnly = candidates.lazy.filter { $0.size > ruleMaxSize }.count
+        stats.coverage.unavailableYARA = version == 0
+        stats.coverage.unavailableClam = clamAV && !FileManager.default.isExecutableFile(atPath: Paths.clamscan)
         stats.phase = bySha.isEmpty ? "Checking fingerprints" : "Matching \(bySha.count.grouped) files against every rule set"
         progress(stats)
         // Each group's scan goes to a path the scan list can hold: one without a newline. A group with none isn't scanned,
@@ -435,6 +471,10 @@ enum Engine {
             let r = clamScan(Array(clamRep.values), cancel: cancel)
             hits += r.found; clamUnread = r.unread
         }
+        // Only count successful representative reads. An unrepresentable name is a missed check too.
+        stats.scanned = ruleRep.values.lazy.filter { !ruleUnread.contains($0) }.count
+        stats.coverage.missedYARA = bySha.count - stats.scanned
+        stats.coverage.missedClam = byShaClam.count - clamRep.values.lazy.filter { !clamUnread.contains($0) }.count
         // Copy each verdict to every file with the same bytes.
         let shaOf = Dictionary(candidates.map { ($0.path, $0.sha) }, uniquingKeysWith: { a, _ in a })
         let twins = Dictionary(grouping: candidates, by: \.sha)

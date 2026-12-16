@@ -12,6 +12,16 @@ struct ScanView: View {
         Page(title: title, subtitle: subtitle) {
             launcher
             if s.running || s.stats.seen > 0 { counters }
+            if !s.running && !s.cancelled, let last = s.last {
+                if let coverage = last.coverage {
+                    ForEach(coverage.notes, id: \.self) { note in
+                        Label(note, systemImage: coverage.incomplete ? "exclamationmark.triangle" : "info.circle")
+                            .foregroundStyle(coverage.incomplete ? Palette.rust : Palette.ink)
+                    }
+                } else {
+                    Text("Run another scan to record which checks finished.")
+                }
+            }
             if let problem { Text(problem).foregroundStyle(Palette.rust) }
 
             let serious = s.findings.filter { $0.severity >= .medium }
@@ -100,17 +110,18 @@ struct ScanView: View {
     private var title: String {
         let s = model.scanner
         if s.running { return "Scanning…" }
+        if s.cancelled { return "Scan stopped." }
         let serious = s.findings.filter { $0.severity >= .medium }.count
         if serious > 0 { return serious == 1 ? "One thing needs a look." : "\(spelled(serious)) things need a look." }
-        if !s.findings.isEmpty { return "Nothing dangerous, a few notes." }
-        if let last = s.last { return "Clean. Nothing found in \(counted(last.files, "file"))." }
+        if let last = s.last { return last.result + "." }
         return "Check the places malware lands."
     }
 
     private var subtitle: String? {
         let s = model.scanner
         if s.running { return s.stats.phase + "." }
-        guard let last = s.last else { return "Fingerprints are matched against Deadfall's database, then every rule set runs on all cores." }
+        if s.cancelled { return "Any findings below are partial. Run the scan again to finish." }
+        guard let last = s.last else { return "Check fingerprints and run available detection rules." }
         let secs = last.seconds < 10 ? String(format: "%.1f", last.seconds) : String(Int(last.seconds))
         return "\(last.kind.rawValue) finished \(last.date.relative), in \(secs) seconds."
     }

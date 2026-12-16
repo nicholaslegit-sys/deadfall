@@ -544,8 +544,8 @@ enum SelfTest {
         let ruleVersion = ThreatDB.compiledRules()?.version ?? 0
         let oddCleared = sha256(of: oddName).flatMap { Data(hex: $0) }.map { Store.shared.clearedHashes(rules: ruleVersion).contains($0) }
         check(ruleVersion == 0 || oddCleared == false, "a file whose name the rule scanners' list can't hold isn't marked as checked by them")
-        check(second.hashed == 0 && second.scanned == ruleHits + (ruleVersion == 0 ? 0 : 1),
-              "rescan re-reads only flagged files and what the rules couldn't read (hashed \(second.hashed), scanned \(second.scanned) of \(ruleHits) flagged)")
+        check(second.hashed == 0 && second.scanned == ruleHits && second.coverage.missedYARA == (ruleVersion == 0 ? 0 : 1),
+              "rescan reports unread files separately from successful rule checks (hashed \(second.hashed), scanned \(second.scanned) of \(ruleHits) flagged)")
         check(second.remembered >= 3, "rescan remembers every file")
         check(vt?.flagged == 3 && vt?.verdicts.first?.result == "Trojan.Test", "VirusTotal answer served from cache, no API call")
         check(Engine.classify("photo.jpg", size: 10, mode: 0o644, inLaunchFolder: false) == .no, "images are not inspected")

@@ -410,6 +410,11 @@ final class Protection {
     let lock = SettingsLock.shared
     /// The helper's warning about Deadfall's own app, such as other programs being able to change it.
     private(set) var warning: String?
+    /// Unapplied preferences must never change the status shown to the user.
+    var monitorMode: MonitorMode {
+        MonitorMode(response: inForce?.response.rawValue, learning: inForce?.learning == true)
+    }
+    var monitorHeadline: String { warning == nil ? monitorMode.headline : "Monitoring needs attention." }
     var decoys: [Decoy] { Decoy.catalog + tripwire.customDecoys }
     var enabledDecoys: [Decoy] { decoys.filter { !tripwire.disabledDecoys.contains($0.id) } }
     var activeDecoys: [Decoy] { decoys.filter { $0.ours && !$0.conflicts && FileManager.default.fileExists(atPath: $0.path) } }

@@ -15,6 +15,12 @@ section doesn't have it yet. `node .github/scripts/changelog.mjs check` says wha
 To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push to main.
 -->
 
+## Unreleased
+
+![Fixed](https://img.shields.io/badge/FIXED-2E5E99?style=flat-square)
+
+- ✔ Scan results now report unavailable engines, failed reads and skipped files. The overview shows the applied response mode and helper warnings.
+
 ## 0.9.1 · 2026-12-15
 
 ![Added](https://img.shields.io/badge/ADDED-2F7D4F?style=flat-square)

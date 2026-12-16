@@ -24,7 +24,10 @@ struct OverviewView: View {
         let p = model.protection
         if !p.open.isEmpty { return (.alarm, "exclamationmark.shield.fill") }
         switch p.state {
-        case .on: return (.ink, "checkmark.shield.fill")
+        case .on:
+            if p.warning != nil || p.monitorMode == .unknown { return (.alarm, "exclamationmark.shield.fill") }
+            if p.monitorMode == .learning || p.monitorMode == .alert { return (.ink, "bell.fill") }
+            return (.ink, "checkmark.shield.fill")
         case .needsAccess, .starting: return (.ink, "eye.slash.fill")
         case .failed: return (.alarm, "xmark.shield.fill")
         case .off: return (.calm, "shield.lefthalf.filled")
@@ -56,7 +59,7 @@ struct OverviewView: View {
         let p = model.protection
         if let i = p.open.first { return i.waiting() + "." }
         switch p.state {
-        case .on: return "Your Mac is protected."
+        case .on: return p.monitorHeadline
         case .needsAccess: return "The snares are set, but blind."
         case .starting: return "Setting the snares…"
         case .failed: return "The helper stopped."
@@ -70,7 +73,7 @@ struct OverviewView: View {
             return "\(i.title). Deadfall froze it \(i.date.relative). Decide whether it ends or carries on."
         }
         switch p.state {
-        case .on: return "Watching \(p.activeDecoys.count) decoys, your browsers' password stores, and \(Behaviors.all.count) infostealer behaviors. Anything that takes the bait is frozen on the spot."
+        case .on: return [p.warning, p.monitorMode.detail].compactMap { $0 }.joined(separator: " ")
         case .needsAccess: return "The helper needs Full Disk Access before it can see who touches them."
         case .starting: return "The helper is starting up."
         case .failed(let m): return m
@@ -110,7 +113,7 @@ struct OverviewView: View {
                 Text("Tripwire").font(.display(19, .bold)).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if tripped != nil { ClearCatchesButton().controlSize(.small) }
-                Stamp(mode == .armed ? "Armed" : mode == .packed ? "Packed away" : tripped.map { $0.tookBait ? "Tripped" : "Frozen" } ?? "Blind",
+                Stamp(mode == .armed ? p.monitorMode.label : mode == .packed ? "Packed away" : tripped.map { $0.tookBait ? "Tripped" : "Frozen" } ?? "Blind",
                       tone: tripped != nil ? .alarm : mode == .armed ? .ink : .calm)
             }
             TripwireView(baits: baits, trips: trips, mode: mode)
@@ -159,7 +162,7 @@ struct OverviewView: View {
         let sources = db.sources.filter { $0.count > 0 }.count
 
         StatTile(symbol: "magnifyingglass", tone: .ink,
-                 value: s.running ? "Scanning" : s.last.map { $0.threats == 0 ? "Clean" : counted($0.threats, "threat") } ?? "No scans yet",
+                 value: s.running ? "Scanning" : s.last.map { $0.result } ?? "No scans yet",
                  title: "Last scan",
                  detail: s.running ? s.stats.phase : s.last.map { "\($0.kind.rawValue) \($0.date.relative), \(counted($0.files, "file")) in \(seconds($0.seconds))" } ?? "Run a quick scan to start.") {
             open(.scan)

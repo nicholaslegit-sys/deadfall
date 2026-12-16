@@ -89,7 +89,7 @@ struct RealtimeView: View {
         let p = model.protection
         if !p.open.isEmpty { return p.open.count == 1 ? "One process is frozen." : "\(spelled(p.open.count)) processes are frozen." }
         switch p.state {
-        case .on: return "Watching."
+        case .on: return p.monitorHeadline
         case .needsAccess: return "One step left: Full Disk Access."
         case .starting: return "Starting the helper."
         case .failed: return "The helper stopped."
@@ -102,7 +102,8 @@ struct RealtimeView: View {
         case .off: return "A small helper runs as root, reads Apple's Endpoint Security event stream, and freezes any process that takes the bait or acts like an infostealer. You decide what happens next."
         case .needsAccess: return "macOS only lets security tools see file activity once you approve them."
         case .failed(let m): return m
-        default: return "Frozen processes stay paused, using no CPU and sending nothing, until you choose."
+        case .starting: return "Waiting for the helper."
+        case .on: return model.protection.monitorMode.detail
         }
     }
 
@@ -243,12 +244,12 @@ struct RealtimeView: View {
 
     private var behaviors: some View {
         VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(text: "What the helper watches", detail: "Frozen means the process and everything in its group is paused on the spot.")
+            SectionTitle(text: "What the helper watches", detail: "Actions follow detection. Some activity may already have happened.")
             Ledger {
                 ForEach(Behaviors.all, id: \.title) { b in
                     LedgerRow(symbol: b.freezes ? "snowflake" : "bell.fill", tone: .ink,
                               title: b.title, value: b.detail) {
-                        Stamp(b.freezes ? "Freezes" : "Alerts", tone: b.freezes ? .ink : .calm)
+                        Stamp(model.protection.state != .on ? "Inactive" : b.freezes ? model.protection.monitorMode.label : "Alerts", tone: b.freezes ? .ink : .calm)
                     }
                 }
             }
