@@ -617,8 +617,8 @@ enum SelfTest {
             var all: [T] { lock.withLock { items } }
         }
         let cageHeard = Heard<FakeInternet.Request>(), inetsimHeard = Heard<FakeInternet.Request>()
-        if let inetsim = FakeInternet.start(onRequest: inetsimHeard.add),
-           let fake = FakeInternet.start(inetsim: "127.0.0.1:\(inetsim.port)", onRequest: cageHeard.add) {
+        if let inetsim = FakeInternet.start(onRequest: { inetsimHeard.add($0) }),
+           let fake = FakeInternet.start(inetsim: "127.0.0.1:\(inetsim.port)", onRequest: { cageHeard.add($0) }) {
             let net = dir.appending(path: "net.sh")
             try? """
             R="$HOME/net"
@@ -708,7 +708,7 @@ enum SelfTest {
             socks.stateUpdateHandler = { if case .ready = $0 { up.signal() } }
             socks.start(queue: .global())
             if up.wait(timeout: .now() + 3) == .success, let socksPort = socks.port?.rawValue,
-               let tor = FakeInternet.start(tor: .init(port: socksPort, password: token), onRequest: torHeard.add) {
+               let tor = FakeInternet.start(tor: .init(port: socksPort, password: token), onRequest: { torHeard.add($0) }) {
                 let script = dir.appending(path: "tor.sh")
                 try? """
                 R="$HOME/tor"
@@ -810,7 +810,7 @@ enum SelfTest {
             let stopped = Heard<Cage.Blocked>(), keys = dir.appending(path: "keys.sh")
             let bait = Paths.home.appending(path: "Library/Caches/deadfall-selftest-\(UUID().uuidString)"), want = "read ~/Library/Caches/" + bait.lastPathComponent
             try? Data("x".utf8).write(to: bait)
-            let watch = Cage.watch(home.lastPathComponent, stopped.add)
+            let watch = Cage.watch(home.lastPathComponent, { stopped.add($0) })
             try? "cat '\(bait.path)' > /dev/null 2>&1\n".write(to: keys, atomically: true, encoding: .utf8)
             if let (pid, _) = try? Cage.launch(keys, internet: .cut, home: home) { waitpid(pid, nil, 0) }
             // Its writes stay in its own home: nothing planted in /tmp for you to run later

@@ -82,7 +82,7 @@ final class Privacy {
         }
     }
 
-    private nonisolated static func read<T>(_ obj: AudioObjectID, _ selector: AudioObjectPropertySelector, _ value: inout T) -> Bool {
+    private nonisolated static func read<T: BitwiseCopyable>(_ obj: AudioObjectID, _ selector: AudioObjectPropertySelector, _ value: inout T) -> Bool {
         var addr = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
         var size = UInt32(MemoryLayout<T>.size)
         return AudioObjectGetPropertyData(obj, &addr, 0, nil, &size, &value) == noErr
