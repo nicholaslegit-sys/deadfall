@@ -23,7 +23,7 @@ enum Storyline {
     private static let loginPassword = Step(text: "Change your Mac login password in System Settings, Users & Groups")
     private static let crypto = Step(text: "Move any crypto to a new wallet with a new recovery phrase")
     private static let theft = [
-        Step(text: "Sign out of every site in your browsers, so stolen cookies stop working"), passwords,
+        Step(text: "From another trusted device, revoke active sessions in each affected account"), passwords,
         Step(text: "Sign out other devices from your Apple Account, Google and other important accounts"), crypto, startup, scan,
     ]
     private static let backdoor = [startup, scan, quarantined, loginPassword]
@@ -192,6 +192,17 @@ struct CatchView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
+    private var related: [String] {
+        let events = model.protection.incidents.prefix(500).filter { $0.id != incident.id && $0.rule != incident.rule }
+        var signals = events.map { ActivityReview.Signal(path: $0.exe, time: $0.date, label: $0.title) }
+        for item in model.audits.history where !item.listening {
+            for date in [item.first, item.last] {
+                signals.append(.init(path: item.path, time: date, label: "Connection to \(item.what)"))
+            }
+        }
+        return ActivityReview.nearby(path: incident.exe, time: incident.date, signals: signals)
+    }
+
     var body: some View {
         let i = incident, p = model.protection, resolution = p.resolutions[i.id]
         let status = i.status(resolution)
@@ -224,6 +235,14 @@ struct CatchView: View {
                 }
 
                 Card { StoryChain(incident: i, resolution: resolution) }
+                let nearby = related
+                if !nearby.isEmpty {
+                    SectionTitle(text: "Related activity", detail: "Same executable path within two minutes of this catch. These observations may involve different processes and cannot confirm data theft.")
+                    ForEach(Array(nearby.prefix(6)), id: \.self) { event in
+                        Label(event, systemImage: "clock")
+                    }
+                }
+                Button("Open identity and file recovery") { go(.safety) }.buttonStyle(.outlined)
 
                 SectionTitle(text: "What to do now", detail: "Tick each step off as you go. Deadfall remembers them for this catch.")
                 Ledger {

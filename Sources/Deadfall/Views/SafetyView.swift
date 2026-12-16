@@ -1,0 +1,106 @@
+import SwiftUI
+import AppKit
+
+struct SafetyView: View {
+    @Environment(AppModel.self) private var model
+    @State private var report: ProjectReview.Report?
+    @State private var project = ""
+    @State private var busy = false
+    @State private var message: String?
+    @State private var restored: URL?
+    @State private var confirmSnapshot = false
+    @AppStorage("identityRecoverySteps") private var completed = 0
+    private static let steps = [
+        "Disconnect the affected Mac from the network. Use another trusted device for account recovery.",
+        "Secure your primary email and Apple Account. Check recovery contacts, devices, forwarding and account rules.",
+        "Revoke active sessions and unfamiliar OAuth grants at each provider. A local sign-out may leave other sessions active.",
+        "Change exposed passwords. Enable passkeys or strong two-factor authentication and replace recovery codes.",
+        "Revoke exposed API keys, cloud credentials and SSH keys at their providers. Review recent account activity.",
+        "If wallet secrets were exposed, secure remaining funds using a new wallet on a trusted device.",
+        "Remove persistence and verify the Mac before reconnecting. For a serious compromise, seek help with a clean reinstall."
+    ]
+
+    var body: some View {
+        Page(title: "Safety & recovery", subtitle: "Review a project before opening it, recover an account or restore a file to a separate location.") {
+            SectionTitle(text: "Project review", detail: "Checks common npm, Python, VS Code, Claude, Cursor, Codex and MCP configuration files at the selected project root. Nothing runs or leaves this Mac.")
+            Button("Choose project…") { chooseProject() }.buttonStyle(.outlined).disabled(busy)
+            if let report {
+                Text("\(project) • \(report.checked) files read").font(.headline)
+                if report.warnings.isEmpty {
+                    Text(report.checked == 0 ? "No supported files found." : "No matching review items. This check cannot establish that a project is safe.")
+                }
+                ForEach(report.warnings, id: \.self) { warning in
+                    Label(warning, systemImage: "exclamationmark.triangle")
+                }
+            }
+            SectionTitle(text: "Identity recovery", detail: "For suspected credential theft. Progress stays on this Mac. Reset the list for a new incident.")
+            ForEach(Self.steps.indices, id: \.self) { index in
+                Toggle(Self.steps[index], isOn: Binding(get: { completed & (1 << index) != 0 }, set: { on in
+                    if on { completed |= 1 << index } else { completed &= ~(1 << index) }
+                })).toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
+            }
+            Button("Reset checklist") { completed = 0 }.buttonStyle(.outlined).disabled(completed == 0)
+            SectionTitle(text: "Recover documents", detail: "Make a local Time Machine snapshot before changes. macOS can remove local snapshots. Keep a separate offline backup. After an incident, select a regular file from a trusted backup that predates it.")
+            HStack {
+                Button("Create snapshot…") { confirmSnapshot = true }.buttonStyle(.outlined)
+                Button("Restore a copy…") { restore() }.buttonStyle(.outlined)
+                Button("Check backups") { model.selection = .hardening }.buttonStyle(.outlined)
+                if busy { ProgressView().controlSize(.small) }
+            }.disabled(busy)
+            .confirmationDialog("Create a local Time Machine snapshot?", isPresented: $confirmSnapshot) {
+                Button("Create snapshot") {
+                    busy = true
+                    Task {
+                        let result = await shAsync("/usr/bin/tmutil", ["localsnapshot"])
+                        message = result.ok ? result.out : "Snapshot failed. Check Time Machine settings and permissions."
+                        busy = false
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+            if let message { Text(message).textSelection(.enabled) }
+            if let restored {
+                Button("Show verified copy in Finder") { NSWorkspace.shared.activateFileViewerSelecting([restored]) }.buttonStyle(.outlined)
+            }
+        }
+    }
+
+    private func pick(directory: Bool, prompt: String) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = !directory
+        panel.canChooseDirectories = directory
+        panel.allowsMultipleSelection = false
+        panel.resolvesAliases = false
+        panel.prompt = prompt
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    private func chooseProject() {
+        guard let url = pick(directory: true, prompt: "Review project") else { return }
+        busy = true
+        report = nil
+        project = url.lastPathComponent
+        Task {
+            report = await Task.detached { ProjectReview.review(url) }.value
+            busy = false
+        }
+    }
+
+    private func restore() {
+        guard let source = pick(directory: false, prompt: "Select backup file"),
+              let folder = pick(directory: true, prompt: "Save recovered copy here") else { return }
+        busy = true
+        restored = nil
+        message = "Copying and verifying…"
+        Task {
+            do {
+                let copy = try await Task.detached {
+                    try RecoveryCopy.restore(source, into: folder, hash: { sha256(of: $0) })
+                }.value
+                restored = copy
+                message = "SHA-256 matches the backup file. This checks the copy, not the safety of its contents. Scan before opening."
+            } catch { message = "Restore failed. \(error.localizedDescription)" }
+            busy = false
+        }
+    }
+}

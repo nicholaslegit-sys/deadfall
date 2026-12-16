@@ -17,6 +17,10 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 
 ## Unreleased
 
+![Added](https://img.shields.io/badge/ADDED-2F7D4F?style=flat-square)
+
+- ✚ Safety & recovery checks developer and AI project settings, tracks identity recovery, requests Time Machine snapshots and restores verified copies. Catch details show nearby events and connections for the same executable path.
+
 ![Fixed](https://img.shields.io/badge/FIXED-2E5E99?style=flat-square)
 
 - ✔ Scan results now report unavailable engines, failed reads and skipped files. The overview shows the applied response mode and helper warnings.

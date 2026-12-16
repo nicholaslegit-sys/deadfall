@@ -143,7 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 }
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case overview, scan, realtime, cage, analyze, privacy, startup, browsers, network, hardening, quarantine, database, drill
+    case overview, scan, realtime, cage, analyze, privacy, startup, browsers, network, hardening, quarantine, database, drill, safety
     var id: String { rawValue }
 
     var title: String {
@@ -161,6 +161,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .quarantine: "Quarantine"
         case .database: "Threat database"
         case .drill: "Fire drill"
+        case .safety: "Safety & recovery"
         }
     }
     var symbol: String {
@@ -178,6 +179,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .quarantine: "archivebox.fill"
         case .database: "books.vertical.fill"
         case .drill: "flame.fill"
+        case .safety: "lifepreserver.fill"
         }
     }
 }
@@ -281,6 +283,7 @@ struct RootView: View {
                 case .database: DatabaseView()
                 case .browsers: BrowserExtensionsView()
                 case .drill: DrillView()
+                case .safety: SafetyView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -307,7 +310,7 @@ struct MainMenu: View {
     static let sections: [(title: String?, items: [SidebarItem])] = [
         (nil, [.overview]),
         ("Protection", [.scan, .realtime, .cage, .analyze, .privacy, .quarantine]),
-        ("Mac health", [.hardening, .startup, .browsers, .network]),
+        ("Mac health", [.safety, .hardening, .startup, .browsers, .network]),
         ("Intelligence", [.database, .drill]),
     ]
 

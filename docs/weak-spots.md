@@ -52,3 +52,11 @@ For Chrome, Brave, Edge, Vivaldi, Opera, Arc and Chromium, Deadfall lists every 
 - It flags extensions that didn't come from a browser's store: loaded unpacked, forced on by policy, installed by another program, or updating from a server of their own.
 - It also flags "External Extensions" files, which make a browser install an extension on its next start.
 - macOS may keep Deadfall out of some browsers' folders. The page says which, and Full Disk Access lets it in.
+
+## Safety & recovery
+
+Choose a project before opening it in an editor. The review reads selected manifests and settings at the project root, including local AI tool configuration. It reports automatic scripts, broad permissions to review, dependency sources and missing integrity values. It doesn't install anything, evaluate scripts, check advisories or recurse into dependencies. A review item can be legitimate.
+
+The same page keeps an identity recovery checklist for one incident at a time. Use a separate trusted device to revoke sessions. Catch details compare recent catches and sampled network history within two minutes of the incident by executable path. A shared path alone cannot establish that a particular process sent data.
+
+Use **Create snapshot** before changes. Local snapshots require Time Machine support and can be purged. Keep independent offline backups. **Restore a copy** takes a single regular file you select from a backup and a destination folder. It creates a new private subfolder and checks the copy against the source with SHA-256. It never replaces the current document. Confirm the backup date and scan the restored copy before use.

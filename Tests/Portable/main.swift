@@ -21,3 +21,44 @@ precondition(MonitorMode(response: "askThenEnd", learning: false) == .timed)
 precondition(MonitorMode(response: "alert", learning: false) == .alert)
 precondition(MonitorMode(response: nil, learning: false) == .unknown)
 print("Coverage and response mode checks passed.")
+
+let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+let fm = FileManager.default
+try fm.createDirectory(at: root, withIntermediateDirectories: false)
+defer { try? fm.removeItem(at: root) }
+let package = root.appendingPathComponent("package.json")
+let fixture = #"{"scripts":{"prepare":"private contents"},"dependencies":{"dep":"*"}}"#
+try Data(fixture.utf8).write(to: package)
+let report = ProjectReview.review(root)
+precondition(report.checked == 1 && report.warnings.count == 2 && !report.warnings.joined().contains("private contents"))
+precondition(ProjectReview.inspect(".mcp.json", #"{"mcpServers":{"test":{}}}"#).count == 1)
+precondition(ProjectReview.inspect(".vscode/tasks.json", #"{"tasks":[{"runOptions":{"runOn":"folderOpen"}}]}"#).count == 1)
+precondition(ProjectReview.inspect("requirements.txt", "abc==1.0\n# note").isEmpty)
+precondition(!ProjectReview.inspect("requirements.txt", "abc").isEmpty)
+precondition(!ProjectReview.inspect("package.json", "{").isEmpty)
+let link = root.appendingPathComponent(".mcp.json")
+try fm.createSymbolicLink(at: link, withDestinationURL: package)
+precondition(ProjectReview.review(root).checked == 1)
+let read: (URL) -> String? = { try? String(contentsOf: $0, encoding: .utf8) }
+let restored = try RecoveryCopy.restore(package, into: root, hash: read)
+precondition(read(restored) == fixture && read(package) == fixture && restored != package)
+do {
+    _ = try RecoveryCopy.restore(link, into: root, hash: read)
+    fatalError("Restored a link")
+} catch RecoveryCopy.Failure.invalidFile {}
+let before = try fm.contentsOfDirectory(atPath: root.path).sorted()
+do {
+    _ = try RecoveryCopy.restore(package, into: root) { $0 == package ? "A" : "B" }
+    fatalError("Mismatched copy")
+} catch RecoveryCopy.Failure.mismatch {}
+let after = try fm.contentsOfDirectory(atPath: root.path).sorted()
+precondition(before == after)
+let now = Date()
+let matches = ActivityReview.nearby(path: "/app", time: now, signals: [
+    .init(path: "/other", time: now, label: "unrelated"),
+    .init(path: "/app", time: now.addingTimeInterval(121), label: "late"),
+    .init(path: "/app", time: now.addingTimeInterval(-120), label: "matched"),
+    .init(path: "/app", time: now, label: "matched")
+])
+precondition(matches == ["matched"])
+print("Project, recovery and event correlation checks passed.")
