@@ -1,11 +1,11 @@
 name: CI
 
+# Every change runs, docs included: they still get the secret scan and the wiki check, and every commit on main
+# has a CI run for the release workflow to wait for.
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', '.github/ISSUE_TEMPLATE/**']
   pull_request:
-    paths-ignore: ['**.md', '.github/ISSUE_TEMPLATE/**']
   workflow_dispatch:
 
 permissions:
