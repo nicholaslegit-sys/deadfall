@@ -8,19 +8,19 @@
 
 *No trial. No Pro tier. No catch, except the ones it makes.*
 
-[![Threats caught worldwide](https://img.shields.io/endpoint?url=https%3A%2F%2Fnicholaslegit-sys.github.io%2Fdeadfall%2Fbadge.json&style=for-the-badge&labelColor=1B1B1F)](https://nicholaslegit-sys.github.io/deadfall/)
-[![Tripwires sprung worldwide](https://img.shields.io/endpoint?url=https%3A%2F%2Fnicholaslegit-sys.github.io%2Fdeadfall%2Fbadge-tripwires.json&style=for-the-badge&labelColor=1B1B1F)](https://nicholaslegit-sys.github.io/deadfall/)
+[![Threats caught worldwide](https://nicholaslegit-sys.github.io/deadfall/badges/threats.svg)](https://nicholaslegit-sys.github.io/deadfall/)
+[![Tripwires sprung worldwide](https://nicholaslegit-sys.github.io/deadfall/badges/tripwires.svg)](https://nicholaslegit-sys.github.io/deadfall/)
 <br>
-[![Build](https://img.shields.io/github/actions/workflow/status/nicholaslegit-sys/deadfall/ci.yml?branch=main&style=for-the-badge&label=build&labelColor=1B1B1F&logo=githubactions&logoColor=EDEAE2)](https://github.com/nicholaslegit-sys/deadfall/actions/workflows/ci.yml)
-[![CodeQL](https://img.shields.io/github/actions/workflow/status/nicholaslegit-sys/deadfall/codeql.yml?branch=main&style=for-the-badge&label=codeql&labelColor=1B1B1F&logo=github&logoColor=EDEAE2)](https://github.com/nicholaslegit-sys/deadfall/actions/workflows/codeql.yml)
-[![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/nicholaslegit-sys/deadfall?style=for-the-badge&label=openssf%20scorecard&labelColor=1B1B1F)](https://scorecard.dev/viewer/?uri=github.com/nicholaslegit-sys/deadfall)
-[![Latest release](https://img.shields.io/github/v/release/nicholaslegit-sys/deadfall?style=for-the-badge&label=release&labelColor=1B1B1F&color=7A95A3)](https://github.com/nicholaslegit-sys/deadfall/releases/latest)
+[![Build](https://nicholaslegit-sys.github.io/deadfall/badges/build.svg)](https://github.com/nicholaslegit-sys/deadfall/actions/workflows/ci.yml)
+[![CodeQL](https://nicholaslegit-sys.github.io/deadfall/badges/codeql.svg)](https://github.com/nicholaslegit-sys/deadfall/actions/workflows/codeql.yml)
+[![OpenSSF Scorecard](https://nicholaslegit-sys.github.io/deadfall/badges/scorecard.svg)](https://scorecard.dev/viewer/?uri=github.com/nicholaslegit-sys/deadfall)
+[![Latest release](https://nicholaslegit-sys.github.io/deadfall/badges/release.svg)](https://github.com/nicholaslegit-sys/deadfall/releases/latest)
 <br>
-[![macOS 26+, Apple silicon](https://img.shields.io/badge/macOS-26%2B%2C%20Apple%20silicon-7A95A3?style=for-the-badge&logo=apple&logoColor=EDEAE2&labelColor=1B1B1F)](docs/install.md)
-[![Price: $0, forever](https://img.shields.io/badge/price-%240%2C%20forever-7A95A3?style=for-the-badge&labelColor=1B1B1F)](#no-catch)
-[![Telemetry: off unless you turn it on](https://img.shields.io/badge/telemetry-off%20unless%20you%20turn%20it%20on-7A95A3?style=for-the-badge&labelColor=1B1B1F)](docs/privacy.md)
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-7A95A3?style=for-the-badge&labelColor=1B1B1F)](LICENSE)
-[![Bug bounty: Hall of Fame](https://img.shields.io/badge/bug%20bounty-hall%20of%20fame-B23A2E?style=for-the-badge&labelColor=1B1B1F)](SECURITY.md)
+[![macOS 26+, Apple silicon](https://nicholaslegit-sys.github.io/deadfall/badges/macos.svg)](docs/install.md)
+[![Price: $0, forever](https://nicholaslegit-sys.github.io/deadfall/badges/price.svg)](#no-catch)
+[![Telemetry: off unless you turn it on](https://nicholaslegit-sys.github.io/deadfall/badges/telemetry.svg)](docs/privacy.md)
+[![License: GPL-3.0](https://nicholaslegit-sys.github.io/deadfall/badges/license.svg)](LICENSE)
+[![Bug bounty: Hall of Fame](https://nicholaslegit-sys.github.io/deadfall/badges/bounty.svg)](SECURITY.md)
 
 **[Install](#install)** · **[How a catch goes](#how-a-catch-goes)** · **[Docs](#whats-inside)** · **[Threat map](https://nicholaslegit-sys.github.io/deadfall/)** · **[Bug bounty](SECURITY.md)**
 

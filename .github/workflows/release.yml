@@ -204,6 +204,7 @@ jobs:
       # Lets anyone check a download came from this workflow: gh attestation verify <file> --repo <owner>/deadfall
       # Free on public repositories; private ones need GitHub Enterprise Cloud.
       - name: Attest build provenance
+        id: attest
         if: needs.plan.outputs.mode == 'publish' && !github.event.repository.private
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -211,17 +212,21 @@ jobs:
             out/Deadfall-*.pkg
             out/Deadfall-*.zip
 
-      # A draft first, checked, then published: publishing creates the tag on this commit.
+      # A draft first, checked, then published: publishing creates the tag on this commit. The attestation goes along as
+      # Deadfall-<version>.sigstore.json, for checking offline (gh attestation verify --bundle) and for OpenSSF Scorecard.
       - name: Draft, check, then publish or throw away
         env:              # the write token goes only to this step, not to the actions above
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
         run: |
           tag="v$V"; [ "$MODE" = publish ] || tag="rehearsal-$GITHUB_RUN_ID"
+          signed=()
+          if [ -n "$BUNDLE" ]; then cp "$BUNDLE" "out/Deadfall-$V.sigstore.json" && signed=("out/Deadfall-$V.sigstore.json"); fi
           # A draft left by a failed run; never a published release
           [ "$(gh release view "$tag" --json isDraft -q .isDraft 2>/dev/null)" != true ] || gh release delete "$tag" --yes
           gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Deadfall $V" --notes-file notes.md \
-            "out/Deadfall-$V.pkg" "out/Deadfall-$V.zip" "out/Deadfall-$V.cdhash" out/SHA256SUMS.txt
+            "out/Deadfall-$V.pkg" "out/Deadfall-$V.zip" "out/Deadfall-$V.cdhash" out/SHA256SUMS.txt "${signed[@]}"
           mkdir back && gh release download "$tag" --dir back
           (cd back && shasum -a 256 -c SHA256SUMS.txt)
           test "$(gh release view "$tag" --json body -q .body)" = "$(cat notes.md)"

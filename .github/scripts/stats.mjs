@@ -1,8 +1,8 @@
-// Turns the collector's numbers into the threat map's data and the README badge, and opens an issue per new crash.
-//   node .github/scripts/stats.mjs site <out-dir>   copy site/ to <out-dir> with fresh data/stats.json and badge.json
+// Turns the collector's numbers into the threat map's data and the README's badges, and opens an issue per new crash.
+//   node .github/scripts/stats.mjs site <out-dir>   copy site/ to <out-dir> with fresh data/stats.json and badges/*.svg
 //   node .github/scripts/stats.mjs issues           open GitHub issues for crash signatures that don't have one
 //   node .github/scripts/stats.mjs --selftest
-// Needs COLLECTOR_URL; issues also needs GH_TOKEN and GH_REPO. Everything from the collector is untrusted input.
+// Needs COLLECTOR_URL, GH_TOKEN and GH_REPO. Everything from the collector is untrusted input.
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,8 +30,85 @@ export function checkStats(s) {
   return s;
 }
 
-export function badge(total, label = "threats caught worldwide") {
-  return { schemaVersion: 1, label, message: total.toLocaleString("en-US"), color: "B23A2E", cacheSeconds: 3600 };
+// --- README badges, printed like the Linocut theme -------------------------------------------------------------------
+// An ink label and a paper value, a slate block printed off register behind, edges cut by the map's own "cut" filter,
+// and gouges carved along the top like the streaks in the icon's sky. Rust only when something snaps: a tripwire, or a
+// check failing on main.
+const INK = "#1B1B1F", PAPER = "#EDEAE2", SLATE = "#7A95A3", RUST = "#B23A2E", BH = 26, OFF = 3, PAD = 10;
+// Helvetica Bold's advance widths per 1000 em: close enough to the system's heavy sans that textLength only nudges it.
+const ADV = { " ": 278, "!": 333, "$": 556, "%": 889, "+": 584, ",": 278, "-": 333, ".": 278, "/": 278, ":": 333 };
+for (const c of "0123456789") ADV[c] = 556;
+[..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].forEach((c, i) => { ADV[c] = [722,722,722,722,667,611,778,722,278,556,722,611,833,722,778,667,778,722,667,611,722,667,944,667,667,611][i]; });
+[..."abcdefghijklmnopqrstuvwxyz"].forEach((c, i) => { ADV[c] = [556,611,556,611,556,333,611,611,278,278,556,278,889,611,611,611,611,389,556,333,611,556,778,556,556,500][i]; });
+const textWidth = (s, size, track = 0) => [...s].reduce((a, c) => a + (ADV[c] ?? 600), 0) * size / 1000 + track * s.length;
+const xml = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+export function badgeSvg({ label, value, tone = "plain", mark = false }) {
+  const L = label.toUpperCase(), ls = 10, vs = 12.5, track = 0.9, markW = mark ? 18 : 0;
+  const lw = Math.round(PAD + markW + textWidth(L, ls, track) + PAD), vw = Math.round(PAD + textWidth(value, vs) + PAD), w = lw + vw;
+  const alarm = tone === "alarm";
+  // Seeded by the label, so a badge keeps its marks from one rebuild to the next.
+  let h = 2166136261;
+  for (const c of label) h = Math.imul(h ^ c.charCodeAt(0), 16777619);
+  const r = () => (h = Math.imul(h ^ (h >>> 15), 2246822507) >>> 0) / 2 ** 32;
+  const gouges = Array.from({ length: 2 + Math.floor(r() * 2) }, () => {
+    const len = 6 + r() * Math.min(26, lw / 3), x = 4 + r() * (lw - len - 8), y = 3.4 + r() * 1.2, half = (len / 2).toFixed(1);
+    return `<path d="M${x.toFixed(1)} ${y.toFixed(1)}q${half} -${(.6 + r() * .5).toFixed(1)} ${len.toFixed(1)} 0q-${half} ${(.4 + r() * .3).toFixed(1)} -${len.toFixed(1)} 0z"/>`;
+  }).join("");
+  // The figure-4 trigger from the icon: the post, the bait stick, and the diagonal that holds up the stone.
+  const m = PAD - 1, mid = BH / 2;
+  const figure4 = mark ? `<g stroke="${PAPER}" stroke-width="1.7" stroke-linecap="square" fill="none"><path d="M${m + 6.5} ${mid - 5}V${mid + 6}"/><path d="M${m} ${mid + 2}H${m + 12}"/><path d="M${m + .5} ${mid + 2}L${m + 9.5} ${mid - 6}"/></g>` : "";
+  const said = `${xml(label)}: ${xml(value)}`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${w + OFF + 2}" height="${BH + OFF + 2}" viewBox="-1 -1 ${w + OFF + 2} ${BH + OFF + 2}" role="img" aria-label="${said}"><title>${said}</title>
+<defs><filter id="cut" x="-5%" y="-20%" width="110%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="0.11" numOctaves="2" seed="3" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="2" xChannelSelector="R" yChannelSelector="G"/></filter>
+<filter id="ink" x="-2%" y="-10%" width="104%" height="120%"><feTurbulence type="fractalNoise" baseFrequency="0.6" numOctaves="1" seed="9" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="0.7" xChannelSelector="R" yChannelSelector="G"/></filter></defs>
+<g filter="url(#cut)"><rect x="${OFF}" y="${OFF}" width="${w}" height="${BH}" fill="${SLATE}"/><rect width="${w}" height="${BH}" fill="${alarm ? RUST : PAPER}"/><rect width="${lw}" height="${BH}" fill="${INK}"/><rect x="1" y="1" width="${w - 2}" height="${BH - 2}" fill="none" stroke="${INK}" stroke-width="2"/><g fill="${PAPER}">${gouges}</g>${figure4}</g>
+<g filter="url(#ink)" font-family="system-ui,-apple-system,'Helvetica Neue',Arial,sans-serif" font-weight="800"><text x="${PAD + markW}" y="${mid + 3.6}" font-size="${ls}" letter-spacing="${track}" fill="${PAPER}" textLength="${(textWidth(L, ls, track) - track).toFixed(1)}" lengthAdjust="spacingAndGlyphs">${xml(L)}</text><text x="${lw + PAD}" y="${mid + 4.4}" font-size="${vs}" fill="${alarm ? PAPER : INK}" textLength="${textWidth(value, vs).toFixed(1)}" lengthAdjust="spacingAndGlyphs">${xml(value)}</text></g></svg>\n`;
+}
+
+// Every badge in the README, by file name. `live` is what liveBadges() read: build, codeql, scorecard and release.
+export function badges(stats, live) {
+  const count = (n) => n.toLocaleString("en-US");
+  return {
+    threats: { label: "threats caught worldwide", value: count(stats.total), mark: true },
+    tripwires: { label: "tripwires sprung worldwide", value: count(stats.tripwires.total), mark: true, tone: "alarm" },
+    build: { label: "build", ...live.build },
+    codeql: { label: "codeql", ...live.codeql },
+    scorecard: { label: "openssf scorecard", ...live.scorecard },
+    release: { label: "release", ...live.release },
+    macos: { label: "macOS", value: "26+, Apple silicon" },
+    price: { label: "price", value: "$0, forever" },
+    telemetry: { label: "telemetry", value: "off unless you turn it on" },
+    license: { label: "license", value: "GPL-3.0" },
+    bounty: { label: "bug bounty", value: "hall of fame" },
+  };
+}
+
+// Main's checks, the latest release and the Scorecard score. One that can't be read says "unknown" rather than stop the map.
+async function liveBadges(repo) {
+  const read = async (what, f) => {
+    try { return await f(); } catch (e) { console.log(`::warning::The ${what} badge says unknown: ${e.message}`); return { value: "unknown" }; }
+  };
+  const checks = (file) => read(file, async () => {
+    // Pushes only: a fork's pull request from a branch it called main must not paint main's badge.
+    const { workflow_runs: runs } = await github("GET", `/repos/${repo}/actions/workflows/${file}/runs?branch=main&event=push&status=completed&per_page=10`);
+    const last = runs.find((run) => !["cancelled", "skipped"].includes(run.conclusion)) ?? fail("no finished run on main");
+    return last.conclusion === "success" ? { value: "passing" } : { value: "failing", tone: "alarm" };
+  });
+  return {
+    build: await checks("ci.yml"),
+    codeql: await checks("codeql.yml"),
+    release: await read("release", async () => {
+      const { tag_name: tag } = await github("GET", `/repos/${repo}/releases/latest`);
+      return /^v\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(tag) ? { value: tag } : fail("odd tag");
+    }),
+    scorecard: await read("scorecard", async () => {
+      const res = await fetch(`https://api.securityscorecards.dev/projects/github.com/${repo}`, { signal: AbortSignal.timeout(20_000) });
+      if (!res.ok) fail(`HTTP ${res.status}`);
+      const { score } = await res.json();
+      return typeof score === "number" && score >= 0 && score <= 10 ? { value: score.toFixed(1) } : fail("odd score");
+    }),
+  };
 }
 
 async function get(path) {
@@ -41,13 +118,13 @@ async function get(path) {
   return res.json();
 }
 
-function writeSite(stats, out) {
+function writeSite(stats, out, live) {
   rmSync(out, { recursive: true, force: true });
   cpSync("site", out, { recursive: true, filter: (src) => !/(^|\/)site\/tools(\/|$)/.test(src) });
   mkdirSync(join(out, "data"), { recursive: true });
   writeFileSync(join(out, "data", "stats.json"), JSON.stringify(stats));
-  writeFileSync(join(out, "badge.json"), JSON.stringify(badge(stats.total)));
-  writeFileSync(join(out, "badge-tripwires.json"), JSON.stringify(badge(stats.tripwires.total, "tripwires sprung worldwide")));
+  mkdirSync(join(out, "badges"), { recursive: true });
+  for (const [name, b] of Object.entries(badges(stats, live))) writeFileSync(join(out, "badges", `${name}.svg`), badgeSvg(b));
 }
 
 // A fence longer than any run of backticks in the report, so its text can't break out into Markdown.
@@ -95,9 +172,13 @@ async function github(method, path, body) {
   return res.status === 204 ? null : res.json();
 }
 
-async function openIssues() {
+function repoName() {
   const repo = process.env.GH_REPO ?? fail("GH_REPO is not set");
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) fail("GH_REPO is malformed");
+  return /^[\w.-]+\/[\w.-]+$/.test(repo) ? repo : fail("GH_REPO is malformed");
+}
+
+async function openIssues() {
+  const repo = repoName();
   const { crashes } = await get("/v1/crashes");
   const valid = crashes.filter(crashOk);
   await github("POST", `/repos/${repo}/labels`, { name: "crash", color: "B23A2E", description: "Reported by Deadfall's opt-in crash reports" });
@@ -152,11 +233,16 @@ function selftest() {
     check(!crashOk(bad), `skips a crash with ${what}`);
 
   const out = mkdtempSync(join(tmpdir(), "deadfall-site-"));
-  writeSite(good, out);
-  const b = JSON.parse(readFileSync(join(out, "badge.json"), "utf8"));
-  check(b.schemaVersion === 1 && b.message === "1,234,567" && b.label === "threats caught worldwide", `badge is a valid shields endpoint (${JSON.stringify(b)})`);
-  const tb = JSON.parse(readFileSync(join(out, "badge-tripwires.json"), "utf8"));
-  check(tb.schemaVersion === 1 && tb.message === "4,321" && tb.label === "tripwires sprung worldwide", `tripwire badge is a valid shields endpoint (${JSON.stringify(tb)})`);
+  writeSite(good, out, { build: { value: "passing" }, codeql: { value: "failing", tone: "alarm" }, scorecard: { value: "6.1" }, release: { value: "v0.9.1" } });
+  const svg = (name) => readFileSync(join(out, "badges", `${name}.svg`), "utf8");
+  check(Object.keys(badges(good, {})).every((name) => /^<svg [^]*<\/svg>\n$/.test(svg(name))), "every README badge is written");
+  check(svg("threats").includes(">1,234,567</text>") && svg("tripwires").includes(">4,321</text>"), "the counters show the fresh totals");
+  check(svg("tripwires").includes(`fill="${RUST}"`) && svg("codeql").includes(`fill="${RUST}"`) && !svg("build").includes(RUST), "rust only for tripwires and a failing check");
+  check(svg("threats") === badgeSvg(badges(good, {}).threats), "a badge keeps its carving from one rebuild to the next");
+  const evil = badgeSvg({ label: `a"<b>`, value: "</text><script>x</script>&" });
+  check(!evil.includes("<b>") && !evil.includes("<script") && !evil.includes(`a"`) && !/&(?!#\d+;)/.test(evil), "badge text is escaped");
+  const width = (s) => Number(s.match(/width="(\d+)"/)[1]);
+  check(width(badgeSvg({ label: "x", value: "off unless you turn it on" })) > width(badgeSvg({ label: "x", value: "on" })) + 100, "a badge grows with its text");
   check(JSON.parse(readFileSync(join(out, "data", "stats.json"), "utf8")).total === 1234567, "site gets the fresh stats");
   let tools = true; try { readFileSync(join(out, "tools", "check-site.mjs")); } catch { tools = false; }
   check(!tools, "site tools aren't published");
@@ -176,6 +262,6 @@ function selftest() {
 
 const [mode, out] = process.argv.slice(2);
 if (mode === "--selftest") selftest();
-else if (mode === "site" && out) writeSite(checkStats(await get("/v1/stats")), out);
+else if (mode === "site" && out) writeSite(checkStats(await get("/v1/stats")), out, await liveBadges(repoName()));
 else if (mode === "issues") await openIssues();
 else { console.error("usage: stats.mjs site <out-dir> | issues | --selftest"); process.exit(2); }
