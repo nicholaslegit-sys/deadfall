@@ -18,6 +18,8 @@ build/Deadfall.app/Contents/Resources/deadfalld --selftest
 build/Deadfall.app/Contents/MacOS/Deadfall --selftest
 ```
 
+New behaviour comes with a check that fails without it: in the app's or the helper's self-test, or in [Tests/Portable](Tests/Portable/main.swift) if it builds without macOS. A new parser of outside text also goes into [Tests/Fuzz](Tests/Fuzz/main.swift). The build stays free of compiler warnings.
+
 A rule that's meant to stop short of something says so in a `// Limit:` comment beside it, with what it doesn't cover.
 
 Docs live in [docs/](docs/). The wiki is built from them, so change them there.
