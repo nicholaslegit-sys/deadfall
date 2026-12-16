@@ -82,3 +82,19 @@ enum MonitorMode: Equatable {
         }
     }
 }
+
+/// Aggregate drill measurements only. Never store names, sample contents or network activity.
+struct DrillMetrics: Codable, Equatable {
+    let detected, blocked, missed, skipped: Int
+    var attempted: Int { detected + blocked + missed }
+    var observedPercent: Int? {
+        attempted > 0 ? Int((Double(detected + blocked) * 100 / Double(attempted)).rounded()) : nil
+    }
+
+    /// Nearest-rank percentile across successful synthetic containment measurements.
+    static func milliseconds(_ samples: [Int], percentile: Int) -> Int? {
+        let valid = samples.filter { $0 >= 0 }.sorted()
+        guard !valid.isEmpty, (1...100).contains(percentile) else { return nil }
+        return valid[(valid.count * percentile - 1) / 100]
+    }
+}

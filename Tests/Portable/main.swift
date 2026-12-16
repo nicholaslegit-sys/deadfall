@@ -69,3 +69,18 @@ for invalid in ["", "localhost", "203.0.113.1/24", "example.org", "127.0.0.1\u{0
     precondition(FilterPolicy.address(invalid) == nil)
 }
 print("IP policy checks passed.")
+let stats = DrillMetrics(detected: 2, blocked: 1, missed: 1, skipped: 10)
+precondition(stats.attempted == 4 && stats.observedPercent == 75)
+precondition(DrillMetrics(detected: 0, blocked: 0, missed: 0, skipped: 14).observedPercent == nil)
+precondition(DrillMetrics.milliseconds([], percentile: 99) == nil)
+precondition(DrillMetrics.milliseconds([-1, 3, 1, 2], percentile: 50) == 2)
+precondition(DrillMetrics.milliseconds(Array(1...100), percentile: 95) == 95)
+precondition(DrillMetrics.milliseconds(Array(1...100), percentile: 99) == 99)
+print("Drill metrics checks passed.")
+let checksum = String(repeating: "ab", count: 32)
+let attestation = #"[{"verificationResult":{"statement":{"subject":[{"name":"out/Deadfall-1.2.3.pkg","digest":{"sha256":"\#(checksum)"}}]}}}]"#
+precondition(ReleasePolicy.matches(attestation, name: "Deadfall-1.2.3.pkg", sha256: checksum))
+precondition(!ReleasePolicy.matches(attestation, name: "Deadfall-1.2.4.pkg", sha256: checksum))
+precondition(!ReleasePolicy.matches(attestation, name: "Deadfall-1.2.3.pkg", sha256: String(repeating: "b", count: 64)))
+precondition(!ReleasePolicy.matches("[]", name: "Deadfall-1.2.3.pkg", sha256: checksum))
+print("Verified package binding checks passed.")

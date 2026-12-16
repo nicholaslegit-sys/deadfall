@@ -413,7 +413,24 @@ struct MenuRow: View {
 extension Protection {
     /// How the menu, the menu bar and the overview mark protection at a glance.
     var glance: (symbol: String, tone: Tone) {
-        !open.isEmpty ? ("exclamationmark.shield.fill", .alarm) : state == .on ? ("checkmark.shield.fill", .ink) : ("shield.slash.fill", .calm)
+        if !open.isEmpty || (state == .on && (warning != nil || monitorMode == .unknown)) {
+            return ("exclamationmark.shield.fill", .alarm)
+        }
+        guard state == .on else { return ("shield.slash.fill", .calm) }
+        return (monitorMode == .learning || monitorMode == .alert ? "bell.fill" : "checkmark.shield.fill", .ink)
+    }
+
+    var shortStatus: String {
+        switch state {
+        case .off: return "Protection off"
+        case .starting: return "Starting…"
+        case .failed: return "Helper stopped"
+        case .needsAccess: return "Access required"
+        case .on:
+            if warning != nil || monitorMode == .unknown { return "Needs attention" }
+            if monitorMode == .learning { return "Learning mode" }
+            return monitorMode == .alert ? "Alerts only" : "Monitoring"
+        }
     }
 }
 
@@ -429,10 +446,10 @@ struct StatusCard: View {
             HStack(spacing: 10) {
                 IconTile(symbol: p.glance.symbol, tone: p.glance.tone, size: 30)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(p.open.first?.waiting(short: true) ?? (p.state == .on ? "Protected" : "Protection off"))
+                    Text(p.open.first?.waiting(short: true) ?? p.shortStatus)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(p.glance.tone == .alarm ? Palette.rust : Palette.ink)
-                    Text(!p.open.isEmpty ? "Review now" : p.state == .on ? "Tripwire armed" : "Turn on")
+                    Text(!p.open.isEmpty ? "Review now" : p.state == .on ? p.monitorMode.label : "Check setup")
                         .font(.system(size: 12)).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -457,9 +474,9 @@ struct MenuBarPanel: View {
             HStack(spacing: 12) {
                 IconTile(symbol: p.glance.symbol, tone: p.glance.tone, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(p.open.first?.waiting() ?? (p.state == .on ? "Protected" : "Protection off"))
+                    Text(p.open.first?.waiting() ?? p.shortStatus)
                         .font(.display(17)).offRegister(1.5)
-                    Text(p.open.first?.title ?? (p.state == .on ? "\(p.activeDecoys.count) snares set, nothing touched" : "Scans still work"))
+                    Text(p.open.first?.title ?? (p.state == .on ? (p.warning ?? p.monitorMode.detail) : "Check real-time protection"))
                         .font(.callout).foregroundStyle(p.open.isEmpty ? Color.secondary : Palette.rust).lineLimit(2)
                 }
             }

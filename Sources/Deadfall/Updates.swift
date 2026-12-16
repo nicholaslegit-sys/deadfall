@@ -168,7 +168,7 @@ final class Updates {
         ]
         if let team {
             // Authenticate the root-owned copy, after the digest check. Only the leaf certificate counts.
-            guard team.range(of: #"^[A-Z0-9]{10}$"#, options: .regularExpression) != nil else { return ["exit 1"] }
+            guard team.utf8.count == 10, team.range(of: #"^[A-Z0-9]{10}$"#, options: .regularExpression) != nil else { return ["exit 1"] }
             lines += [
                 "SIGNATURE=$(LC_ALL=C /usr/sbin/pkgutil --check-signature \"$D/u.pkg\") || { /bin/rm -rf \"$D\"; exit 1; }",
                 "printf '%s\\n' \"$SIGNATURE\" | /usr/bin/grep -Eq '^[[:space:]]*1\\. Developer ID Installer: .+ \\(\(team)\\)$' || { /bin/rm -rf \"$D\"; echo 'Unexpected installer publisher.' >&2; exit 1; }",
@@ -198,9 +198,11 @@ final class Updates {
                 guard FileManager.default.isExecutableFile(atPath: gh) else {
                     throw Problem(errorDescription: "Install the GitHub CLI with Homebrew to verify updates on this ad-hoc build, or verify the package manually using the install guide.")
                 }
-                let provenance = await shAsync(gh, ["attestation", "verify", file.path, "--repo", "nicholaslegit-sys/deadfall",
+                let provenance = await shAsync(gh, ["attestation", "verify", file.path, "--format", "json", "--repo", "nicholaslegit-sys/deadfall",
                     "--signer-workflow", "nicholaslegit-sys/deadfall/.github/workflows/release.yml", "--source-ref", "refs/heads/main"])
-                guard provenance.ok, sha256(of: file) == sha else {
+                guard provenance.ok,
+                      ReleasePolicy.matches(provenance.out, name: "Deadfall-\(l.version).pkg", sha256: sha),
+                      sha256(of: file) == sha else {
                     throw Problem(errorDescription: "GitHub build provenance could not be verified. Check GitHub CLI authentication and the release. Nothing was installed.")
                 }
             default: throw Problem(errorDescription: "Deadfall's signature could not be verified. Nothing was installed.")

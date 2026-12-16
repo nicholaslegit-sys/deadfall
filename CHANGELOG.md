@@ -19,6 +19,7 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 
 ![Added](https://img.shields.io/badge/ADDED-2F7D4F?style=flat-square)
 
+- ✚ Fire drill separates detections, macOS blocks, misses and skipped checks, with local timing percentiles across successful uploader tests.
 - ✚ Optional signed builds can include custom-file authorization, an outbound IP filter and an offline virtual Mac. See the native build guide for prerequisites and limits.
 - ✚ Safety & recovery checks developer and AI project settings, tracks identity recovery, requests Time Machine snapshots and restores verified copies. Catch details show nearby events and connections for the same executable path.
 
