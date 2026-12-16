@@ -130,6 +130,7 @@ struct Tripwire: Codable, Equatable {
     var customGuards: [GuardedFile] = []
     var guardApps: [String: [TrustedApp]] = [:]     // apps added to a custom guard, pinned when added
     var trusted: [TrustedApp] = []
+    var preventCustomReads: Bool?
     var response = Response.ask
     var endAfterMinutes = 10
     var learnUntil: Date?
@@ -213,6 +214,11 @@ struct Tripwire: Codable, Equatable {
             arg["apps"] = g.custom ? (guardApps[g.id] ?? []).map(\.arg)
                 : g.apps.compactMap { app in pins[app].map { TrustedApp(path: app, team: $0).arg } }
             a += ["--guard", json(arg)]
+            #if DEADFALL_ES
+            if preventCustomReads == true, g.custom, let path = arg["root"] as? String, !path.hasSuffix("/") {
+                a += ["--prevent", path]
+            }
+            #endif
         }
         for t in trusted { a += ["--trust", json(t.arg)] }
         for c in approved ?? [] { a += ["--approve", c] }

@@ -97,6 +97,12 @@ private struct TripwireSettings: View {
             ApplyBanner()
 
             Section {
+                #if DEADFALL_ES
+                Toggle("Deny unapproved opens of my custom guarded files", isOn: Binding(
+                    get: { p.tripwire.preventCustomReads == true }, set: { p.tripwire.preventCustomReads = $0 }).locked())
+                Text("Experimental. Applies to your own regular files and non-platform programs running as you. Excludes folders, learning and alert-only modes. An approved helper is required. Apply to change.")
+                    .font(.callout).foregroundStyle(.secondary)
+                #endif
                 Picker("When something trips", selection: $p.tripwire.response) {
                     ForEach(Tripwire.Response.allCases) { Text($0.title).tag($0) }
                 }

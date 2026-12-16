@@ -84,6 +84,9 @@ struct NetworkView: View {
                         (programs.count == 1 ? "One program is connected to the internet." : "\(spelled(programs.count)) programs are connected to the internet."),
                      subtitle: "Live connections from programs running as you, checked every 15 seconds. macOS's own services and connections inside this Mac aren't shown.") {
                     picker
+                    #if DEADFALL_FILTER
+                    NetworkGuardView()
+                    #endif
                     Ledger {
                         ForEach(programs, id: \.key) { owner, conns in
                             let ports = Set(conns.map(\.port)).sorted { (Int($0) ?? 0) < (Int($1) ?? 0) }

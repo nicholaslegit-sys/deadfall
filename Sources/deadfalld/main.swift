@@ -88,6 +88,7 @@ struct Config {
     var app = ""                        // Deadfall.app, which the helper reopens and keeps others from changing
     var decoys = Set<String>()
     var guards: [Guard] = []
+    var prevent = Set<String>()
     var trusted: [Allow] = []           // apps the user trusts to read decoys and guarded files, such as backup tools
     var approved = Set<String>()        // code hashes of downloaded programs you let run (the first-run check)
     var response = "freeze"             // what a freezing rule does: freeze, end, or alert
@@ -107,6 +108,7 @@ struct Config {
             case "--bundle": bundle = value; i += 1
             case "--app": app = value; i += 1
             case "--decoy": decoys.insert(value); i += 1
+            case "--prevent": prevent.insert(value); i += 1
             case "--guard":
                 let d = jsonArg(value)
                 if let root = d["root"] as? String, !root.isEmpty {
@@ -1859,10 +1861,10 @@ func privatize(_ path: String, uid: uid_t) {
 
 /// Why Deadfall can't do its job right now, for the app to show: the catch log can't be written, or events were dropped.
 let problemLock = NSLock()
-var recordProblem = "", streamProblem = ""
+var recordProblem = "", streamProblem = "", preventionProblem = ""
 func problems() -> String? {
     problemLock.lock(); defer { problemLock.unlock() }
-    let p = [recordProblem, streamProblem].filter { !$0.isEmpty }.joined(separator: " ")
+    let p = [recordProblem, streamProblem, preventionProblem].filter { !$0.isEmpty }.joined(separator: " ")
     return p.isEmpty ? nil : p
 }
 
@@ -2424,6 +2426,12 @@ func run(_ cfg: Config) -> Never {
     let archives = ((try? FileManager.default.contentsOfDirectory(atPath: supportDir)) ?? []).filter { $0.hasPrefix("incidents-") }.map { supportDir + "/" + $0 }
     for f in [incidentsPath, rootSettingsPath, "/Library/Logs/deadfalld.log"] + archives { privatize(f, uid: cfg.uid) }
 
+    #if DEADFALL_ES
+    let issue = NativeAccess.start(cfg)
+    problemLock.withLock { preventionProblem = issue }
+    #else
+    if !cfg.prevent.isEmpty { preventionProblem = "This helper has no native access authorization. Monitoring continues." }
+    #endif
     let es = Process()
     es.executableURL = URL(fileURLWithPath: "/usr/bin/eslogger")
     es.arguments = watchedEvents
@@ -2437,7 +2445,7 @@ func run(_ cfg: Config) -> Never {
     DispatchQueue.global().async {
         errText = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     }
-    DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if es.isRunning { writeStatus("running", appProblem(cfg) ?? "") } }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if es.isRunning { writeStatus("running", problems() ?? appProblem(cfg) ?? "") } }
 
     // A heartbeat: the app counts protection as on only while this is fresh, so a helper that was killed, paused or
     // booted out can't leave "running" behind. It also wakes eslogger if something paused it, which blinds Deadfall silently,

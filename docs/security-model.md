@@ -53,6 +53,10 @@ Turning on or applying writes the settings to `/Library/Application Support/Dead
 
 Settings › Ask for Touch ID to change settings. While it's on, every control that changes a setting is locked until you unlock it with Touch ID, or your password on a Mac without it. It stays open for two minutes of use and closes when you switch to another app. Trusting an app and letting a frozen program continue always ask, lock or not.
 
+## Optional components for testing
+
+See [experimental macOS builds](native.md) for the separately signed Endpoint Security client, network extension and disposable virtual Mac. The limitations below describe the default build.
+
 ## What it can't do yet
 
 - It still acts a moment after the fact. Whatever a program sends between touching the bait and being frozen is gone. The fire drill measures that gap on your Mac. Freezing the whole family and locking what it packed narrow the gap. Closing it takes Endpoint Security AUTH events or a network filter extension, and both need Apple's paid developer program and Apple's approval.

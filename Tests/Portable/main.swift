@@ -62,3 +62,10 @@ let matches = ActivityReview.nearby(path: "/app", time: now, signals: [
 ])
 precondition(matches == ["matched"])
 print("Project, recovery and event correlation checks passed.")
+precondition(FilterPolicy.address("203.0.113.10") == "203.0.113.10")
+precondition(FilterPolicy.address("2001:0db8::1") == "2001:db8::1")
+precondition(FilterPolicy.address("::ffff:203.0.113.10") == "203.0.113.10")
+for invalid in ["", "localhost", "203.0.113.1/24", "example.org", "127.0.0.1\u{0}x", "1.2.3.999"] {
+    precondition(FilterPolicy.address(invalid) == nil)
+}
+print("IP policy checks passed.")

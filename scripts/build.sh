@@ -8,7 +8,23 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-swift build -c release
+FLAGS=()
+FEATURES=()
+for name in ES FILTER VM; do
+  key="DEADFALL_$name"
+  if [[ "${!key:-0}" == 1 ]]; then
+    FEATURES+=("$name")
+    FLAGS+=(-Xswiftc "-DDEADFALL_$name")
+  fi
+done
+if [ "${#FEATURES[@]}" -gt 0 ]; then
+  [[ "${DEADFALL_SIGN_IDENTITY:-}" == "Developer ID Application: "* ]] || { echo "Native builds require Developer ID signing." >&2; exit 1; }
+fi
+if [[ "${DEADFALL_FILTER:-0}" == 1 ]]; then
+  : "${DEADFALL_HOST_PROFILE:?Missing host provisioning profile}"
+  : "${DEADFALL_FILTER_PROFILE:?Missing network extension provisioning profile}"
+fi
+swift build -c release ${FLAGS[@]+"${FLAGS[@]}"}
 BIN=$(swift build -c release --show-bin-path)
 
 APP=build/Deadfall.app
@@ -24,14 +40,35 @@ cp CHANGELOG.md "$APP/Contents/Resources/CHANGELOG.md"      # What's new, after 
 
 IDENTITY="${DEADFALL_SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk '/Apple Development/{print $2; exit}')}"
 IDENTITY="${IDENTITY:--}"
+HOST=()
+HELPER=()
+if [ "${#FEATURES[@]}" -gt 0 ]; then
+  /usr/bin/python3 Native/configure.py "$APP" "$IDENTITY" "${FEATURES[@]}"
+fi
+if [[ "${DEADFALL_ES:-0}" == 1 ]]; then
+  HELPER=(--entitlements build/helper.entitlements)
+fi
+if [[ "${DEADFALL_FILTER:-0}" == 1 ]]; then
+  EXT="$APP/Contents/Library/SystemExtensions/local.deadfall.app.filter.systemextension"
+  mkdir -p "$EXT/Contents/MacOS"
+  cp "$DEADFALL_HOST_PROFILE" "$APP/Contents/embedded.provisionprofile"
+  cp "$DEADFALL_FILTER_PROFILE" "$EXT/Contents/embedded.provisionprofile"
+  xcrun swiftc -swift-version 5 -O -target arm64-apple-macosx26.0 -framework NetworkExtension \
+    Native/Filter/main.swift Sources/Deadfall/FilterPolicy.swift -o "$EXT/Contents/MacOS/DeadfallFilter"
+  codesign --force --options runtime --entitlements build/filter.entitlements --sign "$IDENTITY" "$EXT"
+  codesign --verify --strict "$EXT"
+fi
+if [[ "${DEADFALL_VM:-0}" == 1 || "${DEADFALL_FILTER:-0}" == 1 ]]; then
+  HOST=(--entitlements build/host.entitlements)
+fi
 # Hardened runtime blocks DYLD_* injection and unsigned libraries, which matters most for the root helper.
 # The helper's identifier is what the installer pins together with the team ID.
-codesign --force --options runtime --identifier local.deadfall.daemon --sign "$IDENTITY" "$APP/Contents/Resources/deadfalld"
+codesign --force --options runtime --identifier local.deadfall.daemon ${HELPER[@]+"${HELPER[@]}"} --sign "$IDENTITY" "$APP/Contents/Resources/deadfalld"
 # Notarization requires every executable to carry the distribution signature.
 DRILL_ID=-
 if [[ "$IDENTITY" = "Developer ID Application:"* ]]; then DRILL_ID="$IDENTITY"; fi
 codesign --force --options runtime --sign "$DRILL_ID" --identifier local.deadfall.drill "$APP/Contents/Resources/deadfall-drill"
-codesign --force --options runtime --sign "$IDENTITY" "$APP"
+codesign --force --options runtime ${HOST[@]+"${HOST[@]}"} --sign "$IDENTITY" "$APP"
 codesign --verify --strict "$APP"
 # Neither may carry an entitlement that lets another program attach to it or load code into it.
 for f in "$APP" "$APP/Contents/Resources/deadfalld"; do

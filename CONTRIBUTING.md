@@ -22,6 +22,8 @@ A rule that's meant to stop short of something says so in a `// Limit:` comment 
 
 Docs live in [docs/](docs/). The wiki is built from them, so change them there.
 
+Run bash scripts/test-portable.sh on Linux or macOS with Swift 6 and Python 3 for coverage, project review, recovery, activity, IP policy and signing metadata checks. See [native testing](docs/native.md) for the additional Mac-only checks.
+
 ## Changelog
 
 A change people install (anything in `Sources/`, `Resources/`, `scripts/` or `install.sh`) needs a line in [CHANGELOG.md](CHANGELOG.md) under `## Unreleased`. Put it below its kind's badge and start it with its icon, the way the lines already there do; the file's top comment shows each badge and icon. Add the badge if the section doesn't have it yet. `node .github/scripts/changelog.mjs check` says what's wrong, if anything.
