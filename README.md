@@ -70,7 +70,15 @@ Macs that share their counts feed the **[threat map](https://nicholaslegit-sys.g
 
 Deadfall needs macOS 26 on a Mac with Apple silicon. For scanning: `brew install yara`. Without it, scans skip every rule set.
 
-Download the installer package from the [latest release](https://github.com/nicholaslegit-sys/deadfall/releases/latest). **[Verify the package before opening it](docs/install.md#from-a-release)**. Deadfall needs administrator authorization and Full Disk Access for its helper. Current public releases use ad-hoc signatures. The install guide explains how to check GitHub build provenance and how to build from source.
+Paste this into Terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh | bash
+```
+
+It downloads the latest release, checks it against the release's checksums and installs it (macOS asks for your password). The package lays the decoys, starts the root helper and opens Deadfall. **[Read the script](install.sh)** first if you like.
+
+Or download the installer package from the [latest release](https://github.com/nicholaslegit-sys/deadfall/releases/latest). **[Verify the package before opening it](docs/install.md#from-a-release)**. Deadfall needs administrator authorization and Full Disk Access for its helper. Current public releases use ad-hoc signatures. The install guide explains how to check GitHub build provenance and how to build from source.
 
 Deadfall asks once whether to look for a new version each day, and updates only when you press Update. What changed in each release is in **[CHANGELOG.md](CHANGELOG.md)**, and Deadfall shows it after it updates.
 
