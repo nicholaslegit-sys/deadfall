@@ -22,13 +22,15 @@ enum ActivityReview {
 enum ProjectReview {
     static let files = ["package.json", "package-lock.json", "requirements.txt", "pyproject.toml",
                         ".mcp.json", ".cursor/mcp.json", ".vscode/mcp.json", ".vscode/tasks.json",
-                        ".claude/settings.json", ".claude/settings.local.json", ".codex/config.toml"]
+                        ".claude/settings.json", ".claude/settings.local.json", ".codex/config.toml",
+                        ".vscode/settings.json", ".windsurf/mcp_config.json", ".gemini/settings.json"]
     struct Report {
         var checked = 0
+        var fingerprints = [String: String]()
         var warnings = [String]()
     }
 
-    static func review(_ folder: URL) -> Report {
+    static func review(_ folder: URL, fingerprint: (Data) -> String = { _ in "" }) -> Report {
         var report = Report()
         let root = folder.resolvingSymlinksInPath().standardizedFileURL
         for name in files {
@@ -45,6 +47,10 @@ enum ProjectReview {
                     report.warnings.append("\(name) couldn't be read completely.")
                     continue
                 }
+                report.fingerprints[name] = fingerprint(data)
+                if ChangeReview.credentialWarning(content) {
+                    report.warnings.append("\(name) — Possible embedded credential. Verify locally and rotate any exposed values.")
+                }
                 report.warnings += inspect(name, content)
                 report.checked += 1
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
@@ -52,6 +58,16 @@ enum ProjectReview {
             } catch {
                 report.warnings.append("\(name) couldn't be inspected.")
             }
+        }
+        // For environment and auth files read permission metadata only.
+        for name in [".env", ".env.local", ".env.production", ".npmrc", ".pypirc"] {
+            let path = root.appendingPathComponent(name).path
+            guard let attr = try? FileManager.default.attributesOfItem(atPath: path),
+                  attr[.type] as? FileAttributeType == .typeRegular,
+                  let mode = attr[.posixPermissions] as? Int else { continue }
+            report.fingerprints[name] = String(mode)
+            if mode & 0o044 != 0 { report.warnings.append("\(name) — Group or other users have read permission. Check for exposed credentials.") }
+            report.checked += 1
         }
         return report
     }
@@ -70,6 +86,9 @@ enum ProjectReview {
                 advice.append("Check the build backend before installing this project.")
             }
         case ".codex/config.toml":
+            if lines.contains(where: { $0.contains("approval_policy") && $0.contains("never") }) {
+                advice.append("Agent approval prompts are disabled.")
+            }
             if lines.contains(where: { $0.contains("mcp_servers") || $0.contains("hooks") || $0.contains("danger-full-access") }) {
                 advice.append("Review agent tools, hooks and sandbox permissions before trusting this project.")
             }
@@ -101,6 +120,7 @@ enum ProjectReview {
                     ($0["runOptions"] as? [String: Any])?["runOn"] as? String == "folderOpen"
                 }) { advice.append("A task requests execution when the workspace opens.") }
             default:
+                advice += ChangeReview.mcpWarnings(object)
                 for key in ["servers", "mcpServers", "hooks", "permissions", "enableAllProjectMcpServers"] where object[key] != nil {
                     advice.append("Review \(key) before granting this project access to your tools.")
                 }

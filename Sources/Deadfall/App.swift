@@ -91,7 +91,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo, action = response.actionIdentifier
         let lure = (info["lure"] as? String).flatMap(UUID.init(uuidString:)), mount = info["mount"] != nil, caught = info["catch"] as? String,
-            show = info["show"] != nil
+            show = info["show"] as? String
         await MainActor.run {
             guard let model = AppModel.current else { return }
             if let id = caught {
@@ -111,8 +111,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 }
             } else if mount {
                 model.selection = .analyze; NSApp.activate()
-            } else if show {
-                model.selection = .realtime; NSApp.activate()
+            } else if let show {
+                model.selection = SidebarItem(rawValue: show) ?? .realtime
+                NSApp.activate()
             }
         }
     }
@@ -193,6 +194,7 @@ final class AppModel {
     let scanner = Scanner()
     let protection = Protection()
     let audits = Audits()
+    let safety = SafetyMonitor()
     let quarantine = Quarantine()
     let privacy = Privacy()
     let cage = Cage()
@@ -224,6 +226,7 @@ final class AppModel {
         analyzer.watchMounts()
         Task { await audits.refreshAll() }
         audits.watchNetwork()
+        safety.start(self)
         schedule = Timer.scheduledTimer(withTimeInterval: 1800, repeats: true) { [weak self] _ in Task { @MainActor in await self?.runSchedule() } }
         Task { try? await Task.sleep(for: .seconds(90)); await runSchedule() }      // after launch settles
         Task { await Telemetry.shared.launch() }
@@ -243,7 +246,8 @@ final class AppModel {
         case .network: audits.listeners.filter(\.exposed).count
         case .hardening: audits.checks.filter { !$0.passing }.count
         case .startup: audits.startup.filter { !$0.concerns.isEmpty }.count
-        case .browsers: audits.browserExtensions.filter { !$0.origin.isEmpty }.count
+        case .browsers: audits.browserExtensions.filter { !$0.origin.isEmpty }.count + safety.extensionChanges.count
+        case .safety: safety.project.changes.count + (safety.integrityStatus.isEmpty ? 0 : 1)
         case .privacy: privacy.concerns + audits.grants.filter { $0.flag != nil }.count
         case .cage: cage.caught
         default: 0

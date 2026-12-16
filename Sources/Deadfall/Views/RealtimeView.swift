@@ -59,6 +59,12 @@ struct RealtimeView: View {
             if let m = p.message { Text(m).foregroundStyle(Palette.rust) }
             else if p.state == .off, let why = Protection.misplaced() { Text(why).foregroundStyle(Palette.rust) }
             if let w = p.warning { Label(w, systemImage: "exclamationmark.shield.fill").foregroundStyle(Palette.ink) }
+            if let warning = model.clipboard.scamWarning {
+                HStack {
+                    Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.rust)
+                    Button("Dismiss") { model.clipboard.scamWarning = nil }.buttonStyle(.outlined)
+                }
+            }
             if p.needsApply {
                 Ledger {
                     LedgerRow(symbol: "slider.horizontal.3", tone: .ink, title: "Your Tripwire settings changed.",

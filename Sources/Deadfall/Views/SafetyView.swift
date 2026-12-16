@@ -3,8 +3,6 @@ import AppKit
 
 struct SafetyView: View {
     @Environment(AppModel.self) private var model
-    @State private var report: ProjectReview.Report?
-    @State private var project = ""
     @State private var busy = false
     @State private var message: String?
     @State private var restored: URL?
@@ -22,17 +20,10 @@ struct SafetyView: View {
 
     var body: some View {
         Page(title: "Safety & recovery", subtitle: "Review a project before opening it, recover an account or restore a file to a separate location.") {
-            SectionTitle(text: "Project review", detail: "Checks common npm, Python, VS Code, Claude, Cursor, Codex and MCP configuration files at the selected project root. Nothing runs or leaves this Mac.")
-            Button("Choose project…") { chooseProject() }.buttonStyle(.outlined).disabled(busy)
-            if let report {
-                Text("\(project) • \(report.checked) files read").font(.headline)
-                if report.warnings.isEmpty {
-                    Text(report.checked == 0 ? "No supported files found." : "No matching review items. This check cannot establish that a project is safe.")
-                }
-                ForEach(report.warnings, id: \.self) { warning in
-                    Label(warning, systemImage: "exclamationmark.triangle")
-                }
+            if !model.safety.integrityStatus.isEmpty {
+                Label(model.safety.integrityStatus, systemImage: "exclamationmark.shield.fill").foregroundStyle(Palette.rust)
             }
+            ProjectReviewView(monitor: model.safety.project)
             SectionTitle(text: "Identity recovery", detail: "For suspected credential theft. Progress stays on this Mac. Reset the list for a new incident.")
             ForEach(Self.steps.indices, id: \.self) { index in
                 Toggle(Self.steps[index], isOn: Binding(get: { completed & (1 << index) != 0 }, set: { on in
@@ -74,17 +65,6 @@ struct SafetyView: View {
         panel.resolvesAliases = false
         panel.prompt = prompt
         return panel.runModal() == .OK ? panel.url : nil
-    }
-
-    private func chooseProject() {
-        guard let url = pick(directory: true, prompt: "Review project") else { return }
-        busy = true
-        report = nil
-        project = url.lastPathComponent
-        Task {
-            report = await Task.detached { ProjectReview.review(url) }.value
-            busy = false
-        }
     }
 
     private func restore() {
@@ -137,6 +117,47 @@ private struct DocumentRecoveryView: View {
                         }.buttonStyle(.outlined).disabled(monitor.busy)
                     }
                 }
+            }
+        }
+    }
+}
+
+private struct ProjectReviewView: View {
+    let monitor: ProjectMonitor
+
+    var body: some View {
+        SectionTitle(text: "Project and AI tools", detail: "Check project settings, automatic commands, permission grants, MCP servers and credential exposure. Watches one selected project every 30 seconds until you stop or quit. Only local checks run.")
+        HStack {
+            Button("Choose project…") {
+                let panel = NSOpenPanel()
+                panel.canChooseFiles = false
+                panel.canChooseDirectories = true
+                panel.prompt = "Review project"
+                if panel.runModal() == .OK, let url = panel.url { Task { await monitor.choose(url) } }
+            }
+            if monitor.report != nil {
+                Button(monitor.watching ? "Stop watching" : "Watch for changes") { Task { await monitor.toggle() } }
+                Button("Check again") { Task { await monitor.refresh() } }
+            }
+            if monitor.checking { ProgressView().controlSize(.small) }
+        }.buttonStyle(.outlined).disabled(monitor.checking)
+        if let report = monitor.report {
+            Text("\(monitor.folder?.lastPathComponent ?? "") • \(report.checked) files checked").font(.headline)
+            if !monitor.changes.isEmpty {
+                ForEach(monitor.changes, id: \.self) { change in
+                    Label(change, systemImage: "exclamationmark.triangle").foregroundStyle(Palette.rust)
+                }
+                Button("Accept reviewed changes") { Task { await monitor.accept() } }.buttonStyle(.outlined)
+            }
+            if report.warnings.isEmpty {
+                Text(report.checked == 0 ? "No supported files found." : "No matching review items. This check cannot establish that a project is safe.")
+            }
+            ForEach(report.warnings, id: \.self) { warning in
+                Label(warning, systemImage: "exclamationmark.triangle")
+            }
+            if report.fingerprints["package-lock.json"] != nil {
+                Button("Check npm archive against lockfile…") { Task { await monitor.verifyPackage() } }.buttonStyle(.outlined)
+                if !monitor.packageStatus.isEmpty { Text(monitor.packageStatus).textSelection(.enabled) }
             }
         }
     }

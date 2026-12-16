@@ -411,6 +411,7 @@ final class Protection {
     var tripwire = Tripwire.saved { didSet { tripwire.save(); lock.on = tripwire.lock == true; lock.touch() } }
     let lock = SettingsLock.shared
     /// The helper's warning about Deadfall's own app, such as other programs being able to change it.
+    var integrityProblem: String?
     private(set) var warning: String?
     /// Unapplied preferences must never change the status shown to the user.
     var monitorMode: MonitorMode {
@@ -527,7 +528,7 @@ final class Protection {
         let fm = FileManager.default
         lock.expire()
         let was = state
-        warning = nil
+        warning = integrityProblem
         if !fm.fileExists(atPath: Paths.daemonPlist) {
             if wasOn && !busy {         // turnOff keeps busy set until it has polled
                 notify("Protection was turned off by something other than you.", "Deadfall's helper was removed. Turn protection back on, then check what was caught.")
@@ -540,7 +541,7 @@ final class Protection {
             switch s["state"] as? String {
             case "running":
                 state = Self.alive(s, woke: woke) ? .on : .failed("The helper isn't answering. Restart it.")
-                warning = (s["message"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                warning = (s["message"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? integrityProblem
             case "needs-full-disk-access": state = .needsAccess
             case "starting": state = .starting
             default: state = .failed(s["message"] as? String ?? "The helper stopped unexpectedly.")

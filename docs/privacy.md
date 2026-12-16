@@ -94,3 +94,9 @@ Updates only download: threat lists from MalwareBazaar, ThreatFox and YARA-Forge
 **Updates**, if you say yes when Deadfall asks, ask GitHub for its newest release once a day. GitHub sees your Mac's internet address and that it's Deadfall asking, as with any download. Nothing about your Mac or your files is sent, and nothing installs until you press Update.
 
 Everything else is a service you set up yourself. A VirusTotal lookup sends a file's hash, not the file; uploading the file is a separate button that warns you first. **Check other sources** sends the same hash, only when you press it, to CIRCL hashlookup and AlienVault OTX, and to MalwareBazaar, ThreatFox, URLhaus and MetaDefender if you've added their keys. Telegram gets the catch alerts you asked for, and Tor carries what you send through it.
+
+## Safety checks
+
+Project watches keep file fingerprints and fixed warning categories in memory. They do not send the configuration, matched values or archive contents anywhere. Browser permission history uses locally stored hashes. With clipboard access and paste warnings enabled, Deadfall also checks copied text from supported apps for verification scams or requests to share credentials. Those warnings retain only the advice.
+
+The recovery vault stores enrolled paths locally, saves encrypted backup contents in Application Support and keeps the recovery key in the login keychain. Recovered working copies are plaintext in a private directory. Ransomware incidents now include the local paths that triggered the detection.

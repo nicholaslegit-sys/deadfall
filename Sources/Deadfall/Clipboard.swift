@@ -24,6 +24,7 @@ final class ClipboardGuard {
 
     var swaps: [Swap] = []
     var lures: [Lure] = []
+    var scamWarning: String?
     /// The paste-into-Terminal guard. On unless you turn it off.
     var lureGuard = UserDefaults.standard.object(forKey: "lureGuard") as? Bool ?? true {
         didSet { UserDefaults.standard.set(lureGuard, forKey: "lureGuard") }
@@ -56,8 +57,13 @@ final class ClipboardGuard {
         if recheck { return }                                           // keep the last address: a swap starts with a clear too
         let text = board.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         // Judged where it was copied: whatever is in front a tenth of a second after the copy.
-        if lureGuard, timer != nil, let app = NSWorkspace.shared.frontmostApplication, Self.copiedFrom(app.bundleIdentifier), let why = Self.lure(text) {
-            catchLure(Lure(app: app.localizedName ?? "a browser", text: text, why: why))
+        if lureGuard, timer != nil, let app = NSWorkspace.shared.frontmostApplication, Self.copiedFrom(app.bundleIdentifier) {
+            if let why = Self.lure(text) {
+                catchLure(Lure(app: app.localizedName ?? "a browser", text: text, why: why))
+            } else if let warning = ChangeReview.scam(text), scamWarning != warning {
+                scamWarning = warning
+                notify("Review copied instructions", warning, info: ["show": "realtime"])
+            }
         }
         guard let kind = Self.kind(of: text) else { last = nil; return }
         if changes >= 2 && onTime {

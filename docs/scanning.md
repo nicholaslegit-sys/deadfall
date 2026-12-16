@@ -93,3 +93,7 @@ How:
 - Only files that can carry code are considered: by extension, or by Mach-O, script or zip magic bytes on executables.
 - Rules are precompiled into one `.yarc`.
 - YARA reads files up to 32 MB. Larger ones, up to 200 MB, are still checked against the hash list.
+
+## Community rule updates
+
+Deadfall checks the expected GitHub release location, HTTP response and SHA-256 digest published for the YARA-Forge core archive before extraction. It validates compilation before atomically replacing the installed rules. If the installed rule hash changes, the next successful update downloads and verifies the archive again. The digest and archive both come from the upstream release. This checks integrity but cannot independently establish the publisher’s identity.

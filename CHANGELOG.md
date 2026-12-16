@@ -19,6 +19,7 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 
 ![Added](https://img.shields.io/badge/ADDED-2F7D4F?style=flat-square)
 
+- ✚ Watch a project for AI tool and dependency changes, review possible credential exposure and verify npm archives locally. Browser extension changes and copied scam instructions also trigger warnings.
 - ✚ Enroll important documents for encrypted local recovery. After a ransomware alert, Deadfall can recover verified copies of affected documents without overwriting current files.
 - ✚ Network Guard adds application rules and a 15-minute emergency lockdown for new outbound connections on filter-enabled builds.
 - ✚ Fire drill separates detections, macOS blocks, misses and skipped checks, with local timing percentiles across successful uploader tests.
@@ -31,6 +32,7 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 
 ![Security](https://img.shields.io/badge/SECURITY-B7791F?style=flat-square)
 
+- ⚑ Community rule downloads require a matching SHA-256 digest. Deadfall periodically checks its own files and helper while protection runs.
 - ⚑ In-app updates now require the same Developer ID team and Gatekeeper approval on developer-signed builds. Ad-hoc builds require GitHub CLI verification of release provenance.
 
 ## 0.9.1 · 2026-12-15
