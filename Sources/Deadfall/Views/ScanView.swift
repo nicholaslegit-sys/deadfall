@@ -11,6 +11,7 @@ struct ScanView: View {
         @Bindable var s = model.scanner
         Page(title: title, subtitle: subtitle) {
             launcher
+            USBScanView(usb: model.analyzer.usb)
             if s.running || s.stats.seen > 0 { counters }
             if !s.running && !s.cancelled, let last = s.last {
                 if let coverage = last.coverage {
@@ -255,5 +256,37 @@ struct VTVerdicts: View {
             Link("Open the full report", destination: r.link).font(.caption)
         }
         .padding(.top, 4)
+    }
+}
+
+private struct USBScanView: View {
+    @Bindable var usb: USBScanner
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("Scan USB drives when connected", isOn: $usb.enabled.locked()).toggleStyle(.switch)
+            if let active = usb.active {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Checking \((active.path as NSString).lastPathComponent)…")
+                    Button("Stop") { usb.stop() }.buttonStyle(.outlined)
+                }
+            }
+            if !usb.results.isEmpty {
+                ForEach(usb.results) { result in
+                    DisclosureGroup(result.title) {
+                        ForEach(result.details, id: \.self) { Text($0) }
+                        ForEach(result.findings) { item in
+                            Text(item.name + " • " + item.path).textSelection(.enabled)
+                        }
+                    }
+                }
+                Button("Clear USB results") { usb.clear() }.buttonStyle(.outlined)
+            }
+            if usb.enabled {
+                Text("While Deadfall is open, new local volumes identified as external USB storage are checked with the normal scan limits. Wait for results before opening files. Nothing is blocked or moved automatically.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }.padding(14).panel(seed: 36)
     }
 }

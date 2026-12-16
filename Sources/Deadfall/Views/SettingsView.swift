@@ -152,6 +152,7 @@ private struct TripwireSettings: View {
                 }
             }
 
+            DecoyProfileView(protection: p)
             decoys(p)
             trusted(p)
             allowed(p)
@@ -708,6 +709,52 @@ private struct AppHeader: View {
                 Text(name).font(.headline)
                 Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+}
+
+private struct DecoyProfileView: View {
+    let protection: Protection
+    @State private var choice: DecoyProfile = .personal
+    @State private var confirmProfile = false
+
+    var body: some View {
+        let eligible = Decoy.catalog.filter { $0.placeable && protection.tripwire.canaries[$0.id] == nil }
+        let options = eligible.filter { choice.groups.contains($0.group) && protection.tripwire.disabledDecoys.contains($0.id) }
+        let omit = eligible.filter { !choice.groups.contains($0.group) && !protection.tripwire.disabledDecoys.contains($0.id) }
+        Section {
+            Picker("Suggested profile", selection: $choice) {
+                ForEach(DecoyProfile.allCases, id: \.self) { profile in Text(profile.rawValue).tag(profile) }
+            }.onAppear {
+                let fm = FileManager.default
+                let development = ["Xcode", "Visual Studio Code", "Cursor", "Windsurf"].contains { fm.fileExists(atPath: "/Applications/\($0).app") }
+                let wallets = Decoy.catalog.contains { $0.group == "Wallets" && $0.conflicts }
+                choice = .suggested(development: development, wallets: wallets)
+            }
+            if options.isEmpty {
+                Text("All available decoys in this profile are already selected.")
+            } else {
+                Text(options.map(\.label).joined(separator: ", ")).font(.callout)
+                Button("Enable \(options.count) additional decoys") {
+                    protection.tripwire.disabledDecoys.subtract(options.map(\.id))
+                }
+            }
+            if !omit.isEmpty {
+                Button("Use only this profile…") { confirmProfile = true }
+                    .confirmationDialog("Narrow protection to the \(choice.rawValue) profile?", isPresented: $confirmProfile) {
+                        Button("Stage profile changes", role: .destructive) {
+                            protection.tripwire.disabledDecoys.formUnion(omit.map(\.id))
+                            protection.tripwire.disabledDecoys.subtract(options.map(\.id))
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Applying will retire these built-in decoys: " + omit.map(\.label).joined(separator: ", ") + ". Custom decoys and canary credentials are unchanged.")
+                    }
+            }
+        } header: {
+            Text("Decoy profiles")
+        } footer: {
+            Text("The suggestion uses installed developer tools and wallet conflicts on this Mac. Use only this profile narrows the built-in selection after confirmation. Occupied locations are skipped. Review the list and apply your changes.")
         }
     }
 }

@@ -97,3 +97,9 @@ How:
 ## Community rule updates
 
 Deadfall checks the expected GitHub release location, HTTP response and SHA-256 digest published for the YARA-Forge core archive before extraction. It validates compilation before atomically replacing the installed rules. If the installed rule hash changes, the next successful update downloads and verifies the archive again. The digest and archive both come from the upstream release. This checks integrity but cannot independently establish the publisher’s identity.
+
+## USB storage
+
+On the Scan page, enable **Scan USB drives when connected**. While open, Deadfall queues newly mounted external local volumes that macOS diskutil identifies as USB. This excludes network shares, disk images and devices macOS reports with a different bus type. Reconnect drives that were attached before enabling the option. Grant removable volume access when macOS asks.
+
+The scanner uses normal scan limits, the current optional ClamAV setting and a separate list of the last ten volume results. An unplugged or stopped scan is marked interrupted. The scanner does not block access to the drive. Check findings and incomplete checks before opening files.

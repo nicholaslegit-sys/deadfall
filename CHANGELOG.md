@@ -20,6 +20,7 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 ![Added](https://img.shields.io/badge/ADDED-2F7D4F?style=flat-square)
 
 - ✚ Watch a project for AI tool and dependency changes, review possible credential exposure and verify npm archives locally. Browser extension changes and copied scam instructions also trigger warnings.
+- ✚ Security timeline groups related activity and exports a redacted local JSON report. Opt in to scanning newly mounted USB drives and choose a decoy profile in Tripwire settings.
 - ✚ Enroll important documents for encrypted local recovery. After a ransomware alert, Deadfall can recover verified copies of affected documents without overwriting current files.
 - ✚ Network Guard adds application rules and a 15-minute emergency lockdown for new outbound connections on filter-enabled builds.
 - ✚ Fire drill separates detections, macOS blocks, misses and skipped checks, with local timing percentiles across successful uploader tests.

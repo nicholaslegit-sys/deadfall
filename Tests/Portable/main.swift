@@ -144,3 +144,32 @@ let lock = Data(#"{"packages":{"node_modules/example":{"integrity":"\#(sri)"}}}"
 precondition(ChangeReview.packageMatches(lock: lock, integrity: sri) == ["node_modules/example"])
 precondition(ChangeReview.packageMatches(lock: lock, integrity: "sha512-bad").isEmpty)
 print("Project change, metadata, scam and supply-chain checks passed.")
+let cases: [ActivityTimeline.Event] = [
+    .init(id: "sensitive1", date: now, path: "/private/a", title: "secret", category: .credentials, outcome: .alert, related: ["/private/b"]),
+    .init(id: "sensitive2", date: now.addingTimeInterval(-120), path: "/private/b", title: "sensitive", category: .transfer, outcome: .ended),
+    .init(id: "sensitive3", date: now.addingTimeInterval(-121), path: "/private/a", title: "hidden", category: .startup, outcome: .frozen),
+    .init(id: "sensitive4", date: now, path: "/private/b", title: "192.0.2.22", category: .connection, outcome: .observed),
+    .init(id: "sensitive5", date: now, path: "/other/app", title: "unrelated", category: .tampering, outcome: .alert)
+]
+let context = ActivityTimeline.context(for: cases[0], among: cases)
+precondition(context.categories == [.credentials, .transfer] && context.network && context.previous == 1 && context.highPriority)
+precondition(!ActivityTimeline.context(for: cases[4], among: cases).highPriority)
+let export = try ActivityTimeline.report(cases)
+let redacted = String(decoding: export, as: UTF8.self)
+for secret in ["sensitive", "private", "secret", "192.0.2.22", "unrelated", "/other/app"] { precondition(!redacted.contains(secret)) }
+let events = try JSONSerialization.jsonObject(with: export) as! [[String: Any]]
+precondition(events.count == cases.count && events.first?["minute"] as? Int == 0)
+print("Timeline correlation and report redaction checks passed.")
+let mountPath = "/Volumes/Test"
+var drive: [String: Any] = ["MountPoint": mountPath, "BusProtocol": "USB", "Internal": false, "DeviceIdentifier": "disk9s1"]
+precondition(USBVolume(path: mountPath, properties: drive)?.device == "disk9s1")
+precondition(USBVolume(path: "/Volumes/Different", properties: drive) == nil)
+drive["Internal"] = true
+precondition(USBVolume(path: mountPath, properties: drive) == nil)
+drive["Internal"] = false
+drive["BusProtocol"] = "Disk Image"
+precondition(USBVolume(path: mountPath, properties: drive) == nil)
+precondition(DecoyProfile.suggested(development: true, wallets: false).groups.contains("Developer keys"))
+precondition(DecoyProfile.suggested(development: false, wallets: true) == .wallet)
+precondition(DecoyProfile.suggested(development: true, wallets: true) == .all)
+print("USB mount policy and decoy profile checks passed.")

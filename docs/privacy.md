@@ -100,3 +100,7 @@ Everything else is a service you set up yourself. A VirusTotal lookup sends a fi
 Project watches keep file fingerprints and fixed warning categories in memory. They do not send the configuration, matched values or archive contents anywhere. Browser permission history uses locally stored hashes. With clipboard access and paste warnings enabled, Deadfall also checks copied text from supported apps for verification scams or requests to share credentials. Those warnings retain only the advice.
 
 The recovery vault stores enrolled paths locally, saves encrypted backup contents in Application Support and keeps the recovery key in the login keychain. Recovered working copies are plaintext in a private directory. Ransomware incidents now include the local paths that triggered the detection.
+
+## Exporting a timeline
+
+**Save redacted report** writes a JSON file only to the location you select. Each row includes minutes since the first exported event, a program number scoped to that export, a fixed activity category and outcome, a critical flag and related program numbers. No identifiers, commands, file names, addresses, incident text or exact times are copied from the underlying log. Sequences of events can still be sensitive. Review before sharing.

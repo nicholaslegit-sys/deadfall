@@ -111,3 +111,13 @@ Settings › Apps connects three apps you may already use. Each is off until you
 - **Telegram:** make a bot with @BotFather, paste its token (kept in the keychain), open the bot from Deadfall and press Start (it sends a one-time code, so only your chat gets connected), and each catch arrives as a message on your phone.
 - **Obsidian:** pick a folder in your vault and each catch becomes a note with properties (date, program, rule, severity, action) you can sort and query.
 - With Telegram connected, Settings can also message you when the screen wakes while the Mac is locked, as Objective-See's DoNotDisturb does for lid openings. You get one each time you wake it yourself too, at most every five minutes.
+
+## Security timeline
+
+Review the last 300 catches and up to 300 recent observations from local network history. The timeline excludes repeat catches and resolved drill entries. A connection row shows the last observed time, which may differ from when the connection began. Disable network observations to exclude them from both the view and report.
+
+Deadfall prioritizes critical catches, failed freezes and multiple categories of behavior on linked executable paths within two minutes. The count of earlier catches at the same path provides local history. A different build or unrelated process can reuse a path. These labels help prioritize review. They do not change enforcement or establish malicious intent.
+
+## Decoy profiles
+
+In Settings → Tripwire, preview Personal, Developer, Wallets or All available. The suggestion looks for installed development tools and local wallet conflicts. Add available decoys, or explicitly narrow built-in selections after reviewing which decoys will retire. Occupied locations, custom decoys and canary credentials are excluded from profile changes. Use Apply to commit changes to the privileged helper.

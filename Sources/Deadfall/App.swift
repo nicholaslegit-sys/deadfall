@@ -144,7 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 }
 
 enum SidebarItem: String, CaseIterable, Identifiable {
-    case overview, scan, realtime, cage, analyze, privacy, startup, browsers, network, hardening, quarantine, database, drill, safety
+    case overview, scan, realtime, cage, analyze, privacy, startup, browsers, network, hardening, quarantine, database, drill, safety, timeline
     var id: String { rawValue }
 
     var title: String {
@@ -163,6 +163,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .database: "Threat database"
         case .drill: "Fire drill"
         case .safety: "Safety & recovery"
+        case .timeline: "Security timeline"
         }
     }
     var symbol: String {
@@ -181,6 +182,7 @@ enum SidebarItem: String, CaseIterable, Identifiable {
         case .database: "books.vertical.fill"
         case .drill: "flame.fill"
         case .safety: "lifepreserver.fill"
+        case .timeline: "clock.arrow.circlepath"
         }
     }
 }
@@ -242,6 +244,7 @@ final class AppModel {
     func badge(_ item: SidebarItem) -> Int {
         switch item {
         case .scan: scanner.findings.filter { $0.severity >= .medium }.count
+            + analyzer.usb.results.filter { $0.findings.contains { $0.severity >= .medium } }.count
         case .realtime: protection.open.count + protection.downloadFindings.count + miners.suspects.count + clipboard.swaps.count + clipboard.lures.count
         case .network: audits.listeners.filter(\.exposed).count
         case .hardening: audits.checks.filter { !$0.passing }.count
@@ -288,6 +291,7 @@ struct RootView: View {
                 case .browsers: BrowserExtensionsView()
                 case .drill: DrillView()
                 case .safety: SafetyView()
+                case .timeline: ActivityView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -315,7 +319,7 @@ struct MainMenu: View {
         (nil, [.overview]),
         ("Protection", [.scan, .realtime, .cage, .analyze, .privacy, .quarantine]),
         ("Mac health", [.safety, .hardening, .startup, .browsers, .network]),
-        ("Intelligence", [.database, .drill]),
+        ("Intelligence", [.timeline, .database, .drill]),
     ]
 
     var body: some View {
