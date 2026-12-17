@@ -286,6 +286,8 @@ struct Engine {
     var signedBy: (String) -> String? = { signer($0) }
     var codeOf: (String) -> (hash: String, id: String)? = { codeIdentity($0) }
     var runningHash: String? = runningCodeHash
+    /// An app bundle's Info.plist.
+    var bundleInfo: (String) -> [String: Any]? = { NSDictionary(contentsOfFile: $0 + "/Contents/Info.plist") as? [String: Any] }
 
     // Spotlight, Time Machine, Quick Look, XProtect and iCloud's sync daemons read every file in their reach.
     // Trusted only when they run from the sealed, read-only system volume.
@@ -520,9 +522,33 @@ struct Engine {
     }
 
     /// Apple's background services from the sealed system, which may read anything. Never Apple's command-line tools in
-    /// /bin and /usr/bin, which a script can drive, and not Apple's apps such as Finder within ten minutes of osascript,
-    /// which can drive them too.
-    func appleService(_ p: Proc) -> Bool { Self.service(p) && !(p.exe.contains(".app/") && Date().timeIntervalSince(lastAppleScript) < 600) }
+    /// /bin and /usr/bin, which a script can drive, and not Apple's apps that AppleScript can drive, such as Finder, within
+    /// ten minutes of osascript.
+    func appleService(_ p: Proc) -> Bool { Self.service(p) && !driven(p) }
+
+    /// Whether osascript ran in the last ten minutes and can be making this Apple app read or write for it.
+    func driven(_ p: Proc) -> Bool { Date().timeIntervalSince(lastAppleScript) < 600 && drivable(p.exe) }
+
+    /// Whether AppleScript can make the app `exe` runs in read a file for it: Finder, System Events and Script Editor; an
+    /// app with a scripting dictionary; or one that takes documents, since every app answers the open-documents event,
+    /// dictionary or not, and reads what it's handed. Not one with neither, such as WiFiAgent or LinkedNotesUIService: told
+    /// to open a file, it has nothing to open it with, and nothing would hand the script what it read. They read your
+    /// keychain and notes for themselves, and were frozen for it after any script. From the bundle's own Info.plist, in the
+    /// sealed system or Safari's Cryptex, read once; one that can't be read counts as drivable.
+    // Limit: an app that takes opened files in code without declaring document types, or answers raw Apple events of its
+    // own, passes. So does an app clicked through with GUI scripting, which needs Accessibility permission.
+    func drivable(_ exe: String) -> Bool {
+        guard exe.contains(".app/") else { return false }
+        if ["/Finder.app/", "/System Events.app/", "/Script Editor.app/"].contains(where: exe.contains) { return true }
+        guard let r = exe.range(of: "/Contents/MacOS/", options: .backwards) else { return true }
+        let bundle = String(exe[..<r.lowerBound])
+        if let known = drivableBundles[bundle] { return known }
+        let info = bundleInfo(bundle), on = info?["NSAppleScriptEnabled"]
+        let yes = info == nil || on as? Bool == true || ["yes", "true"].contains((on as? String)?.lowercased())
+            || (info?["OSAScriptingDefinition"] as? String)?.isEmpty == false || (info?["CFBundleDocumentTypes"] as? [Any])?.isEmpty == false
+        drivableBundles[bundle] = yes
+        return yes
+    }
 
     /// One of macOS's own services: from the sealed system and started by launchd itself, not a tool there that a script
     /// ran (or started and left for launchd to adopt). Not the file servers, which read for whoever logged in to them
@@ -2774,6 +2800,31 @@ func selftest() -> Never {
                  && Engine.taints(osa, args: ["/usr/bin/osascript", "grab.scpt"], byDrill: true)
                  && Engine.taints(osa, args: Engine.drillPrompt, byDrill: false),
                  "only the drill's own no-op prompt, run by the drill, leaves Apple's apps trusted; any other script it's made to run counts")
+    // After osascript, only Apple's apps it can drive are suspect: by a scripting dictionary, or by taking documents, since
+    // every app answers the open-documents event. WiFiAgent and LinkedNotesUIService have neither; they read your keychain
+    // and notes for themselves.
+    let wifi = "/System/Library/CoreServices/WiFiAgent.app", linked = "/System/Library/Frameworks/PaperKit.framework/Contents/LinkedNotesUIService.app"
+    func mainExe(_ app: String) -> String { app + "/Contents/MacOS/" + ((app as NSString).lastPathComponent as NSString).deletingPathExtension }
+    precondition([wifi, linked].allSatisfy { !FileManager.default.fileExists(atPath: $0) || !e.drivable(mainExe($0)) }, "read from the apps' own Info.plists")
+    drivableBundles = [:]
+    var scripted = g
+    let plists: [String: [String: Any]] = [wifi: ["LSUIElement": true], linked: ["LSUIElement": true],
+        "/System/Applications/Passwords.app": ["NSAppleScriptEnabled": "No", "CFBundleURLTypes": [["CFBundleURLSchemes": ["otpauth"]]]],
+        "/System/Applications/Mail.app": ["NSAppleScriptEnabled": "Yes"], "/System/Applications/Contacts.app": ["OSAScriptingDefinition": "Contacts.sdef"],
+        "/System/Library/CoreServices/Applications/Archive Utility.app": ["CFBundleDocumentTypes": [["CFBundleTypeName": "ZIP archive"]]]]
+    scripted.bundleInfo = { plists[$0] }
+    func afterScript(_ app: String, _ path: String = "/Users/u/Library/Keychains/login.keychain-db") -> String? {
+        lastAppleScript = Date(); defer { lastAppleScript = .distantPast }
+        return noted(scripted.evaluate(["process": ["audit_token": ["pid": 4242], "executable": ["path": mainExe(app)], "is_platform_binary": true, "ppid": 1],
+                                        "event": ["open": ["fflag": 1, "file": ["path": path]]]])?.1)?.rule
+    }
+    precondition(afterScript(wifi) == nil && afterScript(linked, notes) == nil && afterScript("/System/Applications/Passwords.app") == nil
+                 && afterScript("/System/Library/CoreServices/Finder.app") == "guarded-file" && afterScript("/System/Applications/Mail.app") == "guarded-file"
+                 && afterScript("/System/Applications/Contacts.app") == "guarded-file"
+                 && afterScript("/System/Library/CoreServices/Applications/Archive Utility.app") == "guarded-file"
+                 && afterScript("/System/Applications/Gone.app") == "guarded-file",
+                 "after osascript, Apple's apps it can drive are suspect: by dictionary, by documents, or by an Info.plist it can't read")
+    drivableBundles = [:]
     precondition(isOwnApp("/Applications/Deadfall.app/Contents/MacOS/Deadfall", app: "/Applications/Deadfall.app", locked: { _ in true })
                  && !isOwnApp("/Applications/Deadfall.app/Contents/MacOS/Deadfall", app: "/Applications/Deadfall.app", locked: { $0 != "/Applications/Deadfall.app/Contents" })
                  && !isOwnApp("/Users/u/Apps/Deadfall.app/Contents/MacOS/Deadfall", app: "/Users/u/Apps/Deadfall.app", locked: { _ in true })

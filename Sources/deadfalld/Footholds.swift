@@ -198,8 +198,10 @@ var seenLines: [String: Set<String>] = [:]
 /// Wallet apps' signing teams ("" for none), read at start and every half minute for new ones. Never right after a write:
 /// the writer controls what's on disk then.
 var walletTeams: [String: String] = [:]
-/// When osascript last ran. AppleScript can make Finder and Apple's other apps write anything.
+/// When osascript last ran. AppleScript can make Finder and Apple's other scriptable apps write anything.
 var lastAppleScript = Date.distantPast
+/// Whether AppleScript can drive each Apple app bundle, by its Info.plist (`drivable`).
+var drivableBundles: [String: Bool] = [:]
 /// When each shared folder last got an unsigned-program alert.
 var sharedFolderAlerts: [String: Date] = [:]
 /// Files in your home folder that your shell startup files source, such as ~/.cargo/env: they run in every terminal too.
@@ -285,13 +287,13 @@ extension Engine {
     }
 
     /// Apple's own programs from the sealed system: Finder, Installer, the App Store, Software Update, Time Machine. Not the
-    /// tools in /bin and /usr/bin a script drives, and not Apple's apps within ten minutes of osascript, which can drive them.
+    /// tools in /bin and /usr/bin a script drives, and not Apple's apps within ten minutes of osascript, if it can drive them.
     // Limit: AppleScript sent from inside another program, without osascript, still passes as Finder. And Installer can't
     // tell a package you opened from one a script installed with a password it phished.
     func expected(_ p: Proc) -> Bool {
         p.platform && ["/System/", "/usr/libexec/", "/Library/Apple/"].contains(where: p.exe.hasPrefix)
             && !Self.driverTools.contains(p.name) && !Self.writerTools.contains(p.name)
-            && !(p.exe.contains(".app/") && Date().timeIntervalSince(lastAppleScript) < 600)
+            && !driven(p)
     }
 
     /// One alert per program and item within ten minutes.
