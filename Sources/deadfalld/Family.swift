@@ -9,11 +9,14 @@ import Foundation
 import Darwin
 
 /// eslogger's start_time, "2026-12-10T09:14:02.123456Z", in microseconds since 1970: the kernel's own precision, so a
-/// process's start reads the same from an event and from proc_pidinfo.
+/// process's start reads the same from an event and from proc_pidinfo. Read with strptime: it runs for nearly every
+/// event, and ISO8601DateFormatter there left the helper 40 seconds behind after the Mac started.
 func startTime(_ v: Any?) -> Int64? {
-    guard let s = v as? String, s.count >= 20, let whole = iso.date(from: String(s.prefix(19)) + "Z") else { return nil }
+    guard let s = v as? String, s.utf8.count >= 20 else { return nil }
+    var t = tm()
+    guard s.withCString({ strptime($0, "%Y-%m-%dT%H:%M:%S", &t) }) != nil else { return nil }
     let digits = s.dropFirst(20).prefix { $0.isNumber }
-    return Int64(whole.timeIntervalSince1970) * 1_000_000 + (Int64((digits + "000000").prefix(6)) ?? 0)
+    return Int64(timegm(&t)) * 1_000_000 + (Int64((digits + "000000").prefix(6)) ?? 0)
 }
 
 /// Who started whom, from eslogger's fork and exec events (a posix_spawn may show up only as an exec). Each link names
@@ -543,7 +546,13 @@ func familySelftest(_ e: Engine) {
                  && !madeByFamily(st, owners: [getuid()], since: Date().timeIntervalSince1970 + 100) && !madeByFamily(st, owners: [], since: 0),
                  "only a file the family made since it started, owned by one of them, is locked")
     let h = Held(path: file, uid: st.st_uid, gid: st.st_gid, mode: 0o644, flags: 0, dev: st.st_dev, ino: st.st_ino)
-    precondition(!unlock(Held(path: file, uid: st.st_uid, gid: st.st_gid, mode: 0o644, flags: 0, dev: st.st_dev, ino: st.st_ino + 1)),
+    // The file locked was deleted and another put at its path. Its inode is one of the test's own, never handed out again:
+    // a guessed one (ino + 1) could be a file anything else just made, and the test would hand that one over.
+    let gone = dir + "/real/gone.zip"
+    var g = stat()
+    FileManager.default.createFile(atPath: gone, contents: nil)
+    precondition(stat(gone, &g) == 0 && unlink(gone) == 0, "a test file comes and goes")
+    precondition(!unlock(Held(path: file, uid: st.st_uid, gid: st.st_gid, mode: 0o644, flags: 0, dev: st.st_dev, ino: g.st_ino)),
                  "a file swapped in at the path isn't handed over")
     precondition(unlock(h) && stat(file, &st) == 0 && st.st_mode & 0o7777 == 0o644, "the file locked is given back as it was")
     Darwin.rename(file, dir + "/real/renamed.zip")
@@ -568,7 +577,9 @@ func familySelftest(_ e: Engine) {
     let mine = open(shared, O_RDONLY), hosts = open("/etc/hosts", O_RDONLY), home = open(outside, O_RDONLY)
     defer { close(mine); close(hosts); close(home) }
     let holder = loose(holding: shared)
-    for _ in 0..<100 where !openers(shared).contains(holder) { usleep(10_000) }
+    // Stops once it's seen: each look goes through every process on the Mac, and a `where` loop kept looking a hundred
+    // times, long enough on a busy Mac for the holder's 30 seconds to run out.
+    for _ in 0..<100 { if openers(shared).contains(holder) { break }; usleep(10_000) }
     let picked = staged([me], except: { _ in false }), spared = staged([me], except: { $0 == file })
     kill(holder, SIGKILL); _ = reap(holder)
     precondition(picked.contains(file) && !picked.contains(shared) && !picked.contains("/etc/hosts") && !picked.contains(outside) && !spared.contains(file),

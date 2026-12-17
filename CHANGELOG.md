@@ -30,6 +30,10 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 ![Fixed](https://img.shields.io/badge/FIXED-2E5E99?style=flat-square)
 
 - ✔ Scan results now report unavailable engines, failed reads and skipped files. The overview shows the applied response mode and helper warnings.
+- ✔ The fire drill no longer freezes Deadfall itself, so it runs to the end. Each step sees the helper's catch as it happens, and neither a cut-short drill nor a caught tool is left frozen behind it.
+- ✔ The helper no longer falls behind after the Mac starts. Reading each event's start time took most of its time, which left catches up to 40 seconds late.
+- ✔ Safari, Passwords and Contacts are no longer frozen after a fire drill. The drill's own harmless prompt no longer counts as a script that could be driving them. Safari reading its own cookies is no longer a catch either: macOS now runs it from a Cryptex, which Deadfall didn't recognize.
+- ✔ A catch no longer pulls Deadfall to the front or switches its page. A toast slides in at the window's corner instead, and the notification carries the catch when the window is closed. Only an attack on Deadfall itself still brings it forward.
 
 ![Security](https://img.shields.io/badge/SECURITY-B7791F?style=flat-square)
 

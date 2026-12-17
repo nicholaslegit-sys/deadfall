@@ -302,9 +302,46 @@ struct RootView: View {
         .printed()
         .task { if !UserDefaults.standard.bool(forKey: "welcomed") { openWindow(id: "welcome") } }
         .sheet(item: $telemetry.asking) { CrashOffer(report: $0) }
-        .onChange(of: model.protection.open.count) { old, new in
-            if new > old && !model.drill.running { model.selection = .realtime; NSApp.activate() }
+        .overlay(alignment: .bottomTrailing) { CatchToast() }
+    }
+}
+
+/// A catch, slid in over the window's corner for a few seconds. Nothing on the page moves, the page you're on stays, and
+/// Deadfall doesn't take the screen from what you're doing: it used to jump to Real-time protection and come to the front.
+/// The notification carries the catch when the window is closed.
+struct CatchToast: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let p = model.protection
+        ZStack {
+            // Not over the fire drill, which lists each catch itself, and not one that came while the window was closed.
+            if let i = p.toast, !model.drill.quiet, -p.toastAt.timeIntervalSinceNow < 8 {
+                Card(tone: .alarm, padding: 12) {
+                    HStack(alignment: .top, spacing: 10) {
+                        IconTile(symbol: i.frozen ? "snowflake" : "exclamationmark.triangle.fill", tone: .alarm, size: 28)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(i.title).font(.headline).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                            Text(i.status(p.resolutions[i.id])).font(.callout).foregroundStyle(Palette.rust)
+                            Button(i.frozen && p.resolutions[i.id] == nil ? "Decide" : "Show") { model.selection = .realtime; p.toast = nil }
+                                .buttonStyle(.outlined).controlSize(.small)
+                        }
+                        Spacer(minLength: 0)
+                        Button { p.toast = nil } label: { Image(systemName: "xmark").font(.caption.weight(.bold)) }
+                            .buttonStyle(.plain).accessibilityLabel("Dismiss")
+                    }
+                }
+                .frame(width: 330)
+                .padding(18)
+                .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                .task(id: i.id) {
+                    try? await Task.sleep(for: .seconds(8))
+                    if p.toast?.id == i.id { p.toast = nil }
+                }
+            }
         }
+        .animation(reduceMotion ? .easeOut(duration: 0.15) : Motion.settle, value: p.toast?.id)
     }
 }
 

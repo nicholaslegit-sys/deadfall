@@ -61,6 +61,7 @@ final class Drill {
             .filter { FileManager.default.fileExists(atPath: $0.dir.appending(path: "Local State").path)       // a browser in use, not a stray folder
                       && (try? FileManager.default.contentsOfDirectory(atPath: $0.dir.path)) != nil }       // that macOS lets Deadfall into
     }
+    private weak var protection: Protection?
     var running = false
     var finished = false
     var stopped: Date?
@@ -77,6 +78,8 @@ final class Drill {
 
     func start(_ m: AppModel) {
         guard !running else { return }
+        protection = m.protection
+        Self.endLeftovers()
         steps = Self.plan
         currentLatency = nil
         running = true
@@ -241,10 +244,23 @@ final class Drill {
     private func within<T>(_ seconds: Double, _ check: () -> T?) async -> T? {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
+            protection?.poll()                              // the helper's newest catches now, not at the next 2 s tick
             if let r = check() { return r }
             try? await Task.sleep(for: .milliseconds(300))
         }
-        return nil
+        protection?.poll()                                  // one last look: a late wake can pass the deadline mid-sleep
+        return check()
+    }
+
+    /// A drill cut short (Deadfall quit or frozen mid-step) leaves its step frozen by the helper: end it before starting again.
+    private static func endLeftovers() {
+        guard let drill = binary?.path else { return }
+        var list = [pid_t](repeating: 0, count: 8192)
+        let n = proc_listallpids(&list, Int32(list.count * MemoryLayout<pid_t>.size))
+        for pid in list.prefix(Int(max(n, 0))) where pid > 1 && processPath(pid) == drill {
+            let group = getpgid(pid)
+            if group > 1 && group != getpgrp() { killpg(group, SIGKILL) } else { kill(pid, SIGKILL) }
+        }
     }
 
     /// Removes everything the drill made.

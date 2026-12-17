@@ -397,6 +397,9 @@ final class Protection {
     /// Called when the helper says a wallet app was changed, so its check runs again right away.
     @ObservationIgnored var onWalletChange: (() -> Void)?
     var resolutions: [String: String] = UserDefaults.standard.dictionary(forKey: "resolutions") as? [String: String] ?? [:]
+    /// The newest catch you were alerted to, which the window shows as a toast for a few seconds, and when.
+    var toast: Incident?
+    var toastAt = Date.distantPast
     /// Recovery steps you ticked off, by catch.
     var recovery: [String: [Int]] = UserDefaults.standard.dictionary(forKey: "recovery") as? [String: [Int]] ?? [:] {
         didSet { UserDefaults.standard.set(recovery, forKey: "recovery") }
@@ -581,6 +584,7 @@ final class Protection {
         for i in fresh { Telemetry.shared.caught(i.rule, i.level, tripwire: Telemetry.tripwire(i.rule, target: i.target, custom: tripwire.customDecoys), from: i.exe + "\n" + i.target) }
         if fresh.contains(where: { $0.rule == "wallet-changed" }) { onWalletChange?() }
         let (alerts, extra) = Self.burst(fresh.count)
+        if let newest = fresh.first { toast = newest; toastAt = .now }
         for i in fresh.prefix(alerts) {
             // Always a notification, never a window over your work: marked Critical when it is.
             let critical = i.level == .critical, decide = i.frozen && resolutions[i.id] == nil, caught = i.frozen || i.action == "ended"
