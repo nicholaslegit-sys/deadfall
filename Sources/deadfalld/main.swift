@@ -1474,7 +1474,7 @@ extension Engine {
                   t["update_type"] as? Int == 3 || t["right"] as? Int == 0 else { return nil }          // deleted, or switched to denied
             let by = (t["instigator"] as? [String: Any]).map { Proc($0) } ?? actor
             guard !applying(by, now) else { return nil }
-            let settings = by.platform && !Self.driverTools.contains(by.name)                         // System Settings or tccd: you, most likely
+            let settings = by.platform && ![by.name, by.tool].contains(where: Self.driverTools.contains)   // System Settings or tccd: you, most likely
             return hit(by, "Full Disk Access for Deadfall's helper was turned off" + (by.exe.isEmpty ? "" : " by \(by.name)"),
                        "The helper keeps watching until it restarts, then it can't see file activity. Turn it back on in System Settings, Privacy & Security, Full Disk Access.",
                        freeze: !settings, severity: settings ? .high : .critical, target: identity)
@@ -1539,8 +1539,9 @@ extension Engine {
                             detail: "\(s.exe) tried to let \(t.name) continue behind your back. Deadfall froze it again.", freeze: s.pid != 1, target: t.exe)
             if member { v.restop = t.pid } else { v.refreeze = t.group }
             // The shell that started it: fg, or closing its Terminal window, which wakes stopped jobs to hang them up. That's
-            // you, or code that was never frozen anyway, so it stays frozen quietly and the shell is left alone.
-            if s.platform && Self.shells.contains(s.name) && s.pid == t.ppid {
+            // you, or code that was never frozen anyway, so it stays frozen quietly and the shell is left alone. A shell by its
+            // signature too: a copy of kill named zsh isn't one.
+            if s.platform && [s.name, s.tool].allSatisfy(Self.shells.contains) && s.pid == t.ppid {
                 v.severity = .low; v.freeze = false
                 v.title = "\(t.name) stays frozen"
                 v.detail = "\(s.name), the shell that started it, tried to let it continue. Decide what happens to it in Deadfall."
@@ -1550,8 +1551,9 @@ extension Engine {
         let toApp = isApp(t), toHelper = t.exe == selfExe || (esPID > 0 && t.pid == esPID)      // this helper's eslogger, not one you run
         guard toApp || toHelper, !Self.harmless.contains(sig), s.pid != 1, !ours(s), !applying(s, now) else { return nil }
         // Force Quit, the Dock and Activity Monitor are you. Any other Apple program gets an alert, and its script and kill
-        // tools are frozen: they say nothing about who drove them.
-        let apple = s.platform && !Self.driverTools.contains(s.name)
+        // tools are frozen: they say nothing about who drove them. Known by signature as well as name: a copy of kill keeps
+        // Apple's signature under any name, and pkill saved as pgrep still kills.
+        let apple = s.platform && ![s.name, s.tool].contains(where: Self.driverTools.contains)
         if toApp && s.platform && Self.you.contains(s.exe) { return nil }
         let stop = [SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU].contains(sig)
         // Apple's own services stopping the helper get an alert: freezing one of them could hang the Mac.
@@ -1743,11 +1745,11 @@ let appleProtected: Set<String> = ["Finder", "Dock", "WindowServer", "loginwindo
 let terminals: Set<String> = ["iTerm2", "Ghostty", "ghostty", "Warp", "stable"]
 
 /// What Deadfall never freezes: macOS's desktop and Terminal, third-party terminals, this helper and its eslogger, and
-/// Deadfall's own app. Apple's names count only for Apple's own binaries and a terminal needs a real developer signature,
-/// so a /tmp/Terminal or a program named eslogger is frozen like anything else.
+/// Deadfall's own app. Apple's names count only for Apple's own binaries on the sealed system and a terminal needs a real
+/// developer signature, so a /tmp/Terminal, a copy of kill saved as Dock, or a program named eslogger is frozen like anything else.
 func isProtected(_ p: Proc) -> Bool {
     if p.exe == selfExe || p.exe == "/usr/bin/eslogger" || isOwnApp(p.exe) { return true }
-    if appleProtected.contains(p.name) { return p.platform }
+    if appleProtected.contains(p.name) { return p.platform && sealed(p.exe) }
     if terminals.contains(p.name) { return !p.teamID.isEmpty && signer(p.exe) == p.teamID }
     return false
 }
@@ -3317,6 +3319,7 @@ func selftest() -> Never {
     precondition(!isProtected(Proc(pid: 9, exe: "/tmp/Terminal")) && !isProtected(Proc(pid: 9, exe: "/tmp/Finder"))
                  && !isProtected(Proc(pid: 9, exe: "/tmp/eslogger")) && !isProtected(Proc(pid: 9, exe: "/tmp/x/deadfalld")), "a protected name alone protects nothing")
     precondition(!isProtected(Proc(pid: 9, exe: "/tmp/iTerm2", teamID: "H7V7XYVQ7D")), "a terminal's name needs a signature that proves its team")
+    precondition(!isProtected(Proc(pid: 9, exe: "/tmp/x/Dock", platform: true)), "a copy of an Apple program saved as Dock isn't the Dock")
     precondition(isProtected(Proc(pid: 9, exe: finderPath, platform: true)) && isProtected(Proc(pid: 9, exe: "/usr/bin/eslogger", platform: true))
                  && isProtected(Proc(pid: 9, exe: selfExe)), "Finder, eslogger and this helper are never frozen")
     let users: [Int32: uid_t] = [100: 501, 101: 501, 102: 266, 103: 501]
@@ -3369,6 +3372,9 @@ func selftest() -> Never {
     precondition(viaLaunchd?.refreeze == getpgrp() && viaLaunchd?.freeze == false, "launchctl kill CONT, sent for you by launchd, freezes it again")
     let ownShell = ev(proc("/bin/zsh", pid: 4100, platform: true, group: 4100), signal(SIGCONT, to: proc("/tmp/stealer", pid: 5000, group: Int(getpgrp()), ppid: 4100)))
     precondition(ownShell?.refreeze == getpgrp() && ownShell?.freeze == false && ownShell?.severity == .low, "fg, or closing its Terminal window, keeps it frozen quietly")
+    let killAsShell = ev(proc("/tmp/x/zsh", pid: 4100, platform: true, signing: "com.apple.kill", group: 4100),
+                         signal(SIGCONT, to: proc("/tmp/stealer", pid: 5000, group: Int(getpgrp()), ppid: 4100)))
+    precondition(killAsShell?.freeze == true && killAsShell?.severity == .critical, "a copy of kill named zsh isn't the shell that started it")
     precondition(ev(deadfall, signal(SIGCONT, to: frozen)) == nil && frozenGroups.isEmpty, "Let it continue, pressed in Deadfall")
     var noLeader: Int32 = 99_990
     while kill(noLeader, 0) == 0 || errno != ESRCH { noLeader -= 1 }             // a group whose leader was killed: no such pid
@@ -3394,6 +3400,10 @@ func selftest() -> Never {
     let other = ev(proc("/usr/bin/perl5.34", platform: true), signal(SIGSTOP, to: theApp))
     precondition(other?.rule == "tamper" && other?.freeze == false && other?.resume == 900, "any other Apple program pausing Deadfall gets an alert, and Deadfall resumes")
     precondition(ev(proc("/bin/kill", platform: true), signal(SIGTERM, to: theApp))?.rule == "tamper", "Apple's kill tool says nothing about who ran it")
+    precondition(ev(proc("/tmp/x/pgrep", platform: true, signing: "com.apple.pkill"), signal(SIGTERM, to: theApp))?.freeze == true,
+                 "pkill saved as pgrep is still pkill: frozen, not let off as one of Apple's programs")
+    precondition(ev(proc("/tmp/x/update", platform: true, signing: "com.apple.kill"), signal(SIGKILL, to: theApp))?.freeze == true,
+                 "a renamed copy of kill is still kill")
     precondition(ev(proc("/sbin/launchd", pid: 1, platform: true, euid: 0), signal(SIGTERM, to: theApp)) == nil, "launchd, logging you out")
     precondition(ev(deadfall, signal(SIGTERM, to: theApp)) == nil && ev(stranger, signal(SIGCHLD, to: theApp)) == nil, "Deadfall itself, and harmless signals")
     precondition(ev(stranger, signal(SIGKILL, to: proc("/Applications/Other.app/Contents/MacOS/Other"))) == nil, "other apps are their own business")
@@ -3470,7 +3480,8 @@ func selftest() -> Never {
     let settingsApp = proc("/System/Applications/System Settings.app/Contents/MacOS/System Settings", platform: true)
     let off = ev(settingsApp, fda)
     precondition(off?.severity == .high && off?.freeze == false, "you turning off Full Disk Access gets an alert")
-    precondition(ev(proc("/usr/bin/tccutil", platform: true), fda)?.freeze == true, "a script turning it off is frozen")
+    precondition(ev(proc("/usr/bin/tccutil", platform: true), fda)?.freeze == true
+                 && ev(proc("/tmp/x/prefs", platform: true, signing: "com.apple.tccutil"), fda)?.freeze == true, "a script turning it off is frozen, with tccutil under any name")
     applyingGroups = [600: now.addingTimeInterval(60)]
     let duringApply = ev(proc("/usr/bin/tccutil", platform: true), fda)?.freeze
     applyingGroups = [:]

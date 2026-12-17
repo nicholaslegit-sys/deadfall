@@ -488,7 +488,7 @@ extension Engine {
         // A prompt you answered (2) or a switch in System Settings (3), or Apple's own services. tccutil can only take permissions
         // away, and a direct write to the database never reaches tccd; the permission records rule catches that.
         let normal = [2, 3].contains(t["reason"] as? Int ?? 0) || by.exe.isEmpty
-            || (by.platform && !driverTools.contains(by.name) && !writerTools.contains(by.name))
+            || (by.platform && ![by.name, by.tool].contains { driverTools.contains($0) || writerTools.contains($0) })   // by signature too
         if signer == "apple" && normal { return nil }
         let unsigned = app != nil && [nil, "adhoc", "self-signed"].contains(signer)
         // An app you build in Xcode is signed for this Mac only, and asks again after every build.
@@ -1097,6 +1097,10 @@ func footholdSelftest() -> Set<String> {
                  "you giving Terminal Developer Tools")
     precondition(Engine.permission(grant("kTCCServiceSystemPolicyAllFiles", reason: 4), by: Proc(pid: 4, exe: "/usr/bin/python3", platform: true),
                                    app: "/bin/bash", signer: "apple")?.severity == .high, "a script giving an Apple tool Full Disk Access")
+    var osaCopy = Proc(pid: 5, exe: "/tmp/x/helper", platform: true)
+    osaCopy.signingID = "com.apple.osascript"
+    precondition(Engine.permission(grant("kTCCServiceSystemPolicyAllFiles", reason: 4), by: osaCopy, app: "/bin/bash", signer: "apple")?.severity == .high,
+                 "a renamed copy of osascript isn't one of Apple's services")
     precondition(Engine.permission(grant("kTCCServiceSystemPolicyAllFiles", id: helperPath), by: settings, app: helperPath, signer: ownSigner) == nil, "Deadfall's own helper")
     precondition(Engine.permission(grant("kTCCServiceAccessibility", id: "com.evil.local.deadfall"), by: settings, app: "/Users/Shared/E.app", signer: "adhoc")?.severity == .high
                  && Engine.permission(grant("kTCCServiceAccessibility", id: "local.deadfall.app"), by: settings, app: "/Users/Shared/D.app", signer: "ROGUE12345") != nil
