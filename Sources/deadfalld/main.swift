@@ -572,6 +572,7 @@ struct Engine {
             if appleService(p) { return nil }
             if g.apps.contains(where: { $0.matches(p) }) { return nil }
             if g.anySigned && !p.teamID.isEmpty && !Self.interpreter(p) { return nil }
+            if path.hasPrefix(home + "Library/Keychains/"), Self.securityShows(p) { return nil }
             let who = g.apps.isEmpty ? (g.anySigned ? "signed apps and Apple's own services" : "Apple's own services")
                                      : g.apps.map { (($0.path as NSString).lastPathComponent as NSString).deletingPathExtension }.joined(separator: ", ")
             return Verdict(rule: "guarded-file", severity: .critical, title: "\(p.name) read your \(g.label)",
@@ -928,6 +929,21 @@ extension Engine {
         var i = 0
         while i < words.count, words[i].hasPrefix("-") { i += words[i] == "-p" ? 2 : 1 }
         return i < words.count ? words[i] : ""
+    }
+    /// security's commands that only show what's there, each with the options that would make it change something instead:
+    /// list-keychains -s or default-keychain -s could send new passwords to a keychain someone else holds the password to.
+    static let securityCommands: [String: String] = ["find-identity": "", "find-certificate": "", "show-keychain-info": "",
+                                                     "list-keychains": "s", "default-keychain": "s", "login-keychain": "s"]
+    /// Apple's security tool, by its signature, started with one of those commands and only -q or -v before it, as its exec
+    /// recorded: what a build picking its signing key asks. Never -i or -p, which read more commands from its input, nor
+    /// find-generic-password, dump-keychain, export or unlock-keychain.
+    static func securityShows(_ p: Proc) -> Bool {
+        guard p.platform, p.signingID == "com.apple.security", let start = p.start,
+              let run = lineage.security[p.pid], run.start == start else { return false }
+        let words = Array(run.args.dropFirst())
+        guard let at = words.firstIndex(where: { !$0.hasPrefix("-") }), let setters = securityCommands[words[at]],
+              words[..<at].allSatisfy({ $0.count > 1 && $0.dropFirst().allSatisfy("qv".contains) }) else { return false }
+        return !words[(at + 1)...].contains { $0.hasPrefix("-") && $0.contains(where: setters.contains) }
     }
     /// The files curl is told to send: -T, --upload-file, -d @file and its kin, --json @file, -F name=@file or =<file.
     static func uploads(_ words: [String]) -> [String] {
@@ -2771,6 +2787,26 @@ func selftest() -> Never {
                  && gopen("/Library/Frameworks/Python.framework/Versions/3.13/bin/python3.13", keychain, team: "DJ3H93M7VJ")?.rule == "guarded-file",
                  "a signed interpreter runs any script: its signature doesn't vouch for it")
     precondition(gopen("/Users/u/Downloads/x", keychain)?.freeze == true)
+    // Apple's security tool reading the keychain: the command its exec recorded decides, never the program's name.
+    func sec(_ line: String, exe: String = "/usr/bin/security", platform: Bool = true, reused: Bool = false) -> Verdict? {
+        func me(_ start: String) -> [String: Any] {
+            ["audit_token": ["pid": 4300], "executable": ["path": exe], "is_platform_binary": platform, "signing_id": "com.apple.security", "start_time": start]
+        }
+        lineage.note(["process": me("2026-12-17T04:34:09.000000Z"), "event": ["exec": ["target": me("2026-12-17T04:34:09.000000Z"),
+                                                                                         "args": ["security"] + line.split(separator: " ").map(String.init)]]])
+        return noted(g.evaluate(["process": me(reused ? "2026-12-17T04:35:00.000000Z" : "2026-12-17T04:34:09.000000Z"),
+                                 "event": ["open": ["fflag": 1, "file": ["path": keychain]]]])?.1)
+    }
+    precondition(["find-identity -v -p codesigning", "-q find-certificate -a -p -c Apple", "list-keychains -d user", "default-keychain", "-v show-keychain-info"]
+                    .allSatisfy { sec($0) == nil } && sec("find-identity -v", exe: "/tmp/update") == nil,
+                 "security may list certificates, identities and keychains, as a build does to pick its signing key, under any name")
+    precondition(["find-generic-password -w -s x", "find-generic-password -ga me", "find-generic-password -s x", "find-internet-password -w -s x",
+                  "find-internet-password -gs x", "dump-keychain", "export -t identities -f pkcs12 -o /tmp/k.p12", "unlock-keychain -p pw",
+                  "-i find-identity", "-p x find-identity", "-qi find-identity", "list-keychains -s /tmp/k.keychain", "default-keychain -d user -s /tmp/k.keychain",
+                  "-- find-identity", ""].allSatisfy { sec($0)?.rule == "guarded-file" },
+                 "never a command that prints a password, exports a key or unlocks the keychain, -i's commands from its input, or a change to where passwords are kept")
+    precondition(sec("find-identity", exe: "/tmp/security", platform: false)?.rule == "guarded-file" && sec("find-identity", reused: true)?.rule == "guarded-file",
+                 "only Apple's own security, and only the process whose exec said so, not a later one given its pid")
     precondition(gopen("/Applications/Backup.app/Contents/MacOS/backupd", "/Users/u/.aws/credentials", team: "BACKUP1234") == nil, "a trusted backup app may read decoys")
     precondition(gopen("/Applications/Backup.app/Contents/MacOS/backupd", "/Users/u/.aws/credentials", team: "OTHER12345")?.rule == "decoy", "trust is pinned to the signer")
     precondition(gopen("/Applications/Backup.app/Contents/MacOS/backupd", keychain, team: "BACKUP1234") == nil)

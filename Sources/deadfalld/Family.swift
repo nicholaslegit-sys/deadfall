@@ -28,7 +28,8 @@ struct Lineage {
     var forkedBy: [Int32: Link] = [:]           // the process it was forked or spawned from, kept after launchd adopts it
     var answersTo: [Int32: Link] = [:]          // the process macOS holds responsible for it, such as the app behind a helper
     var born: [Int32: Int64] = [:]              // when the latest process seen with each pid started
-    // All three are keyed by pid, so they never hold more entries than macOS has pids.
+    var security: [Int32: (start: Int64, args: [String])] = [:]   // what each run of Apple's security tool was started to do
+    // All are keyed by pid, so they never hold more entries than macOS has pids.
 
     /// Records the process a fork or exec event is about, and returns its pid.
     @discardableResult
@@ -40,6 +41,10 @@ struct Lineage {
         guard p.pid > 1, let start = p.start else { return nil }
         if forker.pid > 1, let s = forker.start { born[forker.pid] = s }
         born[p.pid] = start
+        // Its open of your keychain doesn't say which command it runs; its exec's arguments, which it can't rewrite, do.
+        if child == nil {
+            security[p.pid] = p.platform && p.signingID == "com.apple.security" ? (start, (event["exec"] as? [String: Any])?["args"] as? [String] ?? []) : nil
+        }
         // A parent's start: exact from the process that forked, otherwise the kernel's or the last one seen with that
         // pid, as long as it started first. One that started later got the pid after the parent was gone.
         func startOf(_ pid: Int32) -> Int64? { [kinAt(pid)?.start, born[pid]].compactMap { $0 }.first { $0 <= start } }
@@ -59,6 +64,7 @@ struct Lineage {
         forkedBy = forkedBy.filter { $0.value.start >= cut }
         answersTo = answersTo.filter { $0.value.start >= cut }
         born = born.filter { $0.value >= cut }
+        security = security.filter { $0.value.start >= cut }
     }
 }
 
