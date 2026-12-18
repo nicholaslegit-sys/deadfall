@@ -321,7 +321,7 @@ rule Deadfall_Stealer_BrowserKeyRequest {
     $a = "find-generic-password" ascii wide
     $b = "Safe Storage" ascii wide
     // The key request alone is how yt-dlp, gallery-dl and browser_cookie3 read your own cookies: a stealer also sends them off.
-    $c1 = /curl\s[^\n]{0,80}(-F|--form|--data-binary|-T)/ ascii
+    $c1 = /curl\s.{0,80}-(F|-form|-data-binary|T)/ ascii      // "." stops at a newline; the shared "-" keeps YARA fast
     $c2 = "ditto -c" ascii
     $c3 = /zip\s+-r/ ascii
   condition: filesize < 50MB and $a and $b and any of ($c*)
@@ -365,7 +365,7 @@ rule Deadfall_Stealer_KeychainExfil {
   meta: description = "Copies the login keychain and packs or uploads it"
   strings:
     $k = "login.keychain-db" ascii wide
-    $c1 = /curl\s[^\n]{0,80}(-F|--form|--data-binary|-T)/ ascii
+    $c1 = /curl\s.{0,80}-(F|-form|-data-binary|T)/ ascii      // "." stops at a newline; the shared "-" keeps YARA fast
     $c2 = "ditto -c" ascii
     $c3 = /zip\s+-r/ ascii
   condition: filesize < 50MB and $k and any of ($c*)

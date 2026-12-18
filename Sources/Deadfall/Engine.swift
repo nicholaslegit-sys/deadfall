@@ -168,7 +168,7 @@ enum Engine {
 
         func run(_ roots: [URL]) -> Walk {
             for root in roots {
-                let p = root.standardizedFileURL.path
+                let p = Engine.rootPath(root)
                 var st = stat()
                 guard lstat(p, &st) == 0 else {
                     // A default scan includes optional folders and transient processes.
@@ -186,7 +186,7 @@ enum Engine {
             DispatchQueue.concurrentPerform(iterations: ProcessInfo.processInfo.activeProcessorCount) { _ in
                 var local = Walk()
                 while let dir = queue.pop() {
-                    if !cancel.isSet { list(dir, &local) }
+                    if !cancel.isSet { visit(dir, &local) }
                     queue.done()
                 }
                 merge(local)
@@ -201,10 +201,17 @@ enum Engine {
             }
         }
 
-        /// Decides what to do with a directory: skip it, check it as an app, or queue it for listing.
+        /// Skips a directory or queues it. An app's signature is checked by whichever worker takes it: checked here, a
+        /// folder of apps was verified one app at a time by the one worker listing it.
         private func enter(_ path: String, _ out: inout Walk, root: Bool = false) {
             let name = (path as NSString).lastPathComponent
             if (!root && skipDirs.contains(name)) || skipPlaces.contains(path) || path.hasPrefix(ownSupport) || path == Paths.clamDB || path == me { return }
+            queue.push(path)
+        }
+
+        /// Checks a queued directory as an app, then lists whatever still needs listing.
+        private func visit(_ path: String, _ out: inout Walk) {
+            let name = (path as NSString).lastPathComponent
             if name.hasSuffix(".app"), let app = appSignature(path) {
                 if app.ours { return }
                 let nested = path.dropLast(name.count).contains(".app/")     // helpers inside an app: the outer app is reported
@@ -212,7 +219,7 @@ enum Engine {
                 } else if app.sig == .broken {
                     out.findings.append(Finding(path: path, name: "App signature is broken or modified", engine: "Code signature", severity: .medium))
                 } else if !app.sig.trusted && !path.contains("/Xcode/") && !path.contains("/.build/") {
-                    out.findings.append(Finding(path: path, name: "App has no developer signature", engine: "Code signature", severity: .low))
+                    out.findings.append(Finding(path: path, name: unsignedApp(app.sig), engine: "Code signature", severity: .low))
                 }
                 // A valid developer signature seals the bundle: quick scans look only at its main executable.
                 if app.sig.trusted && !deepApps {
@@ -224,7 +231,7 @@ enum Engine {
                     return
                 }
             }
-            queue.push(path)
+            list(path, &out)
         }
 
         /// Lists one directory (fts reads it with getattrlistbulk): files are handled here, subfolders queued.
@@ -276,7 +283,8 @@ enum Engine {
             let name = (path as NSString).lastPathComponent
             let size = Int64(st.st_size)
             if size > maxSize { out.large += 1; return }
-            let mtime = Int64(st.st_mtimespec.tv_sec) * 1_000_000_000 + Int64(st.st_mtimespec.tv_nsec)
+            // A cache key: it wraps, never traps (a file can be dated 1677, which overflows in nanoseconds).
+            let mtime = Int64(st.st_mtimespec.tv_sec) &* 1_000_000_000 &+ Int64(st.st_mtimespec.tv_nsec)
             let kind = classify(name, size: size, mode: st.st_mode, inLaunchFolder: mem.path.contains("/Launch"))
             if kind == .no { return }
             let row = mem.row(name)
@@ -294,6 +302,14 @@ enum Engine {
                 tally.add(candidates: 1, hashed: 1)
             } else { out.errors += 1 }
         }
+    }
+
+    /// Where a scan root really is: /tmp, /etc and /var are links to /private, and a root that is a link was skipped.
+    /// Links inside the walk are still never followed.
+    static func rootPath(_ root: URL) -> String {
+        guard let r = realpath(root.path, nil) else { return root.standardizedFileURL.path }
+        defer { free(r) }
+        return String(cString: r)
     }
 
     /// Signature verdict for an app bundle, cached by its executable's size and modified time.
@@ -320,6 +336,12 @@ enum Engine {
         return (sig, exe, false)
     }
 
+    /// What a scan calls an app no registered developer signed. A self-signed one names a signer anyone can make up,
+    /// as apps re-signed by download sites do: told apart from an unsigned build, still Low (open-source apps do it too).
+    static func unsignedApp(_ sig: Signature) -> String {
+        sig == .selfSigned ? "App is self-signed, not by a registered developer" : "App has no developer signature"
+    }
+
     /// Deadfall's own designated requirement, worked out once.
     nonisolated(unsafe) static let ownRequirement: SecRequirement? = {
         var me: SecCode?, mine: SecStaticCode?, req: SecRequirement?
@@ -328,12 +350,30 @@ enum Engine {
         return req
     }()
 
+    /// Any version of Deadfall from the same developer: a build signed with a Developer ID team accepts other builds from
+    /// that team, which no one else can sign. An ad-hoc build has no team, so only that very build counts.
+    nonisolated(unsafe) static let ownTeam: SecRequirement? = {
+        var me: SecCode?, mine: SecStaticCode?, info: CFDictionary?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &mine) == errSecSuccess, let mine,
+              SecCodeCopySigningInformation(mine, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let team = (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String else { return nil }
+        return teamRequirement(team)
+    }()
+
+    static func teamRequirement(_ team: String) -> SecRequirement? {
+        var req: SecRequirement?
+        guard team.count == 10, team.allSatisfy({ $0.isASCII && ($0.isUppercase || $0.isNumber) }),
+              SecRequirementCreateWithString(("identifier \"local.deadfall.app\" and anchor apple generic and certificate leaf[subject.OU] = \"" + team + "\"") as CFString,
+                                             [], &req) == errSecSuccess else { return nil }
+        return req
+    }
+
     /// Only a real copy of Deadfall skips the scan: any app can claim Deadfall's bundle id, but not its signature.
     static func isDeadfall(_ path: String) -> Bool {
         var code: SecStaticCode?
-        guard let req = ownRequirement, SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess,
-              let code else { return false }
-        return SecStaticCodeCheckValidity(code, [], req) == errSecSuccess        // resources too: nothing can hide inside it
+        guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code else { return false }
+        // resources too: nothing can hide inside it
+        return [ownRequirement, ownTeam].contains { $0.map { SecStaticCodeCheckValidity(code, [], $0) == errSecSuccess } ?? false }
     }
 
     // MARK: Engines
@@ -363,22 +403,34 @@ enum Engine {
     /// What a rule scan found, and the files it didn't read, which mustn't be marked as checked.
     struct RuleScan { var found: [Finding] = []; var unread: Set<String> = [] }
 
+    /// No -a: with a scan list, YARA's timeout is one deadline for the whole list, not one per file. Past it YARA stops
+    /// reading the list, sometimes still exiting 0, so a long scan lost every result or passed files it never read.
+    /// A scan that runs too long is stopped with Cancel.
+    static let yaraFlags = ["-f", "-w", "-N", "-e", "--scan-list"]
+
     static func yaraScan(_ paths: [String], rules: ThreatDB.Compiled, cancel: Cancel) -> RuleScan {
         guard !paths.isEmpty else { return RuleScan() }
         let list = listFile(paths)
         defer { try? FileManager.default.removeItem(at: list) }
         let threads = String(ProcessInfo.processInfo.activeProcessorCount)
-        let r = sh(Paths.yara, ["-f", "-w", "-N", "-e", "-a", "20", "-p", threads, "--scan-list"] + rules.args + [list.path], started: cancel.track)
+        let r = sh(Paths.yara, ["-p", threads] + yaraFlags + rules.args + [list.path], started: cancel.track)
         cancel.track(nil)
-        // Stopped: its output may end mid-line, and the next scan checks these files again. Failed: none were read.
-        if cancel.isSet || r.status != 0 { return RuleScan(unread: Set(paths)) }
+        return ruleScan(r, paths: paths, stopped: cancel.isSet)
+    }
+
+    /// YARA's answer. Stopped or failed: every file is read again next time, but a hit it printed in full is still a hit;
+    /// a last line without its newline was cut off mid-write.
+    static func ruleScan(_ r: ShellResult, paths: [String], stopped: Bool) -> RuleScan {
+        let failed = stopped || r.status != 0
         // YARA goes on past a file it can't open, and says so: "error scanning <path>: could not open file".
         let unread = Set(r.err.split(separator: "\n").compactMap { l -> String? in
             guard l.hasPrefix("error scanning "), let colon = l.range(of: ": ", options: .backwards) else { return nil }
             return String(l[l.index(l.startIndex, offsetBy: 15)..<colon.lowerBound])
         })
         var out: [Finding] = []
-        for line in r.out.split(separator: "\n") {
+        var lines = r.out.split(separator: "\n")
+        if failed && !r.out.hasSuffix("\n") { lines = lines.dropLast() }
+        for line in lines {
             guard let space = line.firstIndex(of: " ") else { continue }
             let id = line[..<space], path = String(line[line.index(after: space)...])
             let parts = id.split(separator: ":", maxSplits: 1)
@@ -386,7 +438,7 @@ enum Engine {
             let (sev, engine) = severity(yaraNamespace: String(parts[0]), rule: String(parts[1]))
             out.append(Finding(path: path, name: readable(String(parts[1])), engine: engine, severity: sev))
         }
-        return RuleScan(found: out, unread: unread)
+        return RuleScan(found: out, unread: failed ? Set(paths) : unread)
     }
 
     static func clamScan(_ paths: [String], cancel: Cancel) -> RuleScan {
@@ -503,7 +555,7 @@ enum Engine {
         Store.shared.compact()
 
         // Hash intel: one join over everything Deadfall has ever seen, limited to what this scan covered.
-        let scope = roots.map { $0.standardizedFileURL.path }
+        let scope = roots.map(Engine.rootPath)
         let ignored = Store.shared.ignoredHashes()
         for hit in Store.shared.retroHunt() where !ignored.contains(hit.sha) {
             guard scope.contains(where: { hit.path == $0 || hit.path.hasPrefix($0 == "/" ? "/" : $0 + "/") }),

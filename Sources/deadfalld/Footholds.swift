@@ -65,12 +65,20 @@ func riskyLines(_ text: String) -> [(line: String, why: String)] {
         if line == tooBig { return "can't be checked" }
         let cmd = #"(^|[^\w.$-])"#      // the command itself, bare or with its folder, not the end of a longer name
         if has(line, cmd + #"(curl|wget|nscurl)\s"#) || line.contains("urlopen(") { return "downloads something" }
-        if has(line, #"base64\s+(-d|-D|--decode)\b|b64decode"#) { return "decodes hidden text" }
+        // xxd -r and openssl -d only when what they decode goes into a shell (XCSSET's echo HEX | xxd -p -r | sh), not into a file
+        if has(line, #"base64\s+(-d|-D|--decode)\b|b64decode"#) || ((line.contains("xxd") || line.contains("openssl")) && Loader.scan(line).decoded) {
+            return "decodes hidden text"
+        }
         if has(line, cmd + #"osascript\s"#) { return "runs AppleScript" }
         if line.contains("/dev/tcp/") || line.contains("/dev/udp/") { return "opens a network connection" }
         if has(line, #"(^|[\s;])(export\s+)?ZDOTDIR="#) { return "moves where zsh looks for its startup files" }
         let cmds = commands(line)
+        // The command itself, past sudo (the s1ngularity npm worm's sudo shutdown -h 0): not ssh host sudo reboot, nor compdef _reboot reboot
+        if cmds.contains(where: { c in ["shutdown", "halt", "reboot"].contains(((c.drop { $0 == "sudo" || $0.hasPrefix("-") }.first ?? "") as NSString).lastPathComponent) }) {
+            return "shuts the Mac down"
+        }
         if cmds.contains(where: { $0.first.map(hidden) == true }) { return "runs a hidden program" }
+        if cmds.contains(where: { $0.count > 1 && Engine.interpreter(Proc(pid: 0, exe: $0[0])) && hidden($0[1]) }) { return "runs a hidden script" }
         if cmds.contains(where: { ["source", "."].contains($0.first ?? "") && $0.count > 1 && tucked($0[1]) }) { return "runs a file from a hidden or shared folder" }
         // Ends in & (zsh's &| and &! too), maybe inside a ), or uses nohup, disown or setsid. Trimmed by hand, not by a pattern
         // with \s*\)?\s*: on & and a long run of spaces that one tries every split of the run.
@@ -203,7 +211,7 @@ var lastAppleScript = Date.distantPast
 /// Whether AppleScript can drive each Apple app bundle, by its Info.plist (`drivable`).
 var drivableBundles: [String: Bool] = [:]
 /// When each shared folder last got an unsigned-program alert.
-var sharedFolderAlerts: [String: Date] = [:]
+var sharedFolderAlerts: [String: Date] = [:], sharedFolderPrune = 256
 /// Files in your home folder that your shell startup files source, such as ~/.cargo/env: they run in every terminal too.
 /// Found at start and every half minute.
 var sourcedFiles: [String] = []
@@ -257,6 +265,8 @@ extension Engine {
         return [("/private/etc/periodic/", "a periodic script", periodic), ("/private/etc/periodic.conf", "periodic settings", periodic),
                 ("/private/etc/daily.local", "a periodic script", periodic), ("/private/etc/weekly.local", "a periodic script", periodic),
                 ("/private/etc/monthly.local", "a periodic script", periodic),
+                (homeDir + "Library/Scripts/Folder Action Scripts/", "a Folder Action script", "Folder Actions run it whenever a file lands in the folder it's attached to."),
+                ("/Library/Scripts/Folder Action Scripts/", "a Folder Action script", "Folder Actions run it whenever a file lands in the folder it's attached to."),
                 ("/Library/Security/SecurityAgentPlugins/", "a login screen plugin", "Login screen plugins run as root whenever someone logs in or unlocks."),
                 ("/Library/DirectoryServices/PlugIns/", "a directory services plugin", "These run inside macOS's account service, as root."),
                 ("/Library/Spotlight/", "a Spotlight importer", "Spotlight importers run on every file Spotlight indexes."),
@@ -273,7 +283,7 @@ extension Engine {
     var watchedNeedles: [String] {
         Self.shellFiles.map { homeDir + $0 } + sourcedFiles + Self.hookFiles + Self.policyFiles
             + ["/private/etc", "/private/var/at", "/Library/Security/SecurityAgentPlugins", "/Library/DirectoryServices/PlugIns",
-               "/Library/Spotlight", "/Library/QuickLook", "/Library/Application Support/com.apple.TCC", "/Applications"]
+               "/Library/Spotlight", "/Library/QuickLook", "/Library/Scripts/Folder Action Scripts", "/Library/Application Support/com.apple.TCC", "/Applications"]
             // Git's, the AI tools' and SSH's settings, by their folders so a file renamed into one is seen; the network's and trust's.
             // Substrings again: "/etc/gitconfig" is Homebrew's and the system's, "Application Support/Claude" Claude's and Claude Code's.
             + [".claude", ".cursor", ".codeium", ".gemini", ".codex"].map { homeDir + $0 }
@@ -513,9 +523,9 @@ extension Engine {
     func onPermission(_ t: [String: Any], _ actor: Proc) -> (Proc, Verdict)? {
         guard Self.powerful[t["service"] as? String ?? ""] != nil, [1, 2].contains(t["update_type"] as? Int ?? 0),
               [2, 3].contains(t["right"] as? Int ?? 0) else { return nil }
-        let by = (t["instigator"] as? [String: Any]).map { Proc($0) } ?? actor
+        let by = (t["instigator"] as? NSDictionary).map { Proc($0) } ?? actor
         let identity = t["identity"] as? String ?? ""
-        let app = appPath(identity, byPath: t["identity_type"] as? Int == 1, hints: [Proc(t["responsible"] as? [String: Any]), by, actor],
+        let app = appPath(identity, byPath: t["identity_type"] as? Int == 1, hints: [Proc(t["responsible"]), by, actor],
                       service: t["service"] as? String ?? "")
         let sig = app.flatMap { signer($0) }
         guard let v = Self.permission(t, by: by, app: app, signer: sig) else { return nil }
@@ -721,6 +731,11 @@ func footholdSelftest() -> Set<String> {
                "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/tmp/h", "export PYTHONPATH=~/Library/Caches/py",
                "/tmp/updater &!"]
     for l in bad { precondition(riskyLines(l).count == 1, "\(l) is risky") }
+    precondition(riskyLines("sudo shutdown -h 0").first?.why == "shuts the Mac down" && riskyLines("echo 6375726c | xxd -p -r | sh").first?.why == "decodes hidden text"
+                 && riskyLines("openssl enc -d -aes-256-cbc -a -k x -in ~/.d | sh").count == 1 && riskyLines("zsh ~/.zshrc_aliases >/dev/null 2>&1 &").count == 1
+                 && riskyLines("python3 ~/.npl &").first?.why == "runs a hidden script"
+                 && riskyLines("compdef _reboot reboot\nssh pi@raspberrypi.local sudo reboot\nalias rb='sudo reboot'\nxxd -r -p fw.hex fw.bin\nxxd -l 16 f\nopenssl version").isEmpty,
+                 "the s1ngularity worm's shutdown line, XCSSET's xxd and openssl decoders into a shell, an interpreter running a hidden script; not reboot as a word or a decode to a file")
     precondition(riskyLines("weather() {\n  curl -s wttr.in\n}").isEmpty, "a function nothing calls isn't risky")
     // A line made to make a pattern crawl is checked in a moment; one too long to check is a finding, not silence
     let clock = Date(), crawl = ": 'x&" + String(repeating: " ", count: 8_000) + "y'", overlong = ": 'x&" + String(repeating: " ", count: 20_000) + "y'"
@@ -814,6 +829,8 @@ func footholdSelftest() -> Set<String> {
     precondition(ev(proc("/opt/homebrew/Library/Homebrew/vendor/portable-ruby/3.4.5/bin/ruby"), changed(home + "/Library/QuickLook/QLStephen.qlgenerator/x"))?.severity == .low,
                  "brew install --cask qlstephen is kept in the log, without a notification")
     precondition(ev(proc("/usr/bin/pax", platform: true), changed("/Library/QuickLook/P.qlgenerator/x"))?.severity == .high, "Apple's command-line tools a script drives")
+    precondition(ev(proc("/usr/bin/osacompile", platform: true), changed(home + "/Library/Scripts/Folder Action Scripts/x.scpt"))?.rule == "startup-changed",
+                 "a Folder Action script, which runs whenever a file lands in the folder it's attached to")
 
     // Cron and at: anything new is worth knowing, a download is worth worrying about
     let job = "#!/bin/sh\n# atrun uid=501 gid=20\n# mail u 0\numask 22\nPATH=/usr/bin:/bin; export PATH\nGITHUB_TOKEN=ghp_x; export GITHUB_TOKEN\n"
@@ -994,7 +1011,8 @@ func footholdSelftest() -> Set<String> {
                  #"{"event":{"close":{"modified":true,"target":{"path":"\/private\/etc\/hosts"}}}}"#,
                  #"{"event":{"close":{"modified":true,"target":{"path":"\/Library\/Preferences\/SystemConfiguration\/preferences.plist"}}}}"#,
                  #"{"event":{"rename":{"destination":{"new_path":{"dir":{"path":"\#(home)"},"filename":".curlrc"}}}}}"#,
-                 #"{"event":{"close":{"modified":true,"target":{"path":"\/opt\/homebrew\/etc\/wgetrc"}}}}"#] {
+                 #"{"event":{"close":{"modified":true,"target":{"path":"\/opt\/homebrew\/etc\/wgetrc"}}}}"#,
+                 #"{"event":{"close":{"modified":true,"target":{"path":"\/Library\/Scripts\/Folder Action Scripts\/x.scpt"}}}}"#] {
         precondition(line.withCString { interesting($0, strlen($0), w.changes) && interesting($0, strlen($0), w.watched) && worthReading($0, strlen($0), Needles([]), w) },
                      "watch prefilter passes \(line)")
     }

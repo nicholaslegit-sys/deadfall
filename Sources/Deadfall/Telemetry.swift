@@ -21,7 +21,7 @@ final class Telemetry {
         "first-run": .dropper, "disk-image-script": .dropper, "loader": .dropper, "hidden-home-binary": .dropper, "script-editor": .dropper,
         "crypto-miner": .miner,
         "tamper": .tamper,
-        "xprotect": .malware,
+        "xprotect": .malware, "reverse-shell": .malware,
         // Alerts about things you may well have done yourself: a pasted installer, Gatekeeper switched off, a new
         // account, screen sharing, a permission granted.
         "pipe-to-shell": nil, "terminal-killed": nil, "gatekeeper-off": nil, "gatekeeper-override": nil, "unsigned-temp": nil,

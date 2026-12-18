@@ -52,6 +52,23 @@ struct TrustedApp: Codable, Hashable, Identifiable {
         return out.sorted()
     }
 
+    /// An Electron app that lets any script run as it: its developer left RunAsNode, NODE_OPTIONS or --inspect on (fuses 0,
+    /// 2, 3 after Electron's fuse sentinel). Trusting it would trust every script started through it.
+    static func runsScripts(_ app: String) -> Bool {
+        let framework = app + "/Contents/Frameworks/Electron Framework.framework/Electron Framework"
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: framework), options: .alwaysMapped) else { return false }
+        let sentinel = Data("dL7pKGdnNz796PbbjQWNKmHXBZaB9tsX".utf8)
+        var from = data.startIndex
+        while let r = data.range(of: sentinel, in: from..<data.endIndex) {     // one wire per architecture
+            let wire = r.upperBound + 2                                         // a version byte, then the count
+            guard wire <= data.endIndex else { break }
+            let fuses = data[wire..<min(wire + Int(data[r.upperBound + 1]), data.endIndex)]
+            if [0, 2, 3].contains(where: { fuses.count > $0 && fuses[fuses.startIndex + $0] == UInt8(ascii: "1") }) { return true }
+            from = r.upperBound
+        }
+        return false
+    }
+
     /// The app bundle a process belongs to, or the executable itself.
     static func owner(of exe: String) -> String {
         guard let r = exe.range(of: ".app/") else { return exe }
@@ -102,6 +119,12 @@ struct GuardedFile: Codable, Hashable, Identifiable {
             .init(id: "trezor", label: "Trezor Suite", symbol: "shield.lefthalf.filled", root: support + "@trezor/", apps: ["/Applications/Trezor Suite.app"]),
             .init(id: "bitcoin", label: "Bitcoin Core wallets", symbol: "bitcoinsign.square.fill", root: support + "Bitcoin/wallets/",
                   apps: ["/Applications/Bitcoin-Qt.app", "/Applications/Bitcoin Core.app"]),
+            .init(id: "coinomi", label: "Coinomi wallet", symbol: "bitcoinsign.circle", root: support + "Coinomi/wallets/",
+                  apps: ["/Applications/Coinomi.app", "/Applications/Coinomi Wallet.app"]),
+            .init(id: "guarda", label: "Guarda wallet", symbol: "bitcoinsign.circle", root: support + "Guarda/", apps: ["/Applications/Guarda.app"]),
+            .init(id: "wasabi", label: "Wasabi wallet", symbol: "bitcoinsign.circle", root: ".walletwasabi/client/Wallets/",
+                  apps: ["/Applications/Wasabi Wallet.app"]),
+            .init(id: "sparrow", label: "Sparrow wallet", symbol: "bitcoinsign.circle", root: ".sparrow/wallets/", apps: ["/Applications/Sparrow.app"]),
         ]
     }()
 
@@ -184,6 +207,7 @@ struct Tripwire: Codable, Equatable {
         if !readers.isEmpty { parts.append("let " + GuardedFile.list(readers) + " read files you guarded") }
         if let n = approved?.count, n > 0 { parts.append("let \(n) paused download\(n == 1 ? "" : "s") run") }
         if response == .alert { parts.append("only alert, never freeze") }
+        else if learning, let u = learnUntil { parts.append("only alert, never freeze, until " + u.formatted(date: .abbreviated, time: .omitted)) }
         if response == .end || response == .askThenEnd { parts.append("end caught programs" + (response == .end ? "" : " you don't answer for")) }
         let added = customGuards.filter { !disabledGuards.contains($0.id) }.map(\.label)
         if !added.isEmpty { parts.append("guard " + GuardedFile.list(added) + " from every app but Apple's") }
@@ -224,12 +248,12 @@ struct Tripwire: Codable, Equatable {
         for c in approved ?? [] { a += ["--approve", c] }
         switch response {
         case .ask: break
-        case .askThenEnd: a += ["--end-after", String(max(1, endAfterMinutes) * 60)]
+        case .askThenEnd: a += ["--end-after", String(min(max(1, endAfterMinutes), 240) * 60)]       // the Stepper's range: UserDefaults can hold anything
         case .alert: a += ["--response", "alert"]
         case .end: a += ["--response", "end"]
         }
         // Kept after it passes, so an expired learning period doesn't ask for another password.
-        if let u = learnUntil { a += ["--alert-until", String(Int(u.timeIntervalSince1970))] }
+        if let u = learnUntil, let s = Int(exactly: u.timeIntervalSince1970.rounded(.down)) { a += ["--alert-until", String(s)] }
         return a
     }
 

@@ -28,3 +28,15 @@ The Fire drill page runs the steps one at a time, shows which protection caught 
 The summary separates detections, macOS blocks, misses and skipped tests. A detection includes alerts. Skipped steps do not count toward the percentage. The timing line shows the median, 95th and 99th percentile of up to 100 recent successful synthetic uploader measurements, stored locally in milliseconds. A handful of results cannot establish typical protection speed. Misses are listed separately.
 
 If a step gets through on your Mac, [tell us](https://github.com/nicholaslegit-sys/deadfall/issues/new?template=detection.yml).
+
+## Testing with real malware
+
+The drill only re-enacts what malware does. To see what Deadfall does against the real thing, use [`scripts/vm-sample-test.sh`](../scripts/vm-sample-test.sh) in a macOS virtual machine you throw away afterwards, never on your Mac. Anything that connects the VM to your Mac lets malware reach it, so before the first sample and again before each one, the script checks that:
+- it's in a macOS VM;
+- no network adapter, socket device, shared folder (even one not mounted) or second disk is attached;
+- no guest tools are installed and no clipboard channel to your Mac exists;
+- the VM has one account, never signed in to an Apple ID, without sudo that skips the password, and the script isn't running as root.
+
+If any of these fails, or can't be checked, it stops. Samples never get a network, so some VM apps can't be used; Tart always adds one.
+
+Set up a fresh VM. Install Deadfall, turn protection on, set the response to Freeze. Download the samples inside the VM, never on your Mac, and unpack them there. Then remove the network adapter and take a snapshot. Run the script in the VM's Terminal on the samples' folder. It scans the folder, then runs each sample alone for up to a minute. It writes which samples the scanner flagged and which ones real-time protection caught, with the rule and how many seconds it took, to `~/deadfall-results.tsv`. Read the results on screen, then revert the VM to its snapshot or delete it.

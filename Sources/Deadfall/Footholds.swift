@@ -102,12 +102,26 @@ enum Footholds {
             if line == tooBig { return "can't be checked" }
             let cmd = #"(^|[^\w.$-])"#      // the command itself, bare or with its folder, not the end of a longer name
             if has(line, cmd + #"(curl|wget|nscurl)\s"#) || line.contains("urlopen(") { return "downloads something" }
-            if has(line, #"base64\s+(-d|-D|--decode)\b|b64decode"#) { return "decodes hidden text" }
+            let interpreters: Set = ["sh", "bash", "zsh", "dash", "ksh", "csh", "tcsh", "fish", "python", "python3", "perl", "ruby", "node", "php", "osascript"]
+            func runner(_ w: String?) -> Bool { w.map { interpreters.contains(($0 as NSString).lastPathComponent) } == true }
+            // xxd -r and openssl -d only when what they decode goes into a shell (XCSSET's echo HEX | xxd -p -r | sh), not into a file
+            let piped = line.split(separator: "|").map { $0.split(separator: " ").map(String.init) }
+            let decodesIntoRunner = zip(piped, piped.dropFirst()).contains { seg, next in
+                (seg.contains { $0.hasSuffix("xxd") } && seg.contains { $0.hasPrefix("-") && $0.contains("r") }
+                    || seg.contains { $0.hasSuffix("openssl") } && seg.contains("-d"))
+                    && runner(next.first { !$0.isEmpty })
+            }
+            if has(line, #"base64\s+(-d|-D|--decode)\b|b64decode"#) || decodesIntoRunner { return "decodes hidden text" }
             if has(line, cmd + #"osascript\s"#) { return "runs AppleScript" }
             if line.contains("/dev/tcp/") || line.contains("/dev/udp/") { return "opens a network connection" }
             if has(line, #"(^|[\s;])(export\s+)?ZDOTDIR="#) { return "moves where zsh looks for its startup files" }
             let cmds = commands(line)
+            // The command itself, past sudo (the s1ngularity npm worm's sudo shutdown -h 0): not ssh host sudo reboot, nor compdef _reboot reboot
+            if cmds.contains(where: { c in ["shutdown", "halt", "reboot"].contains(((c.drop { $0 == "sudo" || $0.hasPrefix("-") }.first ?? "") as NSString).lastPathComponent) }) {
+                return "shuts the Mac down"
+            }
             if cmds.contains(where: { $0.first.map(hidden) == true }) { return "runs a hidden program" }
+            if cmds.contains(where: { $0.count > 1 && runner($0[0]) && hidden($0[1]) }) { return "runs a hidden script" }
             if cmds.contains(where: { ["source", "."].contains($0.first ?? "") && $0.count > 1 && tucked($0[1]) }) { return "runs a file from a hidden or shared folder" }
             let background = endsInBackground(line) || has(line, #"\bnohup\s|\bdisown\b|\bsetsid\s"#)
             if background && cmds.contains(where: { $0.first.map(tucked) == true }) { return "starts something in the background from a hidden or shared folder" }
@@ -558,6 +572,10 @@ extension Footholds {
               && riskyLines("launchctl setenv BASH_ENV ~/.config/x").count == 1
               && riskyLines("export NODE_OPTIONS=--max-old-space-size=4096\nexport PYTHONPATH=~/Projects/lib\nexport DYLD_LIBRARY_PATH=/opt/homebrew/lib").isEmpty,
               "zsh's &!, a Library program left running, and variables that make programs load code; not everyday ones")
+        check(riskyLines("sudo shutdown -h 0").first?.why == "shuts the Mac down" && riskyLines("echo 6563686f | xxd -p -r | sh").first?.why == "decodes hidden text"
+              && riskyLines("python3 ~/.npl").first?.why == "runs a hidden script"
+              && riskyLines("compdef _reboot reboot\nssh pi@raspberrypi.local sudo reboot\nxxd -r -p fw.hex fw.bin").isEmpty,
+              "the same new lines the helper alerts on: shutting down, decoding into a shell, a hidden script; not the look-alikes")
         // Shell startup lines: what installers and dotfile managers write stays quiet. Same cases as the helper's.
         let innocent = """
         eval "$(/opt/homebrew/bin/brew shellenv)"

@@ -89,7 +89,7 @@ final class Scanner {
         var paths = Set(pids.prefix(Int(max(n, 0))).map(processPath))
         paths.formUnion(Audits.listStartupItems().map(\.program))
         let sealed = ["/System/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/usr/lib/", "/bin/", "/sbin/", "/Library/Apple/"]
-        let covered = roots.map { $0.standardizedFileURL.path + "/" } + sealed
+        let covered = roots.map { Engine.rootPath($0) + "/" } + sealed
         return paths.filter { $0.hasPrefix("/") && !covered.contains(where: $0.hasPrefix) }.sorted().map(URL.init(fileURLWithPath:))
     }
 

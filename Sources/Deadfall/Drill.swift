@@ -263,20 +263,25 @@ final class Drill {
         }
     }
 
-    /// Removes everything the drill made.
-    private func cleanUp(_ m: AppModel) async {
+    /// Removes everything the drill made. Also run at launch: a drill cut short (frozen, quit, the app replaced
+    /// mid-run) never reached its own clean-up, and left a startup item and decoys behind.
+    static func removeFiles() {
         let fm = FileManager.default, h = Paths.home
         for path in ["Downloads/deadfall-drill-update.sh", "Downloads/deadfall-drill-eicar.com", "Pictures/Deadfall Drill",
                      "Library/LaunchAgents/local.deadfall.drill.plist"] {
             try? fm.removeItem(at: h.appending(path: path))
         }
         try? fm.removeItem(atPath: "/tmp/deadfall-drill")
-        try? fm.removeItem(atPath: Self.escapeDir)
-        for b in Self.browserDirs {
+        try? fm.removeItem(atPath: escapeDir)
+        for b in browserDirs {
             let dir = b.dir.appending(path: "External Extensions")
-            try? fm.removeItem(at: dir.appending(path: Self.extensionID + ".json"))
+            try? fm.removeItem(at: dir.appending(path: extensionID + ".json"))
             rmdir(dir.path)                                             // only if that left it empty
         }
+    }
+
+    private func cleanUp(_ m: AppModel) async {
+        Self.removeFiles()
         m.audits.browserExtensions = await Task.detached { Audits.listBrowserExtensions() }.value
         m.protection.downloadFindings.removeAll { $0.path.contains("deadfall-drill") }
         m.audits.startup = await Task.detached { Audits.allStartupItems() }.value

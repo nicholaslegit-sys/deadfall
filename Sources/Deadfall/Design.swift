@@ -833,7 +833,7 @@ struct TripwireView: View {
     /// Anything that isn't a decoy is counted under the program that did it, so an app reading 160 guarded files is one bait, not 160.
     static func trips(_ open: [Incident], decoys: [Decoy]) -> [Bait] {
         var out: [Bait] = []
-        for i in open.sorted(by: { $0.date < $1.date }) {
+        for i in open.sorted(by: { $0.time < $1.time }) {      // the helper's times are fixed-width UTC: no parsing per comparison
             let d = decoys.first { $0.path == i.target }
             let program = URL(filePath: TrustedApp.owner(of: i.exe)).deletingPathExtension().lastPathComponent
             let label = d?.label ?? (program.isEmpty ? i.title : program)

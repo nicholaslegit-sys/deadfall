@@ -277,7 +277,8 @@ private struct TripwireSettings: View {
             Button("Add an app…") {
                 // Trust lets an app read your decoys and guarded files: it asks for you every time, as trusting from a catch does.
                 if let a = pickApp() {
-                    if !p.tripwire.trusted.contains(a) { Task { if await p.lock.unlock("trust \(a.name)", always: true) { p.tripwire.trusted.append(a) } } }
+                    if TrustedApp.runsScripts(a.path) { problem = Protection.runsScriptsNote(a.name) }
+                    else if !p.tripwire.trusted.contains(a) { Task { if await p.lock.unlock("trust \(a.name)", always: true) { p.tripwire.trusted.append(a) } } }
                 } else if pickedBroken { problem = "That app's signature is broken, so Deadfall can't tell it apart from a tampered copy." }
             }
         } header: {
