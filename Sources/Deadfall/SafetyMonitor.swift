@@ -119,7 +119,9 @@ final class SafetyMonitor {
             model.audits.browserExtensions = extensions
             compare(extensions)
         }
-        if Date().timeIntervalSince(lastIntegrity) > 1800, model.protection.state == .on,
+        // Every tick while a problem shows, whatever the state, so the warning goes within minutes of the fix (turning
+        // protection off and on), not half an hour later.
+        if (Date().timeIntervalSince(lastIntegrity) > 1800 && model.protection.state == .on) || !integrityStatus.isEmpty,
            Bundle.main.bundlePath == "/Applications/Deadfall.app" {
             lastIntegrity = Date()
             let failures = await Task.detached { Integrity.local().filter { !$0.ok }.map(\.what) }.value

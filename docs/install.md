@@ -44,7 +44,7 @@ shasum -a 256 -c --ignore-missing SHA256SUMS.txt  # every file you downloaded sa
 
 The signature says the maintainer vouches for those files; the attestation says the release workflow built them.
 
-In-app updates of ad-hoc builds require a recent authenticated GitHub CLI at /opt/homebrew/bin/gh. The CLI contacts GitHub to verify the package against the repository, release workflow and main branch before Deadfall asks for administrator access. If verification fails, installation stops. On Developer ID builds the updater requires a matching installer team and Gatekeeper acceptance on the root-owned copy.
+In-app updates of ad-hoc builds require a recent GitHub CLI at /opt/homebrew/bin/gh. It checks the package against the release's attestation (`Deadfall-<version>.sigstore.json`), which must name this repository, its release workflow and the main branch, before Deadfall asks for administrator access. No GitHub login is needed for releases that carry that file; older ones are looked up on GitHub, which needs `gh auth login`. If verification fails, installation stops. On Developer ID builds the updater requires a matching installer team and Gatekeeper acceptance on the root-owned copy.
 
 ## Build a notarized installer
 

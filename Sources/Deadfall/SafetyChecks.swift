@@ -48,7 +48,9 @@ enum ProjectReview {
                     continue
                 }
                 report.fingerprints[name] = fingerprint(data)
-                if ChangeReview.credentialWarning(content) {
+                // Not npm's lockfile: it's generated, holds no key=value secrets, and can be megabytes the pattern takes
+                // seconds over, every 30 seconds while a project is watched.
+                if name != "package-lock.json", ChangeReview.credentialWarning(content) {
                     report.warnings.append("\(name) — Possible embedded credential. Verify locally and rotate any exposed values.")
                 }
                 report.warnings += inspect(name, content)

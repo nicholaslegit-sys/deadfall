@@ -102,6 +102,16 @@ struct DocumentVault {
     }
 }
 
+extension DocumentVault {
+    /// The protected documents a ransomware catch reached: those in a folder it wrote in. By folder, as ransomware writes
+    /// report.pdf.locked and deletes report.pdf, or renames it to a random name, and the catch lists only what it wrote.
+    /// Recovery only adds copies to a new folder, so an untouched document costs nothing.
+    static func hit(written: [String], enrolled: [String]) -> [String] {
+        let dirs = Set(written.map { ($0 as NSString).deletingLastPathComponent })
+        return enrolled.filter { dirs.contains(($0 as NSString).deletingLastPathComponent) }
+    }
+}
+
 #if os(macOS) && !PORTABLE_TESTS
 extension DocumentVault {
     static var location: URL { Paths.support.appendingPathComponent("DocumentVault") }
@@ -169,9 +179,23 @@ final class RecoveryMonitor {
                 enrolled.append(file.standardizedFileURL.path)
                 UserDefaults.standard.set(enrolled, forKey: "protectedDocuments")
                 saved += 1
+            } catch DocumentVault.Fault.duplicate where !enrolled.contains(file.standardizedFileURL.path) {
+                // A saved version this list lost (a quit mid-save, reset preferences): list it, so it can be recovered or removed.
+                enrolled.append(file.standardizedFileURL.path)
+                UserDefaults.standard.set(enrolled, forKey: "protectedDocuments")
+                problem = "\(file.lastPathComponent) already had a saved version. Remove it to save the current one."
             } catch { problem = error.localizedDescription }
         }
         message = "Saved \(saved) of \(files.count) documents. " + (problem ?? "")
+    }
+
+    /// Stops protecting a document and deletes its saved version: to save a newer one, or to make room in a full vault.
+    func remove(_ path: String) async {
+        guard !busy, await SettingsLock.shared.unlock("stop protecting a document") else { return }
+        try? FileManager.default.removeItem(at: DocumentVault.location.appendingPathComponent(hex(SHA256.hash(data: Data(path.utf8))) + ".dfbackup"))
+        enrolled.removeAll { $0 == path }
+        UserDefaults.standard.set(enrolled, forKey: "protectedDocuments")
+        message = "Stopped protecting \((path as NSString).lastPathComponent). Choose it again to save its current version."
     }
 
     func caught(_ incident: Incident) {
@@ -190,7 +214,7 @@ final class RecoveryMonitor {
         guard !busy else { return }
         while !pending.isEmpty {
             let incident = pending.removeFirst()
-            let paths = Set(incident.affected ?? [incident.target]).intersection(enrolled)
+            let paths = DocumentVault.hit(written: incident.affected ?? [incident.target], enrolled: enrolled)
             if automatic, !paths.isEmpty, let id = UUID(uuidString: incident.id) {
                 perform(Array(paths), id: id)
                 break

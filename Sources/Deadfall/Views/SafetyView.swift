@@ -88,6 +88,7 @@ struct SafetyView: View {
 
 private struct DocumentRecoveryView: View {
     @Bindable var monitor: RecoveryMonitor
+    @State private var removing: String?
 
     var body: some View {
         SectionTitle(text: "Ransomware recovery", detail: "Choose trusted versions of important documents before an incident. Deadfall saves encrypted copies on this Mac. When the helper reports damage to a protected path, automatic recovery saves a verified copy in a separate folder. It leaves the affected document untouched.")
@@ -115,8 +116,15 @@ private struct DocumentRecoveryView: View {
                                 monitor.restore(path)
                             }
                         }.buttonStyle(.outlined).disabled(monitor.busy)
+                        Button("Remove…") { removing = path }.buttonStyle(.outlined).disabled(monitor.busy)
                     }
                 }
+            }
+            .confirmationDialog("Stop protecting \(((removing ?? "") as NSString).lastPathComponent)?", isPresented: Binding(
+                get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { path in
+                Button("Delete its saved version", role: .destructive) { Task { await monitor.remove(path) } }
+            } message: { _ in
+                Text("Its saved version is deleted and can't be recovered. The document itself isn't changed.")
             }
         }
     }

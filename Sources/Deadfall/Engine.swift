@@ -246,12 +246,12 @@ enum Engine {
             while true {
                 errno = 0
                 guard let ent = fts_read(fts) else {
-                    if errno != 0 { out.errors += 1; listed = false }
+                    if errno != 0 { if errno != ENOENT { out.errors += 1 }; listed = false }
                     break
                 }
                 let e = ent.pointee
                 if [FTS_ERR, FTS_DNR, FTS_NS].contains(Int32(e.fts_info)) {
-                    out.errors += 1
+                    if Engine.missed(Int32(e.fts_info), errno: e.fts_errno, owner: e.fts_info == FTS_DNR ? e.fts_statp.pointee.st_uid : getuid()) { out.errors += 1 }
                     listed = false
                     continue
                 }
@@ -289,7 +289,10 @@ enum Engine {
             if kind == .no { return }
             let row = mem.row(name)
             if kind == .magic && row == nil {
-                guard let executable = hasExecutableMagic(path) else { out.errors += 1; return }
+                guard let executable = hasExecutableMagic(path) else {
+                    if Engine.missed(FTS_ERR, errno: errno, owner: st.st_uid) { out.errors += 1 }
+                    return
+                }
                 if !executable { return }
             }
             if let row, row.size == size, row.mtime == mtime, let sha = row.sha {
@@ -300,8 +303,17 @@ enum Engine {
                 out.candidates.append(Candidate(path: path, dir: mem.id, name: name, size: size, mtime: mtime,
                                                 sha: sha, rules: 0, clam: 0, changed: true))
                 tally.add(candidates: 1, hashed: 1)
-            } else { out.errors += 1 }
+            } else if Engine.missed(FTS_ERR, errno: errno, owner: st.st_uid) { out.errors += 1 }
         }
+    }
+
+    /// Whether an entry the scan couldn't read is a gap in it. Not one gone since it was queued (a build's or a browser's
+    /// temporary folder), nor a folder or file only root or another account may open (SIP's and macOS's own under /Library,
+    /// a root-only installer package): no access setting opens those. One of yours that macOS keeps from Deadfall is one:
+    /// Full Disk Access opens it. A file fts couldn't stat has no owner to go by.
+    static func missed(_ info: Int32, errno err: Int32, owner: uid_t) -> Bool {
+        if err == ENOENT || err == ENOTDIR { return false }
+        return !((info == FTS_DNR || info == FTS_ERR) && (err == EACCES || err == EPERM) && owner != getuid())
     }
 
     /// Where a scan root really is: /tmp, /etc and /var are links to /private, and a root that is a link was skipped.

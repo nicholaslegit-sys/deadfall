@@ -143,20 +143,21 @@ final class Updates {
 
     /// A file from a version's release, refused unless it matches the release's SHA256SUMS.txt. Returns it and its hash.
     nonisolated static func download(_ name: String, version: String, from base: URL = downloads) async throws -> (Data, String) {
-        let at = base.appending(path: "v\(version)")
-        func get(_ file: String) async throws -> Data {
-            guard let (data, r) = try? await Telemetry.session.data(for: Telemetry.request(at.appending(path: file))) else {
-                throw Problem(errorDescription: "Couldn't download it from GitHub.")
-            }
-            // A missing file is GitHub's "Not Found" page, which would otherwise read as a checksum mismatch.
-            if let p = problem(r, missing: "The \(version) release on GitHub has no \(file), so nothing was installed.") { throw p }
-            return data
-        }
-        let sums = try await get("SHA256SUMS.txt"), file = try await get(name)
+        let sums = try await fetch("SHA256SUMS.txt", version: version, from: base), file = try await fetch(name, version: version, from: base)
         let want = String(decoding: sums, as: UTF8.self).split(separator: "\n").first { $0.hasSuffix("  " + name) }.map { String($0.prefix(64)) }
         let got = SHA256.hash(data: file).map { String(format: "%02x", $0) }.joined()
         guard want == got else { throw Problem(errorDescription: "The download didn't match the release's checksum, so nothing was installed.") }
         return (file, got)
+    }
+
+    /// One file of a release, unchecked: the caller checks it.
+    nonisolated static func fetch(_ file: String, version: String, from base: URL = downloads) async throws -> Data {
+        guard let (data, r) = try? await Telemetry.session.data(for: Telemetry.request(base.appending(path: "v\(version)").appending(path: file))) else {
+            throw Problem(errorDescription: "Couldn't download it from GitHub.")
+        }
+        // A missing file is GitHub's "Not Found" page, which would otherwise read as a checksum mismatch.
+        if let p = problem(r, missing: "The \(version) release on GitHub has no \(file), so nothing was installed.") { throw p }
+        return data
     }
 
     /// Root copies the package somewhere only root can change, checks that copy against the hash Deadfall checked, and
@@ -196,14 +197,22 @@ final class Updates {
                 status = "Verifying GitHub build provenance…"
                 let gh = "/opt/homebrew/bin/gh"
                 guard FileManager.default.isExecutableFile(atPath: gh) else {
-                    throw Problem(errorDescription: "Install the GitHub CLI with Homebrew to verify updates on this ad-hoc build, or verify the package manually using the install guide.")
+                    throw Problem(errorDescription: "Updating this build checks who built it with the GitHub CLI: install it with Homebrew (brew install gh), or update with the one-line installer in the install guide. Nothing was installed.")
                 }
-                let provenance = await shAsync(gh, ["attestation", "verify", file.path, "--format", "json", "--repo", "nicholaslegit-sys/deadfall",
-                    "--signer-workflow", "nicholaslegit-sys/deadfall/.github/workflows/release.yml", "--source-ref", "refs/heads/main"])
+                var args = ["attestation", "verify", file.path, "--format", "json", "--repo", "nicholaslegit-sys/deadfall",
+                            "--signer-workflow", "nicholaslegit-sys/deadfall/.github/workflows/release.yml", "--source-ref", "refs/heads/main"]
+                // The release's own attestation: gh checks its signature and who made it offline, with no GitHub login. A
+                // release without one is looked up on GitHub instead, which needs gh logged in.
+                let bundle = FileManager.default.temporaryDirectory.appending(path: "Deadfall-\(l.version)-\(UUID().uuidString).sigstore.json")
+                defer { try? FileManager.default.removeItem(at: bundle) }
+                if let b = try? await Self.fetch("Deadfall-\(l.version).sigstore.json", version: l.version), (try? b.write(to: bundle)) != nil {
+                    args += ["--bundle", bundle.path]
+                }
+                let provenance = await shAsync(gh, args)
                 guard provenance.ok,
                       ReleasePolicy.matches(provenance.out, name: "Deadfall-\(l.version).pkg", sha256: sha),
                       sha256(of: file) == sha else {
-                    throw Problem(errorDescription: "GitHub build provenance could not be verified. Check GitHub CLI authentication and the release. Nothing was installed.")
+                    throw Problem(errorDescription: "GitHub build provenance could not be verified, so nothing was installed. Check your connection, or update with the one-line installer in the install guide.")
                 }
             default: throw Problem(errorDescription: "Deadfall's signature could not be verified. Nothing was installed.")
             }

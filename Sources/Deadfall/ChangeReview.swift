@@ -50,7 +50,8 @@ enum ChangeReview {
 
     static func scam(_ content: String) -> String? {
         guard content.utf8.count < 20000 else { return nil }
-        let text = content.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        // Mail and web pages write "don’t" with a curly apostrophe.
+        let text = content.lowercased().replacingOccurrences(of: "\u{2019}", with: "'").split(whereSeparator: \.isWhitespace).joined(separator: " ")
         func mentions(_ words: [String]) -> Bool { words.contains(where: text.contains) }
         if mentions(["verify you are human", "prove you're human", "captcha", "verification step"]),
            mentions(["terminal", "command + space", "⌘ + space", "spotlight"]),
@@ -59,7 +60,7 @@ enum ChangeReview {
         }
         if mentions(["apple id password", "mac password", "mac login password", "recovery phrase", "seed phrase", "verification code"]),
            mentions(["send us", "reply with", "share your", "paste your", "send me"]),
-           !mentions(["never share", "do not share", "don't share"]) {
+           !mentions(["never share", "do not share", "don't share", "never ask"]) {
             return "Someone is requesting a password, code or recovery phrase. Verify the request independently."
         }
         return nil

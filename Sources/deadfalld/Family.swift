@@ -55,10 +55,11 @@ struct Lineage {
         if forker.pid > 1, let s = forker.start { born[forker.pid] = s }
         born[p.pid] = start
         // Its open of your keychain doesn't say which command it runs; its exec's arguments, which it can't rewrite, do.
-        // Not a run over 4 KB: securityShows then says no, and a flood of long ones can't hold memory for two hours.
+        // Not a run over 4 KB or 32 words: securityShows then says no, and a flood of long ones can't hold memory for two
+        // hours. Words counted too: 100,000 empty ones add up to no bytes.
         if child == nil {
             let args = p.platform && p.signingID == "com.apple.security" ? (event["exec"] as? NSDictionary)?["args"] as? [String] ?? [] : []
-            security[p.pid] = !args.isEmpty && args.reduce(0, { $0 + $1.utf8.count }) <= 4096 ? (start, args) : nil
+            security[p.pid] = !args.isEmpty && args.count <= 32 && args.reduce(0, { $0 + $1.utf8.count }) <= 4096 ? (start, args) : nil
         }
         // A parent's start: exact from the process that forked, otherwise the kernel's or the last one seen with that
         // pid, as long as it started first. One that started later got the pid after the parent was gone.

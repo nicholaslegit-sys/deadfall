@@ -934,8 +934,15 @@ final class Protection {
         case "group": rc = killpg(i.pgid, sig)
         case "scripts":
             rc = 0
-            // Only the scripts the helper paused: never every AppleScript running on the Mac.
-            for p in sh("/usr/bin/pgrep", ["-x", "osascript"]).out.split(separator: "\n").compactMap({ Int32($0) }) where isStopped(p) { kill(p, sig) }
+            // Only the scripts the helper paused: never every AppleScript running on the Mac, nor one another undecided catch
+            // holds (a stealer's own prompt, or one in a group it froze). A decided catch whose program is paused again was
+            // caught again, and the newer catch decides it.
+            let others = open.filter { $0.id != i.id && resolutions[$0.id] == nil && Self.stillCaught($0) }
+            let heldPids = Set(others.flatMap { [$0.pid] + ($0.family ?? []).map(\.pid) }), heldGroups = Set(others.map(\.pgid).filter { $0 > 1 })
+            for p in sh("/usr/bin/pgrep", ["-x", "osascript"]).out.split(separator: "\n").compactMap({ Int32($0) })
+            where isStopped(p) && !heldPids.contains(p) && !heldGroups.contains(getpgid(p)) {
+                kill(p, sig)
+            }
         default: rc = kill(i.pid, sig)
         }
         let err = rc == 0 ? 0 : errno
@@ -948,7 +955,8 @@ final class Protection {
     }
 
     nonisolated static func runsScriptsNote(_ app: String) -> String {
-        "\(app) lets any script run as it (a setting its developer left on), so trusting it would trust those scripts too. It wasn't trusted."
+        "\(app) lets any script run as it (a setting its developer left on), so trusting it would trust those scripts too. It wasn't trusted. "
+            + "If it keeps reading one of Deadfall's decoys for itself, turn that decoy off in Tripwire settings."
     }
 
     nonisolated static let rememberNote = "Letting it continue asks for your password once, so Deadfall remembers this app."

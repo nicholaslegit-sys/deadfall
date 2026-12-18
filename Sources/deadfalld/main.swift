@@ -378,6 +378,8 @@ struct Engine {
     /// A Monero address, which a miner is started with to be paid, at the start of an argument (-u ADDRESS.worker).
     static let moneroAddress = #"^[48][0-9AB][1-9A-HJ-NP-Za-km-z]{93}($|[^1-9A-HJ-NP-Za-km-z])"#
     static let moneroRE = Mask.re(moneroAddress, anyCase: false)
+    /// XMRig's algorithm names and aliases, whole: not a folder such as cn/images or rx/components.
+    static let minerAlgoRE = Mask.re(#"^(rx|randomx|randomwow|cryptonight([-_/][a-z0-9]+)*|(rx|randomx)/(0|2|v2|wow|arq|graft|sfx|keva|yada|test)|cn/(0|1|2|r|fast|half|msr|xao|rto|rwz|zls|double|ccx|upx2|conceal|ultra|gpu)|cn-lite/[01]|cn-heavy/(0|tube|xhv)|cn-pico(/(tlo|trtl))?|argon2/(chukwa|chukwav2|ninja|wrkz))$"#)
     /// A miner's settings, each read as an argument of its own: a stratum pool for -o, --url or --pool, a Monero algorithm
     /// or coin for -a, --algo or --coin, a donation level, or the Monero address it's paid to. Not the same words inside
     /// another argument: a search for "randomx", or a commit message naming a pool, mines nothing.
@@ -390,10 +392,13 @@ struct Engine {
             var flag = w, value = i + 1 < words.count ? words[i + 1] : "", inline = ""
             if w.hasPrefix("--"), let eq = w.firstIndex(of: "=") { flag = String(w[..<eq]); inline = String(w[w.index(after: eq)...]); value = inline }
             else if w.hasPrefix("-"), !w.hasPrefix("--"), w.utf8.count > 2 { flag = String(w.prefix(2)); inline = String(w.dropFirst(2)); value = inline }
-            let f = flag.utf8.count < 32 ? flag.lowercased() : "", v = value.prefix(12).lowercased()
+            // Short flags as written: -A is git's and ls's, not -a. A pool's address has its scheme (stratum+tcp://), and an
+            // algorithm is a whole name (rx/0, cn/r): not cp -a cn/, rsync -a Monero/, clang -o stratum_server.
+            let f = flag.utf8.count < 32 ? (flag.hasPrefix("--") ? flag.lowercased() : flag) : "", v = value.prefix(20).lowercased()
             if ["--donate-level", "--cpu-max-threads-hint"].contains(f)
-                || (["-o", "--url", "--pool"].contains(f) && v.hasPrefix("stratum"))
-                || (["-a", "--algo", "--coin"].contains(f) && (v == "rx" || ["rx/", "randomx", "cryptonight", "cn/", "monero", "xmr"].contains(where: v.hasPrefix)))
+                || (["-o", "--url", "--pool"].contains(f) && (v.hasPrefix("stratum+") || v.hasPrefix("stratum2+")))
+                || (["-a", "--algo"].contains(f) && Mask.hits(minerAlgoRE, v))
+                || (f == "--coin" && ["monero", "xmr"].contains(v))
                 || [w, inline].contains(where: { $0.utf8.count >= 95 && [0x34, 0x38].contains($0.utf8.first) && Mask.hits(moneroRE, $0) }) { return true }
         }
         return false
@@ -422,7 +427,9 @@ struct Engine {
     /// The folder any program can write to that a program sits in: the shared ones, and the top of a $TMPDIR (NimDoor's
     /// /private/var/tmp/installer, RustBucket's $TMPDIR/703517604263). Not a folder inside $TMPDIR: go run builds in one.
     static func sharedRoot(_ exe: String) -> String? {
-        ["/tmp/", "/private/tmp/", "/Users/Shared/", "/private/var/tmp/"].first(where: exe.hasPrefix)
+        ["/tmp/", "/private/tmp/", "/Users/Shared/"].first(where: exe.hasPrefix)
+            // Only right in /private/var/tmp (NimDoor's installer): Bazel builds in folders of its own there.
+            ?? (exe.hasPrefix("/private/var/tmp/") ? exe.range(of: #"^/private/var/tmp/(?=[^/]+$)"#, options: .regularExpression).map { String(exe[$0]) } : nil)
             ?? (exe.hasPrefix("/private/var/folders/") ? exe.range(of: #"^/private/var/folders/[^/]+/[^/]+/T/(?=[^/]+$)"#, options: .regularExpression).map { String(exe[$0]) } : nil)
     }
 
@@ -822,8 +829,32 @@ struct Engine {
             // place. Whoever asked is caught instead, before the app reads it, unless that's you at a prompt. A folder that
             // holds one counts (Archive Utility packs what's in it), but not your home or the everyday folders in it.
             // Limit: an app asked in-process (NSWorkspace, Launch Services) still reads it as itself.
-            let everyday = everyday
-            if let v = args.dropFirst().lazy.filter({ !$0.hasPrefix("-") }).map({ (($0.hasPrefix("/") ? $0 : cwd + "/" + $0) as NSString).standardizingPath })
+            // Every word that isn't an option, and every word after the first one or after "--" (POSIXLY_CORRECT, which the
+            // helper can't see, makes open stop reading options there). Also what open hands the app as input or output
+            // (-i, -o, -E, --stdin, --stdout, --stderr, run together as in -giPATH or given as --stdin=PATH: opened for it), and
+            // the path a file: URL names. Nothing is left out, so no spelling of open's options can hide a path; the cost is
+            // that an app's name after -a is checked as a path too. Not / and /Users, which hold everything.
+            var operands: [String] = [], next = false, ended = false
+            for w in args.dropFirst() {
+                if next || ended || !w.hasPrefix("-") || !operands.isEmpty { operands.append(w); next = false; continue }
+                if w == "--" { ended = true; continue }
+                if let eq = w.firstIndex(of: "=") { operands.append(String(w[w.index(after: eq)...])) }
+                if w.hasPrefix("--") {
+                    let name = w.dropFirst(2).prefix { $0 != "=" }
+                    next = !w.contains("=") && !name.isEmpty && ["stdin", "stdout", "stderr", "url"].contains { $0.hasPrefix(name) }
+                } else {
+                    for (k, c) in w.utf8.dropFirst().enumerated() where "absEiou-".utf8.contains(c) {
+                        if "iouE".utf8.contains(c) {
+                            let value = String(decoding: w.utf8.dropFirst(k + 2), as: UTF8.self)
+                            if value.isEmpty { next = true } else { operands.append(value) }
+                        }
+                        break
+                    }
+                }
+            }
+            operands += operands.filter { $0.lowercased().hasPrefix("file:") }.compactMap { URL(string: $0)?.path }
+            let everyday = everyday.union(["/", "/Users", ((cfg.home as NSString).standardizingPath as NSString).deletingLastPathComponent])
+            if let v = operands.lazy.map({ (($0.hasPrefix("/") ? $0 : cwd + "/" + $0) as NSString).standardizingPath })
                 .filter({ !everyday.contains($0) }).flatMap({ self.exposed($0, holder: $0) }).compactMap({ self.onOpen(t, $0) }).first,
                !Self.typedByYou(t, ancestry(t.ppid)) { return v }
         case "killall", "pkill":
@@ -1520,7 +1551,10 @@ enum Loader {
         // bash -c "$(curl -fsSL URL)", bash <(curl -s URL), bash <<< "$(curl …)", eval "$(curl …)", source <(curl …):
         // the download is the script.
         // Limit: curl URL | (sleep 3; bash) isn't read here: the ; splits it before the pipe is seen.
-        for c in has(cmd, "$(") || has(cmd, "<(") ? captures(fetchedScript, in: cmd) : [] {
+        // Only up to the last ): a capture ends at one, and a start after it read to the end and failed, once per start: an
+        // hour on a megabyte of "sh $(curl " with none.
+        let closed = cmd.utf8.lastIndex(of: UInt8(ascii: ")")).map { String(cmd[...$0]) } ?? ""
+        for c in has(closed, "$(") || has(closed, "<(") ? captures(fetchedScript, in: closed) : [] {
             let w = words(Substring(c))
             fetches.append(Fetch(Array(w.dropFirst()), cwd: cwd, wget: base(w[0]) == "wget"))
         }
@@ -3140,6 +3174,11 @@ func selftest() -> Never {
                  "never a command that prints a password, exports a key or unlocks the keychain, -i's commands from its input, or a change to where passwords are kept")
     precondition(sec("find-identity", exe: "/tmp/security", platform: false)?.rule == "guarded-file" && sec("find-identity", reused: true)?.rule == "guarded-file",
                  "only Apple's own security, and only the process whose exec said so, not a later one given its pid")
+    let emptyArgs: [String: Any] = ["audit_token": ["pid": 4300], "executable": ["path": "/usr/bin/security"], "is_platform_binary": true,
+                                    "signing_id": "com.apple.security", "start_time": "2026-12-17T04:34:09.000000Z"]
+    _ = sec("find-identity -v")
+    lineage.note(["process": emptyArgs, "event": ["exec": ["target": emptyArgs, "args": ["security", "find-identity"] + Array(repeating: "", count: 10_000)]]])
+    precondition(lineage.security[4300] == nil, "a run of 10,000 empty arguments isn't kept: they add up to no bytes")
     precondition(sec("find-identity -v " + String(repeating: "x", count: 5000))?.rule == "guarded-file" && lineage.security[4300] == nil,
                  "a run with over 4 KB of arguments isn't kept, so a flood of them can't fill the helper's memory")
     precondition(gopen("/Applications/Backup.app/Contents/MacOS/backupd", "/Users/u/.aws/credentials", team: "BACKUP1234") == nil, "a trusted backup app may read decoys")
@@ -3213,6 +3252,8 @@ func selftest() -> Never {
                  && exec("/private/var/folders/ab/x/T/703517604263", ["703517604263"], platform: false)?.rule == "unsigned-temp"
                  && exec("/private/var/folders/ab/x/T/go-build1/b001/exe/main", ["main"], platform: false) == nil,
                  "KandyKorn's hidden /Users/Shared/.sld, NimDoor's /var/tmp and RustBucket's $TMPDIR loaders, once each; not Rust's .tmp test folder nor go run")
+    precondition(Engine.sharedRoot("/private/var/tmp/_bazel_u/1a2b/execroot/_main/bazel-out/darwin_arm64-fastbuild/bin/tool") == nil
+                 && Engine.sharedRoot("/private/var/tmp/installer") == "/private/var/tmp/", "Bazel's own folders in /var/tmp aren't a dropped program")
     precondition(exec("/usr/bin/python3", ["python3", "/Users/Shared/sh.py"])?.rule == "unsigned-temp" && exec("/usr/bin/python3", ["python3", "/Users/Shared/sh.py"]) == nil
                  && exec("/usr/bin/python3", ["python3", "/Users/u/.npl"])?.freeze == true && exec("/usr/bin/python3", ["python3", "/Users/u/proj/x.py"]) == nil
                  && exec("/usr/bin/python3", ["python3", "-m", "http.server"]) == nil && exec("/bin/bash", ["bash", "--rcfile", "/Users/u/.bashrc_work", "-i"]) == nil
@@ -3228,8 +3269,15 @@ func selftest() -> Never {
                  && exec("/tmp/x", ["x", "-u", payTo + ".w1"], platform: false)?.rule == "crypto-miner"
                  && exec("/tmp/x", ["x", "-ostratum+tcp://p:3333"], platform: false)?.rule == "crypto-miner"
                  && exec("/tmp/x", ["x", "-arx/0"], platform: false)?.rule == "crypto-miner"
-                 && exec("/tmp/x", ["x", "--algo=RX/0"], platform: false)?.rule == "crypto-miner",
+                 && exec("/tmp/x", ["x", "--algo=RX/0"], platform: false)?.rule == "crypto-miner"
+                 && exec("/tmp/x", ["x", "-a", "cn/r", "--coin=XMR"], platform: false)?.rule == "crypto-miner"
+                 && [["k", "-a", "randomx/0"], ["k", "-a", "cryptonight/r"], ["k", "--algo=cryptonight_v8"], ["k", "--algo", "cryptonight-lite/1"], ["k", "-a", "cn/conceal"], ["k", "--algo=cn/ultra"], ["k", "-a", "rx/2"]].allSatisfy(Engine.minerArgs),
                  "a miner's settings as its own arguments, however they're written; not the same words in a commit message or a search")
+    precondition([["cp", "-a", "cn/", "/tmp/site/"], ["rsync", "-a", "Monero/", "/Volumes/B/"], ["git", "add", "-A", "monero-wallet/"],
+                  ["grep", "-a", "xmr", "/var/log/system.log"], ["ls", "-A", "xmrig-build"], ["clang", "-o", "stratum_server", "main.c"],
+                  ["curl", "-o", "stratum-v2.tar.gz", "https://example.com/s.tgz"], ["open", "-a", "Monero GUI Wallet"], ["ssh", "-A", "xmr-node1"],
+                  ["cp", "-a", "cn/images", "/tmp/site/"], ["rsync", "-a", "rx/components", "/Volumes/B/"], ["grep", "-a", "rx/tx", "log"]]
+                    .allSatisfy { !Engine.minerArgs($0) }, "everyday -a, -A and -o with mining words in a folder or file name aren't a miner")
     precondition(exec("/usr/bin/swift", ["swift", "build", "-c", "release"]) == nil)
 
     // Downloads, loaders and backups, from events shaped like eslogger's. File and process lookups are fixtures.
@@ -3584,11 +3632,30 @@ func selftest() -> Never {
                  && sx("/bin/launchctl", ["launchctl", "bootstrap", "gui/501", "/Users/u/Library/LaunchAgents/homebrew.mxcl.x.plist"], signing: "com.apple.xpc.launchctl") == nil,
                  "a background job made outside the startup folders")
     let loginData = "/Users/u/Library/Application Support/Google/Chrome/Default/Login Data"
+    precondition(sx("/usr/bin/open", ["open", "-a", "Archive Utility", "a:/../Library/Application Support/Google"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-n", "-a", "Archive Utility", "--args", "/Users/u/Library/Application Support/Google"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-n", "-a", "Safari", "--args", "--incognito", "-flag"]) == nil
+                 && sx("/usr/bin/open", ["open", "https://example.com/a:b"]) == nil,
+                 "a word that looks like a web address is still the folder it spells, and what's passed on after --args is opened too")
     precondition(sx("/usr/bin/open", ["open", "-g", "-a", "TextEdit", loginData])?.rule == "browser-credentials"
                  && sx("/usr/bin/open", ["open", "-a", "Archive Utility", "/Users/u/Library/Application Support/Google"])?.rule == "browser-credentials"
                  && sx("/usr/bin/open", ["open", "-a", "TextEdit", loginData], tty: true, ppid: 4100) == nil
                  && sx("/usr/bin/open", ["open", "-a", "TextEdit", "notes.txt"]) == nil
-                 && sx("/usr/bin/open", ["open", "/Users/u/"]) == nil && sx("/usr/bin/open", ["open", "."], cwd: "/Users/u/Library/Application Support") == nil,
+                 && sx("/usr/bin/open", ["open", "/Users/u/"]) == nil && sx("/usr/bin/open", ["open", "."], cwd: "/Users/u/Library/Application Support") == nil
+                 && sx("/usr/bin/open", ["open", "/"]) == nil && sx("/usr/bin/open", ["open", "."], cwd: "/") == nil && sx("/usr/bin/open", ["open", "/Users"]) == nil
+                 && sx("/usr/bin/open", ["open", "-a", "Firefox", "https://example.com"]) == nil
+                 && sx("/usr/bin/open", ["open", "--stdin", loginData, "-a", "/Users/u/Downloads/Helper.app"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-a", "TextEdit", "/Users/Shared/a://../../u/Library/Application Support/Google/Chrome/Default/Login Data"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-u", "file:///Users/u/Library/Application%20Support/Google/Chrome/Default/Login%20Data"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-gi" + loginData, "-a", "/Users/u/Downloads/Helper.app"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "--stdi", loginData, "-a", "/Users/u/Downloads/Helper.app"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-a", "Archive Utility", "-g-b", "/Users/u/Library/Application Support/Google"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-g-e", "-ga", loginData])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-g-stdin=" + loginData, "-a", "/Users/u/Downloads/Helper.app"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "--env", "HOME=/Users/u/Library/Application Support/Google", "-a", "Terminal"]) == nil
+                 && sx("/usr/bin/open", ["open", "-E", loginData, "-a", "/Users/u/Downloads/Helper.app"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-s\u{301}a", "/Users/u/Library/Application Support/Google", "-a", "Archive Utility"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-a", "/tmp/Helper.app", "notes.txt", "-s", loginData])?.rule == "browser-credentials",
                  "a script having an app open your passwords, or the folder above them; not you at a prompt, any other file, or your everyday folders")
     precondition(sx("/usr/bin/xattr", ["xattr", "-cr", "/Users/u/Applications/Fresh.app"])?.rule == "gatekeeper-off"
                  && run(esExec("/Users/u/Applications/Fresh.app/Contents/MacOS/Fresh", ["Fresh"]), at: 1000)?.rule == "first-run",

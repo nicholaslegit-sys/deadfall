@@ -633,6 +633,11 @@ enum SelfTest {
         check(!Engine.yaraFlags.contains { $0 == "-a" || $0.hasPrefix("--timeout") } && cutShort.found.map(\.path) == ["/a"] && cutShort.unread == ["/a", "/b"],
               "YARA runs with no deadline, and a scan cut short keeps the hits it printed in full but marks nothing checked")
         check(Engine.rootPath(URL(fileURLWithPath: "/tmp")) == "/private/tmp", "a scan root that is a link, as /tmp is, is walked where it points")
+        check(!Engine.missed(Int32(FTS_DNR), errno: EPERM, owner: 0) && !Engine.missed(Int32(FTS_DNR), errno: EACCES, owner: 0)
+              && !Engine.missed(Int32(FTS_NS), errno: ENOENT, owner: getuid()) && !Engine.missed(Int32(FTS_ERR), errno: ENOTDIR, owner: getuid())
+              && Engine.missed(Int32(FTS_DNR), errno: EPERM, owner: getuid()) && Engine.missed(Int32(FTS_ERR), errno: EIO, owner: getuid())
+              && !Engine.missed(Int32(FTS_ERR), errno: EACCES, owner: 0) && Engine.missed(Int32(FTS_ERR), errno: EACCES, owner: getuid()),
+              "a full scan isn't incomplete for macOS's root-only folders or what vanished mid-scan; it is for a folder of yours it couldn't open")
         check(Engine.teamRequirement("ABCDE12345") != nil && Engine.teamRequirement("ABCDE1234\"") == nil && Engine.teamRequirement("") == nil,
               "other builds count as Deadfall only by the same developer team, and a team is never pasted into the requirement unchecked")
         check(vt?.flagged == 3 && vt?.verdicts.first?.result == "Trojan.Test", "VirusTotal answer served from cache, no API call")

@@ -12,8 +12,10 @@ permissions:
   contents: read
 
 # A newer push to a pull request replaces its run; on main every commit runs to the end, so its badge never says cancelled.
+# Each main commit has a group of its own: GitHub cancels a run waiting in a group when a newer one queues, whatever
+# cancel-in-progress says, and a release waits for these runs on its own commit.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
