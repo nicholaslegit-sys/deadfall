@@ -33,6 +33,27 @@ final class Drill {
     ]
 
     var steps = plan
+    private(set) var samples = (UserDefaults.standard.array(forKey: "drillLatencyMS") as? [Int] ?? [])
+    private var currentLatency: Int?
+    var metrics: DrillMetrics {
+        var detected = 0, blocked = 0, missed = 0, skipped = 0
+        for step in steps {
+            switch step.status {
+            case .caught: detected += 1
+            case .blocked: blocked += 1
+            case .missed: missed += 1
+            case .skipped: skipped += 1
+            case .waiting, .running: break
+            }
+        }
+        return DrillMetrics(detected: detected, blocked: blocked, missed: missed, skipped: skipped)
+    }
+    var timing: String? {
+        guard let median = DrillMetrics.milliseconds(samples, percentile: 50),
+              let high = DrillMetrics.milliseconds(samples, percentile: 95),
+              let tail = DrillMetrics.milliseconds(samples, percentile: 99) else { return nil }
+        return "Uploader timing across \(samples.count) successful tests • median \(median) ms • p95 \(high) ms • p99 \(tail) ms"
+    }
     nonisolated static let copied = "0xdeadfa11000000000000000000000000000000a1", swapped = "0xdeadfa11000000000000000000000000000000b2"
     nonisolated static let extensionID = "deadfaaabbbbccccddddeeeeffffgggg"
     static var browserDirs: [(name: String, dir: URL)] {
@@ -40,6 +61,7 @@ final class Drill {
             .filter { FileManager.default.fileExists(atPath: $0.dir.appending(path: "Local State").path)       // a browser in use, not a stray folder
                       && (try? FileManager.default.contentsOfDirectory(atPath: $0.dir.path)) != nil }       // that macOS lets Deadfall into
     }
+    private weak var protection: Protection?
     var running = false
     var finished = false
     var stopped: Date?
@@ -56,7 +78,10 @@ final class Drill {
 
     func start(_ m: AppModel) {
         guard !running else { return }
+        protection = m.protection
+        Self.endLeftovers()
         steps = Self.plan
+        currentLatency = nil
         running = true
         finished = false
         Task {
@@ -67,6 +92,10 @@ final class Drill {
             await cleanUp(m)
             stopped = Date()
             running = false
+            if let currentLatency {
+                samples = Array((samples + [currentLatency]).suffix(100))
+                UserDefaults.standard.set(samples, forKey: "drillLatencyMS")
+            }
             finished = true
             UserDefaults.standard.set(true, forKey: "drillRan")      // the welcome checklist ticks this off
         }
@@ -136,7 +165,10 @@ final class Drill {
             }
             var st = stat()
             let locked = stat(dir + "/loot.zip", &st) == 0 && st.st_uid == 0
-            let ms = max(0, Int(((beat - read) * 1000).rounded()))
+            let elapsed = (beat - read) * 1000
+            guard elapsed.isFinite, abs(elapsed) <= 60_000 else { return .missed("Invalid drill timing data.") }
+            let ms = max(0, Int(elapsed.rounded()))
+            currentLatency = ms
             return .caught("\(i.frozen ? "Frozen" : "Ended") together with the uploader it had set loose, \(ms) ms after the decoy was read"
                            + (locked ? ". Its note was locked so only an administrator can open it." : ". Its note wasn't locked."))
         case "prompt", "dscl", "keychain", "exfil", "ransom":
@@ -212,26 +244,44 @@ final class Drill {
     private func within<T>(_ seconds: Double, _ check: () -> T?) async -> T? {
         let end = Date().addingTimeInterval(seconds)
         while Date() < end {
+            protection?.poll()                              // the helper's newest catches now, not at the next 2 s tick
             if let r = check() { return r }
             try? await Task.sleep(for: .milliseconds(300))
         }
-        return nil
+        protection?.poll()                                  // one last look: a late wake can pass the deadline mid-sleep
+        return check()
     }
 
-    /// Removes everything the drill made.
-    private func cleanUp(_ m: AppModel) async {
+    /// A drill cut short (Deadfall quit or frozen mid-step) leaves its step frozen by the helper: end it before starting again.
+    private static func endLeftovers() {
+        guard let drill = binary?.path else { return }
+        var list = [pid_t](repeating: 0, count: 8192)
+        let n = proc_listallpids(&list, Int32(list.count * MemoryLayout<pid_t>.size))
+        for pid in list.prefix(Int(max(n, 0))) where pid > 1 && processPath(pid) == drill {
+            let group = getpgid(pid)
+            if group > 1 && group != getpgrp() { killpg(group, SIGKILL) } else { kill(pid, SIGKILL) }
+        }
+    }
+
+    /// Removes everything the drill made. Also run at launch: a drill cut short (frozen, quit, the app replaced
+    /// mid-run) never reached its own clean-up, and left a startup item and decoys behind.
+    static func removeFiles() {
         let fm = FileManager.default, h = Paths.home
         for path in ["Downloads/deadfall-drill-update.sh", "Downloads/deadfall-drill-eicar.com", "Pictures/Deadfall Drill",
                      "Library/LaunchAgents/local.deadfall.drill.plist"] {
             try? fm.removeItem(at: h.appending(path: path))
         }
         try? fm.removeItem(atPath: "/tmp/deadfall-drill")
-        try? fm.removeItem(atPath: Self.escapeDir)
-        for b in Self.browserDirs {
+        try? fm.removeItem(atPath: escapeDir)
+        for b in browserDirs {
             let dir = b.dir.appending(path: "External Extensions")
-            try? fm.removeItem(at: dir.appending(path: Self.extensionID + ".json"))
+            try? fm.removeItem(at: dir.appending(path: extensionID + ".json"))
             rmdir(dir.path)                                             // only if that left it empty
         }
+    }
+
+    private func cleanUp(_ m: AppModel) async {
+        Self.removeFiles()
         m.audits.browserExtensions = await Task.detached { Audits.listBrowserExtensions() }.value
         m.protection.downloadFindings.removeAll { $0.path.contains("deadfall-drill") }
         m.audits.startup = await Task.detached { Audits.allStartupItems() }.value
@@ -245,9 +295,9 @@ struct DrillView: View {
 
     var body: some View {
         let d = model.drill
-        let ran = d.steps.filter { if case .skipped = $0.status { false } else { true } }.count
-        let stopped = d.steps.filter { if case .caught = $0.status { true } else if case .blocked = $0.status { true } else { false } }.count
-        Page(title: d.running ? "Drill in progress…" : d.finished ? "Stopped \(stopped) of \(ran) attacks." : "Run a fire drill.",
+        let metrics = d.metrics
+        let result = metrics.observedPercent.map { "\($0)% detected or blocked in this drill." } ?? "No tests completed."
+        Page(title: d.running ? "Drill in progress…" : d.finished ? result : "Run a fire drill.",
              subtitle: "Each step does what real Mac malware does, aimed only at fake data: Deadfall's decoys, the cage's trash, and test files it makes and then deletes. Nothing leaves this Mac, and no step asks for a password.") {
             HStack(spacing: 12) {
                 Button { d.start(model) } label: { Label(d.finished ? "Run it again" : "Start the drill", systemImage: "flame.fill") }
@@ -259,6 +309,12 @@ struct DrillView: View {
                     Button("Turn it on") { model.selection = .realtime }.buttonStyle(.outlined)
                 }
             }
+            if d.finished {
+                Text("Detected \(metrics.detected) • Blocked by macOS \(metrics.blocked) • Missed \(metrics.missed) • Skipped \(metrics.skipped)")
+                Text("Skipped steps are excluded. A detection may be an alert only. This exercise cannot predict how often real attacks will be stopped.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if let timing = d.timing { Text(timing).font(.callout).foregroundStyle(.secondary) }
             Ledger { ForEach(d.steps) { row($0) } }
         }
     }

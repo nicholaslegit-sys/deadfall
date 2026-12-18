@@ -52,3 +52,29 @@ For Chrome, Brave, Edge, Vivaldi, Opera, Arc and Chromium, Deadfall lists every 
 - It flags extensions that didn't come from a browser's store: loaded unpacked, forced on by policy, installed by another program, or updating from a server of their own.
 - It also flags "External Extensions" files, which make a browser install an extension on its next start.
 - macOS may keep Deadfall out of some browsers' folders. The page says which, and Full Disk Access lets it in.
+
+## Safety & recovery
+
+Choose a project before opening it in an editor. The review reads selected manifests and settings at the project root, including local AI tool configuration. It reports automatic scripts, broad permissions to review, dependency sources and missing integrity values. It doesn't install anything, evaluate scripts, check advisories or recurse into dependencies. A review item can be legitimate.
+
+The same page keeps an identity recovery checklist for one incident at a time. Use a separate trusted device to revoke sessions. Catch details compare recent catches and sampled network history within two minutes of the incident by executable path. A shared path alone cannot establish that a particular process sent data.
+
+Use **Create snapshot** before changes. Local snapshots require Time Machine support and can be purged. Keep independent offline backups. **Restore a copy** takes a single regular file you select from a backup and a destination folder. It creates a new private subfolder and checks the copy against the source with SHA-256. It never replaces the current document. Confirm the backup date and scan the restored copy before use.
+
+### Automatic ransomware recovery
+
+In Safety & recovery choose **Protect documents** and enroll trusted, non-executable documents in the folders covered by the ransomware guard. Each selected path gets one fixed baseline. A later edit never replaces it. Deadfall verifies each encrypted copy when it is saved. Enable **Recover automatically** to recover files listed in a new ransomware incident. Leave the app running with real-time monitoring active. Individual copies can also be recovered manually.
+
+The app stores enrolled paths in local preferences. AES-GCM authenticates the backup contents and original path using a device-only key in the login keychain. Keep the login keychain available. Deadfall cannot recover a missing backup or a lost key. The vault under Library/Application Support/Deadfall/DocumentVault holds up to 512 MiB, with a 64 MiB limit per document. Recovered files are plaintext in separate private folders inside the vault. Review them and move clean copies to safe storage. The vault limits exclude recovered copies.
+
+The helper reports the affected paths in each group of writes that triggered detection. Only exact enrolled paths in those groups are eligible. Renamed files, additional damage and events missed while monitoring was unavailable may need manual recovery. This local vault does not survive deletion by another program or a disk failure. Maintain an independent offline backup.
+
+### Project and extension monitoring
+
+After choosing a project, turn on **Watch for changes**. While Deadfall is open it compares the supported files every 30 seconds against the reviewed baseline. Settings changes, including new or removed files, stay flagged until accepted. The watcher handles one project per session. It never runs an agent or invokes a package manager. Detection cannot establish who made an edit. Changes made and reverted between polls can be missed.
+
+The review highlights automatic MCP approvals, server commands, remote URLs, credential headers, broad execution permissions, and possible embedded credentials. It checks the permission bits of .env, .env.local, .env.production, .npmrc and .pypirc without opening those files. It does not check ACLs, git history, remote repositories or whether any credentials are valid. **Check npm archive against lockfile** compares a selected local package of up to 64 MiB to SHA-512 values in a reviewed npm lockfile. A matching hash says nothing about the trustworthiness of the lockfile.
+
+Every two minutes Deadfall compares Chromium-family extensions by profile and ID. Changes include new extensions, new declared permissions, changed author or update metadata and reactivation. Review changes in Browser extensions. The locally saved baseline holds hashes of identifiers and declarations. Actual changes in store ownership are not available from local manifests. An extension installed before the first inspection is part of the initial baseline.
+
+On an installed Mac with the helper running, Deadfall checks local app signatures, ownership, permissions and the installed helper at startup and every 30 minutes. Review warnings before approving changes. This supplements the helper’s live monitoring.

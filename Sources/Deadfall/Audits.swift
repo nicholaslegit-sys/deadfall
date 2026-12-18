@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import AppKit
+import CryptoKit
 
 // MARK: - Hardening
 
@@ -430,6 +431,17 @@ struct BrowserExtension: Identifiable {
     let enabled: Bool
     let origin: [String]        // how it got here, when that's not a browser's store
     let powers: [String]        // what it can do
+    var profile = ""
+    var declaredPermissions = Set<String>()
+    var publisher = ""
+    var updateURL = ""
+
+    var reviewID: String { [browser, profile.isEmpty ? folder : profile, extID].joined(separator: "\n") }
+    var reviewState: ExtensionState {
+        func digest(_ text: String) -> String { hex(SHA256.hash(data: Data(text.utf8))) }
+        return ExtensionState(permissions: Set(declaredPermissions.map(digest)), author: digest(publisher),
+                              updateSource: digest(updateURL), enabled: enabled)
+    }
 }
 
 extension Audits {
@@ -476,7 +488,12 @@ extension Audits {
                         out.append(BrowserExtension(browser: browser, extID: id, name: localized(manifest, folder), folder: folder.path,
                                                     enabled: s["state"] as? Int != 0 && (s["disable_reasons"] as? Int ?? 0) == 0
                                                         && (s["disable_reasons"] as? [Any] ?? []).isEmpty,
-                                                    origin: origin(location, manifest), powers: powers(manifest)))
+                                                    origin: origin(location, manifest), powers: powers(manifest),
+                                                    profile: profile.path,
+                                                    declaredPermissions: Set(["permissions", "host_permissions", "optional_permissions", "optional_host_permissions"]
+                                                        .flatMap { manifest[$0] as? [String] ?? [] }),
+                                                    publisher: manifest["author"] as? String ?? "",
+                                                    updateURL: manifest["update_url"] as? String ?? ""))
                     }
                 }
             }

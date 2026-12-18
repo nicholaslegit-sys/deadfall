@@ -115,6 +115,7 @@ enum Intel {
         "backdoor-access": ["T1098.004", "T1548.003", "T1556.003"],
         "traffic-hijack": ["T1557", "T1553.004", "T1090"],
         "script-editor": ["T1059.002", "T1204.002", "T1105"],
+        "reverse-shell": ["T1059.004"],
         "wallet-changed": ["T1554"],
     ]
 

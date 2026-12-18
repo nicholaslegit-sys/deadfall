@@ -15,6 +15,97 @@ section doesn't have it yet. `node .github/scripts/changelog.mjs check` says wha
 To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push to main.
 -->
 
+## Unreleased
+
+![Added](https://img.shields.io/badge/ADDED-2F7D4F?style=flat-square)
+
+- ✚ Watch a project for AI tool and dependency changes, review possible credential exposure and verify npm archives locally. Browser extension changes and copied scam instructions also trigger warnings.
+- ✚ Security timeline groups related activity and exports a redacted local JSON report. Opt in to scanning newly mounted USB drives and choose a decoy profile in Tripwire settings.
+- ✚ Enroll important documents for encrypted local recovery. After a ransomware alert, Deadfall can recover verified copies of affected documents without overwriting current files.
+- ✚ Network Guard adds application rules and a 15-minute emergency lockdown for new outbound connections on filter-enabled builds.
+- ✚ Fire drill separates detections, macOS blocks, misses and skipped checks, with local timing percentiles across successful uploader tests.
+- ✚ Optional signed builds can include custom-file authorization, an outbound IP filter and an offline virtual Mac. See the native build guide for prerequisites and limits.
+- ✚ Safety & recovery checks developer and AI project settings, tracks identity recovery, requests Time Machine snapshots and restores verified copies. Catch details show nearby events and connections for the same executable path.
+- ✚ `scripts/vm-sample-test.sh` counts how many real malware samples Deadfall stops, in a throwaway macOS VM. It won't run on a real Mac or in a VM that anything connects to your Mac. See [Fire drill](docs/fire-drill.md#testing-with-real-malware).
+- ✚ When you turn protection on, the password dialog now says if learning mode would keep Deadfall from freezing anything, and until when.
+- ✚ Waterfox's and Yandex's saved passwords and cookies are now protected like other browsers'.
+- ✚ Deadfall now catches a program unlocking your browser's encryption key for other programs with your password.
+- ✚ Deadfall now catches something pausing your Mac's notifications, which would hide "background item added" notices and Deadfall's own alerts, and resumes them.
+- ✚ Deadfall now warns you when a script wipes all your privacy permissions at once.
+- ✚ An Xcode project whose build step decodes hidden text and runs it, the way the XCSSET malware spreads between developers, is now paused when you build it.
+- ✚ A script started from the Shared folder is now reported, and a hidden script in your home folder that another program starts is paused, the way the JokerSpy and InvisibleFerret backdoors start.
+- ✚ Deadfall now alerts when a startup file gets a line that shuts the Mac down, decodes hidden text with xxd or openssl straight into a shell, or runs a hidden script.
+- ✚ A shell connected to another computer, so someone there can type commands on your Mac (a reverse shell), is now paused. A plain check of whether a port is open is left alone.
+- ✚ Folder Action scripts, which run whenever a file lands in a folder, are now watched like other startup places.
+- ✚ Coinomi, Guarda, Wasabi and Sparrow wallets are now guarded like the other wallets: only their own app may read them.
+
+![Improved](https://img.shields.io/badge/IMPROVED-4F6D7A?style=flat-square)
+
+- ▲ A first quick scan is about three times faster: apps' signatures are now checked on every core instead of one.
+- ▲ Folders full of install scripts are scanned about twice as fast.
+- ▲ The tripwire view stays quick with thousands of frozen catches.
+- ▲ Scripts that download with curl or wget from a shell no longer slow real-time protection down: it no longer checks the signature of every program above them.
+- ▲ Thousands of downloads, or programs run from thousands of new temporary folders, in a few minutes no longer slow real-time protection down more and more.
+- ▲ After a restart, real-time protection starts in a fraction of the time when your list of catches is long.
+- ▲ Real-time protection uses less CPU on a busy Mac, most of all while you build code or start many programs.
+- ▲ Real-time protection reads very long command lines faster.
+
+![Fixed](https://img.shields.io/badge/FIXED-2E5E99?style=flat-square)
+
+- ✔ Scan results now report unavailable engines, failed reads and skipped files. The overview shows the applied response mode and helper warnings.
+- ✔ The fire drill no longer freezes Deadfall itself, so it runs to the end. Each step sees the helper's catch as it happens, and neither a cut-short drill nor a caught tool is left frozen behind it.
+- ✔ The helper no longer falls behind after the Mac starts. Reading each event's start time took most of its time, which left catches up to 40 seconds late.
+- ✔ Safari, Passwords and Contacts are no longer frozen after a fire drill. The drill's own harmless prompt no longer counts as a script that could be driving them. Safari reading its own cookies is no longer a catch either: macOS now runs it from a Cryptex, which Deadfall didn't recognize.
+- ✔ A renamed copy of Apple's `kill` or `pkill`, such as `pkill` saved as `pgrep`, is now frozen when it stops Deadfall, instead of passing as one of Apple's programs. The same goes for a copy of `tccutil` turning off Full Disk Access, and for a copy saved as `Dock` or `zsh` to look like something Deadfall spares.
+- ✔ Apple's helpers that can't be scripted, such as the Wi-Fi menu and Notes' linked notes, are no longer frozen for reading your keychain or notes after any script runs. Only Apple apps a script can drive, such as Finder, stay suspect for ten minutes after one.
+- ✔ A catch no longer pulls Deadfall to the front or switches its page. A toast slides in at the window's corner instead, and the notification carries the catch when the window is closed. Only an attack on Deadfall itself still brings it forward.
+- ✔ Developer tools that ask the keychain to list signing identities, certificates or keychains (`security find-identity`, `find-certificate`, `list-keychains`) are no longer frozen, so a build can pick its signing key. Commands that print a password, export a key or unlock the keychain are still caught.
+- ✔ A fire drill cut short no longer leaves its startup item and decoy files behind: Deadfall removes them when it next opens. The self-test no longer leaves an empty settings file in your Preferences folder each time it runs.
+- ✔ Stopping a scan keeps the threats the rules had already found.
+- ✔ A file dated before 1677, a date any program can set, no longer crashes every scan of its folder.
+- ✔ Turning protection on no longer crashes when the saved settings hold an impossible end-after time or learning period.
+- ✔ Deadfall no longer crashes when the helper's status names an impossible process number.
+- ✔ Apps signed with a certificate anyone can make, as cracked-app sites do, are now labeled self-signed instead of unsigned.
+- ✔ Running Apple's security tool over and over with huge arguments no longer makes Deadfall's helper take hundreds of megabytes of memory.
+- ✔ A damaged entry in the list of catches no longer stops real-time protection from starting.
+- ✔ Apple's codesign, productsign, ssh, ssh-add and ssh-agent no longer get frozen when they use your login keychain.
+- ✔ Building installer packages in your folders no longer looks like ransomware.
+- ✔ A backup app you trust can write its encrypted backups into your Documents or iCloud Drive without being frozen.
+- ✔ Searching your code for "randomx", a build setting that mentions it, or a commit message that names a mining pool no longer gets frozen as a crypto miner.
+- ✔ Another security tool's scanner that opens a decoy now gets an alert instead of being frozen.
+- ✔ A "your password expires soon" notice from your IT department is no longer frozen as a fake password prompt.
+- ✔ A management agent you trust can check your password with dscl without being frozen.
+- ✔ Uploading an archive of your own with curl at a Terminal prompt, such as a release or a report for support, now gets an alert instead of a freeze.
+- ✔ The official installers for uv, Claude Code, pnpm and Determinate Nix no longer get frozen.
+- ✔ When Finder is caught after a script, an app that ran that script is no longer frozen along with it, and ending the catch ends only the scripts that were stopped.
+- ✔ Other copies of Deadfall signed by its developer, such as an older version, are no longer reported as stealers.
+- ✔ Ending a catch of a script stops only the scripts Deadfall paused, not every AppleScript running on your Mac.
+- ✔ The Startup items page now flags the same new lines in your startup files that real-time protection alerts on: shutting the Mac down, decoding hidden text into a shell, and running a hidden script.
+
+![Security](https://img.shields.io/badge/SECURITY-B7791F?style=flat-square)
+
+- ⚑ Community rule downloads require a matching SHA-256 digest. Deadfall periodically checks its own files and helper while protection runs.
+- ⚑ In-app updates now require the same Developer ID team and Gatekeeper approval on developer-signed builds. Ad-hoc builds require GitHub CLI verification of release provenance.
+- ⚑ Scans of big folders, and the first scan after a rule update, now check every file against every rule. Before, the rule check gave up after 20 seconds, threw away what it had found, and could count files it never read as clean.
+- ⚑ "End it" on an old catch whose program is gone no longer reaches another program that got its number since, and never asks for your password to end that program.
+- ⚑ A program's name can no longer show reversed, or add fake lines to a catch's story, in Deadfall, notifications, Telegram or Obsidian.
+- ⚑ A program started with a very long command line no longer holds up real-time protection for up to a second each time, so a flood of them can't hide a theft behind it.
+- ⚑ When a stealer is caught, the files it was packing are locked even if it opened dozens of other files first, and the catch still shows how the program got started.
+- ⚑ The Apple Notes guard now covers the notes database itself: before, any signed app could read it unnoticed while only reading an attachment was caught.
+- ⚑ A script that makes an app open a decoy or your browser's passwords is now caught itself, instead of the app it asked being frozen in its place.
+- ⚑ When a stealer copies your passwords with a quick tool that's finished before Deadfall can freeze it, Deadfall now freezes the script that ran the tool, instead of only warning you. A burst of such copies counts as one catch.
+- ⚑ A fake password prompt kept in a script file, rather than typed into the command, is now caught.
+- ⚑ An app opened from Downloads or a disk image that downloads a script and feeds it straight to AppleScript or a shell is now frozen, even with no Terminal window involved.
+- ⚑ Apple's Archive Utility can no longer be used to quietly pack up a browser's passwords, a decoy or a guarded folder.
+- ⚑ A program named to look like a browser, such as "Diagnostics" for Dia or "Arcade" for Arc, can no longer read your browsers' saved passwords and cookies.
+- ⚑ A browser started with an extension loaded from a folder, or with remote control on your own profile reached through another name, is now caught.
+- ⚑ When a script run by Python or Node is caught stealing, the Python or Node program that started it is now frozen too.
+- ⚑ A new startup item that runs a script through Apple's bash, Python or env is no longer ignored just because an earlier one used the same program, and the alert now names the file that set it up.
+- ⚑ A hidden program started from the Shared folder or a temporary folder is now paused instead of only reported, and unsigned programs started from two more temporary folders are reported, once per folder. Hidden test folders that Rust builds make are left alone.
+- ⚑ Typing xattr -cr on an app in Applications or Downloads, as cracked-app instructions tell you to, no longer lets it skip Deadfall's first-run question for the next hour. Your own projects and drives are left alone, and a script's xattr -cr . is now tracked too.
+- ⚑ Scans now look in your Mac's temporary folder (/tmp), which every scan skipped before.
+- ⚑ Deadfall won't trust an app built on Electron that lets any script run as it, since trusting it would trust those scripts too.
+
 ## 0.9.1 · 2026-12-15
 
 ![Added](https://img.shields.io/badge/ADDED-2F7D4F?style=flat-square)

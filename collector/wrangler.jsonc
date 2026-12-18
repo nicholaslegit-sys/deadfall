@@ -10,6 +10,8 @@
   "observability": { "enabled": false },
   // Hourly: rebuild what the public GETs serve, and delete connection hashes from days that have ended.
   "triggers": { "crons": ["1 * * * *"] },
+  // Where the hourly run starts the threat map's rebuild. The token for it is a secret: wrangler secret put GITHUB_TOKEN
+  "vars": { "GITHUB_REPO": "nicholaslegit-sys/deadfall" },
   "d1_databases": [{ "binding": "DB", "database_name": "deadfall-collector", "migrations_dir": "migrations" }],
   // The day's salt, and nothing else. KV deletes it at the end of the day; unlike D1, it keeps no restorable history.
   "kv_namespaces": [{ "binding": "SALT" }],

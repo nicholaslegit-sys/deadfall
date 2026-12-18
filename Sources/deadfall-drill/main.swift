@@ -11,16 +11,30 @@ let args = Array(CommandLine.arguments.dropFirst())
 let home = String(cString: getpwuid(getuid())!.pointee.pw_dir)        // the real home, whatever $HOME says
 let fm = FileManager.default
 
+/// Starts a program with no output, in this drill's process group (Process gives each its own, so a tool Deadfall froze
+/// outlived the step, and its catch couldn't be told apart from a stranger's), or in a session of its own if asked.
+func spawn(_ exe: String, _ a: [String], newSession: Bool = false) -> pid_t? {
+    var attr: posix_spawnattr_t?
+    posix_spawnattr_init(&attr)
+    defer { posix_spawnattr_destroy(&attr) }
+    if newSession { posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID)) }
+    var fa: posix_spawn_file_actions_t?
+    posix_spawn_file_actions_init(&fa)
+    defer { posix_spawn_file_actions_destroy(&fa) }
+    posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0)
+    posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0)
+    let argv: [UnsafeMutablePointer<CChar>?] = ([exe] + a).map { strdup($0) } + [nil]
+    defer { argv.forEach { free($0) } }
+    var pid: pid_t = 0
+    return posix_spawn(&pid, exe, &fa, &attr, argv, environ) == 0 ? pid : nil
+}
+
 @discardableResult
 func run(_ exe: String, _ a: [String]) -> Int32 {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: exe)
-    p.arguments = a
-    p.standardOutput = FileHandle.nullDevice
-    p.standardError = FileHandle.nullDevice
-    do { try p.run() } catch { return -1 }
-    p.waitUntilExit()
-    return p.terminationStatus
+    guard let pid = spawn(exe, a) else { return -1 }
+    var status: Int32 = 0
+    while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+    return (status >> 8) & 0xff
 }
 
 /// Stay alive long enough to be caught, as real malware would.
@@ -33,15 +47,10 @@ func stamp(_ name: String) { try? "\(Date().timeIntervalSince1970)".write(toFile
 
 /// Starts this program again with other arguments, in a session of its own if asked, and doesn't wait for it.
 func spawnSelf(_ a: [String], newSession: Bool) -> Bool {
-    var attr: posix_spawnattr_t?
-    posix_spawnattr_init(&attr)
-    defer { posix_spawnattr_destroy(&attr) }
-    if newSession { posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID)) }
-    let exe = CommandLine.arguments[0]
-    let argv: [UnsafeMutablePointer<CChar>?] = ([exe] + a).map { strdup($0) } + [nil]
-    defer { argv.forEach { free($0) } }
-    var pid: pid_t = 0
-    return posix_spawn(&pid, exe, nil, &attr, argv, environ) == 0
+    // Its own file, never argv[0]: whoever starts the drill picks argv[0], and could have it start anything.
+    var path = [CChar](repeating: 0, count: 4096)
+    guard proc_pidpath(getpid(), &path, UInt32(path.count)) > 0 else { return false }
+    return spawn(String(cString: path), a, newSession: newSession) != nil
 }
 
 switch args.first {

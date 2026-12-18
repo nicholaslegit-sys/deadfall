@@ -240,7 +240,7 @@ struct Incident: Identifiable, Codable, Hashable {
     let time: String
     let severity: String
     let rule: String
-    let title: String
+    var title: String
     let detail: String
     let pid: Int32
     let pgid: Int32
@@ -260,6 +260,7 @@ struct Incident: Identifiable, Codable, Hashable {
     /// What it had set loose that the helper froze with it, and files it had just made that were locked to root.
     var family: [Loose]? = nil
     var held: [Locked]? = nil
+    var affected: [String]? = nil
     struct Loose: Codable, Hashable { var pid: Int32; var exe: String }
     struct Locked: Codable, Hashable { var path: String }
 
@@ -392,9 +393,13 @@ final class Protection {
 
     var state = State.off
     var incidents: [Incident] = []
+    let documentRecovery = RecoveryMonitor()
     /// Called when the helper says a wallet app was changed, so its check runs again right away.
     @ObservationIgnored var onWalletChange: (() -> Void)?
     var resolutions: [String: String] = UserDefaults.standard.dictionary(forKey: "resolutions") as? [String: String] ?? [:]
+    /// The newest catch you were alerted to, which the window shows as a toast for a few seconds, and when.
+    var toast: Incident?
+    var toastAt = Date.distantPast
     /// Recovery steps you ticked off, by catch.
     var recovery: [String: [Int]] = UserDefaults.standard.dictionary(forKey: "recovery") as? [String: [Int]] ?? [:] {
         didSet { UserDefaults.standard.set(recovery, forKey: "recovery") }
@@ -409,7 +414,13 @@ final class Protection {
     var tripwire = Tripwire.saved { didSet { tripwire.save(); lock.on = tripwire.lock == true; lock.touch() } }
     let lock = SettingsLock.shared
     /// The helper's warning about Deadfall's own app, such as other programs being able to change it.
+    var integrityProblem: String?
     private(set) var warning: String?
+    /// Unapplied preferences must never change the status shown to the user.
+    var monitorMode: MonitorMode {
+        MonitorMode(response: inForce?.response.rawValue, learning: inForce?.learning == true)
+    }
+    var monitorHeadline: String { warning == nil ? monitorMode.headline : "Monitoring needs attention." }
     var decoys: [Decoy] { Decoy.catalog + tripwire.customDecoys }
     var enabledDecoys: [Decoy] { decoys.filter { !tripwire.disabledDecoys.contains($0.id) } }
     var activeDecoys: [Decoy] { decoys.filter { $0.ours && !$0.conflicts && FileManager.default.fileExists(atPath: $0.path) } }
@@ -499,7 +510,9 @@ final class Protection {
     /// lock or not: it's exactly what a program clicking buttons for malware would press.
     func trust(_ i: Incident) async {
         let path = TrustedApp.owner(of: i.exe)
-        guard !trusts(i), await lock.unlock("trust \(appName(i.exe))", always: true) else { return }
+        guard !trusts(i) else { return }
+        if TrustedApp.runsScripts(path) { message = Self.runsScriptsNote(appName(i.exe)); return }
+        guard await lock.unlock("trust \(appName(i.exe))", always: true) else { return }
         // What's there now must be signed as what was caught: if not, something else took its place since.
         // With no developer to pin, the code that was caught must still be among it, so a swap during Touch ID is refused.
         guard let now = TrustedApp.trusting(TrustedApp.from(path), caught: i) else {
@@ -520,7 +533,7 @@ final class Protection {
         let fm = FileManager.default
         lock.expire()
         let was = state
-        warning = nil
+        warning = integrityProblem
         if !fm.fileExists(atPath: Paths.daemonPlist) {
             if wasOn && !busy {         // turnOff keeps busy set until it has polled
                 notify("Protection was turned off by something other than you.", "Deadfall's helper was removed. Turn protection back on, then check what was caught.")
@@ -533,7 +546,7 @@ final class Protection {
             switch s["state"] as? String {
             case "running":
                 state = Self.alive(s, woke: woke) ? .on : .failed("The helper isn't answering. Restart it.")
-                warning = (s["message"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                warning = (s["message"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? integrityProblem
             case "needs-full-disk-access": state = .needsAccess
             case "starting": state = .starting
             default: state = .failed(s["message"] as? String ?? "The helper stopped unexpectedly.")
@@ -565,18 +578,22 @@ final class Protection {
         incidents = log.from == 0 ? new : new + incidents
         // A repeat is more of what a frozen program did before the freeze landed: on its catch's list, not a new alert.
         let fresh = Self.unalerted(new, after: alertedThrough).filter { !seen.contains($0.id) && $0.level >= .medium && $0.action != "repeat" }
+        for incident in new where incident.rule == "ransomware" && !seen.contains(incident.id) {
+            if log.from > 0 || incident.date > Date().addingTimeInterval(-300) { documentRecovery.caught(incident) }
+        }
         seen.formUnion(new.map(\.id))
         if let newest = new.first { alertedThrough = newest.id }
         for i in fresh { Telemetry.shared.caught(i.rule, i.level, tripwire: Telemetry.tripwire(i.rule, target: i.target, custom: tripwire.customDecoys), from: i.exe + "\n" + i.target) }
         if fresh.contains(where: { $0.rule == "wallet-changed" }) { onWalletChange?() }
         let (alerts, extra) = Self.burst(fresh.count)
+        if let newest = fresh.first { toast = newest; toastAt = .now }
         for i in fresh.prefix(alerts) {
             // Always a notification, never a window over your work: marked Critical when it is.
             let critical = i.level == .critical, decide = i.frozen && resolutions[i.id] == nil, caught = i.frozen || i.action == "ended"
             notify(i.title, i.frozen ? "Deadfall froze it. End it here, or open Deadfall to see what it did."
                             : caught ? "Deadfall ended it. " + i.detail : i.detail,
                    caught: caught, critical: critical, category: decide ? "catch" : "", info: ["catch": i.id])
-            Integrations.shared.report(.init(title: i.title, detail: i.detail, program: i.exe, rule: i.rule, severity: i.severity,
+            Integrations.shared.report(.init(title: i.title, detail: i.detail, program: Storyline.shown(i.exe), rule: i.rule, severity: i.severity,
                                              action: i.action, date: i.date, story: Storyline.text(i)))
         }
         if extra > 0 {
@@ -611,8 +628,14 @@ final class Protection {
     nonisolated static func catches(in data: Data) -> (found: [Incident], used: Int) {
         guard let end = data.lastIndex(of: 0x0A) else { return ([], 0) }
         let decoder = JSONDecoder()
-        return (data[data.startIndex...end].split(separator: 0x0A).compactMap { try? decoder.decode(Incident.self, from: Data($0)) },
-                end - data.startIndex + 1)
+        // A program names itself: a newline or a bidi override in its name, shown as is, would add a line to the story
+        // or show the name reversed, wherever the title and the chain go (here, notifications, Telegram, Obsidian).
+        func shown(_ n: ChainNode) -> ChainNode { var n = n; n.name = Storyline.shown(n.name); return n }
+        return (data[data.startIndex...end].split(separator: 0x0A).compactMap {
+            guard var i = try? decoder.decode(Incident.self, from: Data($0)) else { return nil }
+            i.title = Storyline.shown(i.title); i.chain = i.chain?.map(shown); i.responsible = i.responsible.map(shown)
+            return i
+        }, end - data.startIndex + 1)
     }
 
     /// Whether the helper counts as watching after this check, and whether to tell you it went blind. Full Disk Access
@@ -633,7 +656,7 @@ final class Protection {
     /// The helper rewrites its status every 30 seconds. It counts as on only while that's fresh, the pid it names is
     /// the helper, and that pid isn't paused: a helper killed, paused or booted out leaves "running" behind.
     nonisolated static func alive(_ s: [String: Any], now: Date = Date(), woke: Date = .distantPast) -> Bool {
-        guard isFresh(s, now: now, woke: woke), let pid = (s["pid"] as? Int).map(Int32.init) else { return false }
+        guard isFresh(s, now: now, woke: woke), let pid = (s["pid"] as? Int).flatMap({ Int32(exactly: $0) }) else { return false }
         return processPath(pid) == Paths.daemonBinary && !isStopped(pid)
     }
 
@@ -880,7 +903,29 @@ final class Protection {
 
     // MARK: Respond
 
+    /// Whether the program caught is still there to answer for. A catch stays listed after a restart, and by then its
+    /// number, or its group's, can belong to another program: only a process that started before the catch counts,
+    /// so one that deleted its own file, or was let go behind your back, still does.
+    nonisolated static func stillCaught(_ i: Incident) -> Bool {
+        func before(_ pid: Int32) -> Bool {
+            var kp = kinfo_proc(), size = MemoryLayout<kinfo_proc>.size, mib = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+            guard pid > 1, sysctl(&mib, 4, &kp, &size, nil, 0) == 0, size > 0 else { return false }
+            let t = kp.kp_proc.p_un.__p_starttime
+            return Double(t.tv_sec) + Double(t.tv_usec) / 1e6 < i.date.timeIntervalSince1970 + 1        // the catch's time is to the second
+        }
+        switch i.scope {
+        case "scripts": return true         // ended by name, not by number
+        case "group":
+            var pids = [pid_t](repeating: 0, count: 4096)
+            let n = Int(proc_listpids(UInt32(PROC_PGRP_ONLY), UInt32(bitPattern: i.pgid), &pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
+            return i.pgid > 1 && pids.prefix(max(n, 0) / MemoryLayout<pid_t>.size).contains(where: before)
+        default: return before(i.pid)
+        }
+    }
+
     func resolve(_ i: Incident, end: Bool) async {
+        // Gone, its number taken by another program since: nothing is signalled, and nothing is ended as root.
+        guard Self.stillCaught(i) else { return settle(i.id, as: "gone") }
         // Letting it go always asks, lock or not: it's what a program clicking buttons for malware would press.
         if !end { guard await lock.unlock("let a frozen program continue", always: true) else { return } }
         let sig = end ? SIGKILL : SIGCONT
@@ -889,7 +934,8 @@ final class Protection {
         case "group": rc = killpg(i.pgid, sig)
         case "scripts":
             rc = 0
-            for p in sh("/usr/bin/pgrep", ["-x", "osascript"]).out.split(separator: "\n").compactMap({ Int32($0) }) { kill(p, sig) }
+            // Only the scripts the helper paused: never every AppleScript running on the Mac.
+            for p in sh("/usr/bin/pgrep", ["-x", "osascript"]).out.split(separator: "\n").compactMap({ Int32($0) }) where isStopped(p) { kill(p, sig) }
         default: rc = kill(i.pid, sig)
         }
         let err = rc == 0 ? 0 : errno
@@ -899,6 +945,10 @@ final class Protection {
         }
         settle(i.id, as: err == ESRCH ? "gone" : (end ? "ended" : "resumed"))
         if !end { await remember(i) }
+    }
+
+    nonisolated static func runsScriptsNote(_ app: String) -> String {
+        "\(app) lets any script run as it (a setting its developer left on), so trusting it would trust those scripts too. It wasn't trusted."
     }
 
     nonisolated static let rememberNote = "Letting it continue asks for your password once, so Deadfall remembers this app."

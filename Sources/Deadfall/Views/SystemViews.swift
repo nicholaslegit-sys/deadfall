@@ -84,6 +84,9 @@ struct NetworkView: View {
                         (programs.count == 1 ? "One program is connected to the internet." : "\(spelled(programs.count)) programs are connected to the internet."),
                      subtitle: "Live connections from programs running as you, checked every 15 seconds. macOS's own services and connections inside this Mac aren't shown.") {
                     picker
+                    #if DEADFALL_FILTER
+                    NetworkGuardView()
+                    #endif
                     Ledger {
                         ForEach(programs, id: \.key) { owner, conns in
                             let ports = Set(conns.map(\.port)).sorted { (Int($0) ?? 0) < (Int($1) ?? 0) }
@@ -244,6 +247,15 @@ struct BrowserExtensionsView: View {
                 outside == 0 ? "Every browser extension came from a store." :
                 (outside == 1 ? "One browser extension came from outside a store." : "\(spelled(outside)) browser extensions came from outside a store."),
              subtitle: "An extension that can read every website sees what you type there, passwords included, and can take over your logged-in sessions. Store extensions are at least reviewed; the rest aren't.") {
+            if !model.safety.extensionChanges.isEmpty {
+                SectionTitle(text: "Changes to review", detail: "Compared with the last accepted list. Declared authors and update URLs are metadata, not proof of store ownership.")
+                ForEach(Array(model.safety.extensionChanges.enumerated()), id: \.offset) { entry in
+                    Label(entry.element, systemImage: "exclamationmark.triangle")
+                }
+                Button("Accept current extension settings") {
+                    Task { await model.safety.acknowledge(a.browserExtensions) }
+                }.buttonStyle(.outlined)
+            }
             if !a.blockedBrowsers.isEmpty {
                 Text("macOS wouldn't let Deadfall look inside \(a.blockedBrowsers.formatted()), so their extensions weren't checked. Give Deadfall Full Disk Access in System Settings, then check again.")
                     .foregroundStyle(Palette.ink).fixedSize(horizontal: false, vertical: true)

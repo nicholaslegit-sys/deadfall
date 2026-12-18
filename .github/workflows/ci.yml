@@ -1,19 +1,20 @@
 name: CI
 
+# Every change runs, docs included: they still get the secret scan and the wiki check, and every commit on main
+# has a CI run for the release workflow to wait for.
 on:
   push:
     branches: [main]
-    paths-ignore: ['**.md', '.github/ISSUE_TEMPLATE/**']
   pull_request:
-    paths-ignore: ['**.md', '.github/ISSUE_TEMPLATE/**']
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer push to a pull request replaces its run; on main every commit runs to the end, so its badge never says cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -33,6 +34,10 @@ jobs:
       - name: Build and self-test
         run: ./scripts/build.sh
 
+      # Coverage, filter, timeline, recovery and release rules, plus the native build metadata. Nothing here is signed.
+      - name: Portable tests
+        run: ./scripts/test-portable.sh
+
       # Zipped with ditto: artifact uploads drop the executable bit, so a bare .app would arrive broken.
       - name: Zip the app
         run: ditto -c -k --keepParent build/Deadfall.app build/Deadfall.zip
@@ -44,6 +49,48 @@ jobs:
           name: Deadfall-${{ github.sha }}
           path: build/Deadfall.zip
           retention-days: 7
+
+  web:
+    name: Collector and threat map
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Wrangler needs Node 22 or newer
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - name: Threat map, badges and wiki pages
+        run: |
+          node .github/scripts/stats.mjs --selftest
+          node site/tools/check-site.mjs
+          node .github/scripts/wiki.mjs --selftest
+
+      # A local Worker on a fresh local D1, driven over HTTP: IDs, counts, crash reports, limits and the hourly rebuild.
+      - name: Collector, end to end
+        working-directory: collector
+        run: |
+          npm ci
+          npm test
+
+  fuzz:
+    name: Fuzz the parsers
+    # Pinned: this image ships swift.org's Swift, which has libFuzzer. Xcode's Swift doesn't.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Two minutes of mangled update attestations, lockfiles, project files, addresses and pages.
+      # A crash, a sanitizer report or a broken rule in Tests/Fuzz/main.swift fails the job and prints the input.
+      - name: Fuzz
+        run: ./scripts/fuzz.sh 120
 
   secrets:
     name: Leaked secrets

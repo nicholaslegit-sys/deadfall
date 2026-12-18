@@ -421,6 +421,9 @@ struct CageView: View {
                 if case .success(let url) = result { cage.open(url) }
             }
 
+            #if DEADFALL_VM && arch(arm64)
+            DisposableMacView()
+            #endif
             if !cage.sessions.isEmpty {
                 SectionTitle(text: "Caged apps", detail: "Anything they started stays in the cage too.")
                 Ledger { ForEach(cage.sessions) { row($0) } }

@@ -1,0 +1,7 @@
+# Notes OpenSSF Scorecard shows beside its results: https://github.com/ossf/scorecard/blob/main/config/README.md
+# They don't change a score, only explain it.
+annotations:
+  - checks:
+      - code-review
+    reasons:
+      - reason: not-applicable # Deadfall has one maintainer, so no one else can approve a change. Every change is still built, self-tested, fuzzed and scanned by CodeQL.

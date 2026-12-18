@@ -161,13 +161,22 @@ final class Updates {
 
     /// Root copies the package somewhere only root can change, checks that copy against the hash Deadfall checked, and
     /// installs it, so nothing running as you can swap it between the check and the install.
-    nonisolated static func installLines(pkg: String, sha256: String) -> [String] {
-        ["D=$(/usr/bin/mktemp -d /private/tmp/deadfall-update.XXXXXX) || exit 1",
+    nonisolated static func installLines(pkg: String, sha256: String, team: String? = nil) -> [String] {
+        var lines = ["D=$(/usr/bin/mktemp -d /private/tmp/deadfall-update.XXXXXX) || exit 1",
          "/bin/cp \(shellQuote(pkg)) \"$D/u.pkg\"",
          "if [ \"$(/usr/bin/shasum -a 256 \"$D/u.pkg\" | /usr/bin/awk '{print $1}')\" != \(shellQuote(sha256)) ]; then /bin/rm -rf \"$D\"; echo 'The download changed after it was checked, so nothing was installed.' >&2; exit 1; fi",
-         "/usr/sbin/installer -pkg \"$D/u.pkg\" -target /; R=$?",
-         "/bin/rm -rf \"$D\"",
-         "exit $R"]
+        ]
+        if let team {
+            // Authenticate the root-owned copy, after the digest check. Only the leaf certificate counts.
+            guard team.utf8.count == 10, team.range(of: #"^[A-Z0-9]{10}$"#, options: .regularExpression) != nil else { return ["exit 1"] }
+            lines += [
+                "SIGNATURE=$(LC_ALL=C /usr/sbin/pkgutil --check-signature \"$D/u.pkg\") || { /bin/rm -rf \"$D\"; exit 1; }",
+                "printf '%s\\n' \"$SIGNATURE\" | /usr/bin/grep -Eq '^[[:space:]]*1\\. Developer ID Installer: .+ \\(\(team)\\)$' || { /bin/rm -rf \"$D\"; echo 'Unexpected installer publisher.' >&2; exit 1; }",
+                "/usr/sbin/spctl --assess --type install \"$D/u.pkg\" || { /bin/rm -rf \"$D\"; echo 'Gatekeeper rejected this update.' >&2; exit 1; }"
+            ]
+        }
+        return lines + ["/usr/sbin/installer -pkg \"$D/u.pkg\" -target /; R=$?",
+                        "/bin/rm -rf \"$D\"", "exit $R"]
     }
 
     func install(_ l: Latest) async {
@@ -179,8 +188,27 @@ final class Updates {
             let file = FileManager.default.temporaryDirectory.appending(path: "Deadfall-\(l.version)-\(UUID().uuidString).pkg")
             try pkg.write(to: file)
             defer { try? FileManager.default.removeItem(at: file) }
+            let team: String?
+            switch signature(of: Bundle.main.bundleURL) {
+            case .developer(let id): team = id
+            case .adhoc:
+                team = nil
+                status = "Verifying GitHub build provenance…"
+                let gh = "/opt/homebrew/bin/gh"
+                guard FileManager.default.isExecutableFile(atPath: gh) else {
+                    throw Problem(errorDescription: "Install the GitHub CLI with Homebrew to verify updates on this ad-hoc build, or verify the package manually using the install guide.")
+                }
+                let provenance = await shAsync(gh, ["attestation", "verify", file.path, "--format", "json", "--repo", "nicholaslegit-sys/deadfall",
+                    "--signer-workflow", "nicholaslegit-sys/deadfall/.github/workflows/release.yml", "--source-ref", "refs/heads/main"])
+                guard provenance.ok,
+                      ReleasePolicy.matches(provenance.out, name: "Deadfall-\(l.version).pkg", sha256: sha),
+                      sha256(of: file) == sha else {
+                    throw Problem(errorDescription: "GitHub build provenance could not be verified. Check GitHub CLI authentication and the release. Nothing was installed.")
+                }
+            default: throw Problem(errorDescription: "Deadfall's signature could not be verified. Nothing was installed.")
+            }
             status = "macOS asks for your password to install it."
-            let r = await runAsAdmin(Self.installLines(pkg: file.path, sha256: sha))
+            let r = await runAsAdmin(Self.installLines(pkg: file.path, sha256: sha, team: team))
             guard r.ok else { status = r.err.contains("-128") ? nil : "It didn't install: \(r.err.trimmingCharacters(in: .whitespacesAndNewlines))"; return }
             status = "Installed. Deadfall reopens as \(l.version)."
             relaunch()

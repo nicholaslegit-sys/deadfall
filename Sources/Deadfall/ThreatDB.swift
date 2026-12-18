@@ -155,8 +155,7 @@ final class ThreatDB {
         guard compiles(candidate.path) else { throw UpdateError("rules failed to compile, kept the previous set") }
         let dest = Paths.rules.appending(path: name)
         if FileManager.default.contentsEqual(atPath: candidate.path, andPath: dest.path) { return }   // unchanged: keep verdicts
-        try? FileManager.default.removeItem(at: dest)
-        try FileManager.default.copyItem(at: candidate, to: dest)
+        try Data(contentsOf: candidate).write(to: dest, options: .atomic)
     }
 
     nonisolated static func updateApple() async throws -> String {
@@ -170,24 +169,36 @@ final class ThreatDB {
 
     nonisolated static func updateCommunity() async throws -> String {
         let api = URL(string: "https://api.github.com/repos/YARAHQ/yara-forge/releases/latest")!
-        let (data, _) = try await URLSession.shared.data(from: api)
-        guard let rel = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+        let (data, metadata) = try await URLSession.shared.data(from: api)
+        guard (metadata as? HTTPURLResponse)?.statusCode == 200, let rel = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tag = rel["tag_name"] as? String,
               let asset = (rel["assets"] as? [[String: Any]])?.first(where: { ($0["name"] as? String) == "yara-forge-rules-core.zip" }),
-              let link = (asset["browser_download_url"] as? String).flatMap(URL.init(string:))
+              let expected = asset["digest"] as? String,
+              let link = (asset["browser_download_url"] as? String).flatMap(URL.init(string:)),
+              link.scheme == "https", link.host == "github.com", link.user == nil, link.password == nil, link.port == nil,
+              link.path.hasPrefix("/YARAHQ/yara-forge/releases/download/")
         else { throw UpdateError("couldn't read the latest YARA-Forge release") }
-        if Store.shared.meta("community.version") == tag,
-           FileManager.default.fileExists(atPath: Paths.rules.appending(path: "community.yar").path) {
+        let local = Paths.rules.appending(path: "community.yar")
+        if Store.shared.meta("community.version") == tag, Store.shared.meta("community.archive") == expected,
+           let recorded = Store.shared.meta("community.hash"), sha256(of: local) == recorded {
             return "already current (\(tag))"
         }
-        let (zip, _) = try await URLSession.shared.download(from: link)
+        let (zip, reply) = try await URLSession.shared.download(from: link)
         let dir = FileManager.default.temporaryDirectory.appending(path: "deadfall-forge-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir); try? FileManager.default.removeItem(at: zip) }
+        guard (reply as? HTTPURLResponse)?.statusCode == 200, reply.url?.scheme == "https",
+              let digest = sha256(of: zip), ChangeReview.acceptsRuleAsset(link, digest: expected, actual: digest) else {
+            throw UpdateError("YARA-Forge archive verification failed. Kept the last rules.")
+        }
         guard sh("/usr/bin/ditto", ["-x", "-k", zip.path, dir.path]).ok,
               let yar = FileManager.default.enumerator(at: dir, includingPropertiesForKeys: nil)?
                 .compactMap({ $0 as? URL }).first(where: { $0.pathExtension == "yar" })
         else { throw UpdateError("the download didn't contain a rule file") }
+        guard yar.resolvingSymlinksInPath().path.hasPrefix(dir.resolvingSymlinksInPath().path + "/"),
+              let hash = sha256(of: yar) else { throw UpdateError("couldn't verify the extracted rules") }
         try install(yar, as: "community.yar")
+        Store.shared.setMeta("community.hash", hash)
+        Store.shared.setMeta("community.archive", expected)
         Store.shared.setMeta("community.version", tag)
         return "release \(tag), \(countRules(Paths.rules.appending(path: "community.yar").path)) rules"
     }
@@ -310,7 +321,7 @@ rule Deadfall_Stealer_BrowserKeyRequest {
     $a = "find-generic-password" ascii wide
     $b = "Safe Storage" ascii wide
     // The key request alone is how yt-dlp, gallery-dl and browser_cookie3 read your own cookies: a stealer also sends them off.
-    $c1 = /curl\s[^\n]{0,80}(-F|--form|--data-binary|-T)/ ascii
+    $c1 = /curl\s.{0,80}-(F|-form|-data-binary|T)/ ascii      // "." stops at a newline; the shared "-" keeps YARA fast
     $c2 = "ditto -c" ascii
     $c3 = /zip\s+-r/ ascii
   condition: filesize < 50MB and $a and $b and any of ($c*)
@@ -354,7 +365,7 @@ rule Deadfall_Stealer_KeychainExfil {
   meta: description = "Copies the login keychain and packs or uploads it"
   strings:
     $k = "login.keychain-db" ascii wide
-    $c1 = /curl\s[^\n]{0,80}(-F|--form|--data-binary|-T)/ ascii
+    $c1 = /curl\s.{0,80}-(F|-form|-data-binary|T)/ ascii      // "." stops at a newline; the shared "-" keeps YARA fast
     $c2 = "ditto -c" ascii
     $c3 = /zip\s+-r/ ascii
   condition: filesize < 50MB and $k and any of ($c*)

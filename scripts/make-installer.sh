@@ -32,7 +32,7 @@ sed "s/VERSION/$VERSION/" Resources/installer/distribution.xml > "$WORK/distribu
 
 OUT="build/Deadfall-$VERSION.pkg"
 productbuild --quiet --distribution "$WORK/distribution.xml" --resources "$WORK/resources" --package-path "$WORK" "$OUT"
-IDENTITY=$(security find-identity -v -p basic | awk -F'"' '/Developer ID Installer/{print $2; exit}')
+IDENTITY=${DEADFALL_INSTALLER_IDENTITY:-$(security find-identity -v -p basic | awk -F'"' '/Developer ID Installer/{print $2; exit}')}
 if [ -n "$IDENTITY" ]; then
   # Two lines, not "&&": set -e ignores a failure on the left of &&, and an unsigned package would read as built.
   productsign --sign "$IDENTITY" "$OUT" "$OUT.signed"

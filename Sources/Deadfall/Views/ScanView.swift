@@ -11,7 +11,18 @@ struct ScanView: View {
         @Bindable var s = model.scanner
         Page(title: title, subtitle: subtitle) {
             launcher
+            USBScanView(usb: model.analyzer.usb)
             if s.running || s.stats.seen > 0 { counters }
+            if !s.running && !s.cancelled, let last = s.last {
+                if let coverage = last.coverage {
+                    ForEach(coverage.notes, id: \.self) { note in
+                        Label(note, systemImage: coverage.incomplete ? "exclamationmark.triangle" : "info.circle")
+                            .foregroundStyle(coverage.incomplete ? Palette.rust : Palette.ink)
+                    }
+                } else {
+                    Text("Run another scan to record which checks finished.")
+                }
+            }
             if let problem { Text(problem).foregroundStyle(Palette.rust) }
 
             let serious = s.findings.filter { $0.severity >= .medium }
@@ -100,17 +111,18 @@ struct ScanView: View {
     private var title: String {
         let s = model.scanner
         if s.running { return "Scanning…" }
+        if s.cancelled { return "Scan stopped." }
         let serious = s.findings.filter { $0.severity >= .medium }.count
         if serious > 0 { return serious == 1 ? "One thing needs a look." : "\(spelled(serious)) things need a look." }
-        if !s.findings.isEmpty { return "Nothing dangerous, a few notes." }
-        if let last = s.last { return "Clean. Nothing found in \(counted(last.files, "file"))." }
+        if let last = s.last { return last.result + "." }
         return "Check the places malware lands."
     }
 
     private var subtitle: String? {
         let s = model.scanner
         if s.running { return s.stats.phase + "." }
-        guard let last = s.last else { return "Fingerprints are matched against Deadfall's database, then every rule set runs on all cores." }
+        if s.cancelled { return "Any findings below are partial. Run the scan again to finish." }
+        guard let last = s.last else { return "Check fingerprints and run available detection rules." }
         let secs = last.seconds < 10 ? String(format: "%.1f", last.seconds) : String(Int(last.seconds))
         return "\(last.kind.rawValue) finished \(last.date.relative), in \(secs) seconds."
     }
@@ -244,5 +256,37 @@ struct VTVerdicts: View {
             Link("Open the full report", destination: r.link).font(.caption)
         }
         .padding(.top, 4)
+    }
+}
+
+private struct USBScanView: View {
+    @Bindable var usb: USBScanner
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Toggle("Scan USB drives when connected", isOn: $usb.enabled.locked()).toggleStyle(.switch)
+            if let active = usb.active {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Checking \((active.path as NSString).lastPathComponent)…")
+                    Button("Stop") { usb.stop() }.buttonStyle(.outlined)
+                }
+            }
+            if !usb.results.isEmpty {
+                ForEach(usb.results) { result in
+                    DisclosureGroup(result.title) {
+                        ForEach(result.details, id: \.self) { Text($0) }
+                        ForEach(result.findings) { item in
+                            Text(item.name + " • " + item.path).textSelection(.enabled)
+                        }
+                    }
+                }
+                Button("Clear USB results") { usb.clear() }.buttonStyle(.outlined)
+            }
+            if usb.enabled {
+                Text("While Deadfall is open, new local volumes identified as external USB storage are checked with the normal scan limits. Wait for results before opening files. Nothing is blocked or moved automatically.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }.padding(14).panel(seed: 36)
     }
 }

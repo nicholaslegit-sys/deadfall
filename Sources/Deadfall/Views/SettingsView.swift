@@ -97,6 +97,12 @@ private struct TripwireSettings: View {
             ApplyBanner()
 
             Section {
+                #if DEADFALL_ES
+                Toggle("Deny unapproved opens of my custom guarded files", isOn: Binding(
+                    get: { p.tripwire.preventCustomReads == true }, set: { p.tripwire.preventCustomReads = $0 }).locked())
+                Text("Experimental. Applies to your own regular files and non-platform programs running as you. Excludes folders, learning and alert-only modes. An approved helper is required. Apply to change.")
+                    .font(.callout).foregroundStyle(.secondary)
+                #endif
                 Picker("When something trips", selection: $p.tripwire.response) {
                     ForEach(Tripwire.Response.allCases) { Text($0.title).tag($0) }
                 }
@@ -146,6 +152,7 @@ private struct TripwireSettings: View {
                 }
             }
 
+            DecoyProfileView(protection: p)
             decoys(p)
             trusted(p)
             allowed(p)
@@ -270,7 +277,8 @@ private struct TripwireSettings: View {
             Button("Add an app…") {
                 // Trust lets an app read your decoys and guarded files: it asks for you every time, as trusting from a catch does.
                 if let a = pickApp() {
-                    if !p.tripwire.trusted.contains(a) { Task { if await p.lock.unlock("trust \(a.name)", always: true) { p.tripwire.trusted.append(a) } } }
+                    if TrustedApp.runsScripts(a.path) { problem = Protection.runsScriptsNote(a.name) }
+                    else if !p.tripwire.trusted.contains(a) { Task { if await p.lock.unlock("trust \(a.name)", always: true) { p.tripwire.trusted.append(a) } } }
                 } else if pickedBroken { problem = "That app's signature is broken, so Deadfall can't tell it apart from a tampered copy." }
             }
         } header: {
@@ -702,6 +710,52 @@ private struct AppHeader: View {
                 Text(name).font(.headline)
                 Text(detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+}
+
+private struct DecoyProfileView: View {
+    let protection: Protection
+    @State private var choice: DecoyProfile = .personal
+    @State private var confirmProfile = false
+
+    var body: some View {
+        let eligible = Decoy.catalog.filter { $0.placeable && protection.tripwire.canaries[$0.id] == nil }
+        let options = eligible.filter { choice.groups.contains($0.group) && protection.tripwire.disabledDecoys.contains($0.id) }
+        let omit = eligible.filter { !choice.groups.contains($0.group) && !protection.tripwire.disabledDecoys.contains($0.id) }
+        Section {
+            Picker("Suggested profile", selection: $choice) {
+                ForEach(DecoyProfile.allCases, id: \.self) { profile in Text(profile.rawValue).tag(profile) }
+            }.onAppear {
+                let fm = FileManager.default
+                let development = ["Xcode", "Visual Studio Code", "Cursor", "Windsurf"].contains { fm.fileExists(atPath: "/Applications/\($0).app") }
+                let wallets = Decoy.catalog.contains { $0.group == "Wallets" && $0.conflicts }
+                choice = .suggested(development: development, wallets: wallets)
+            }
+            if options.isEmpty {
+                Text("All available decoys in this profile are already selected.")
+            } else {
+                Text(options.map(\.label).joined(separator: ", ")).font(.callout)
+                Button("Enable \(options.count) additional decoys") {
+                    protection.tripwire.disabledDecoys.subtract(options.map(\.id))
+                }
+            }
+            if !omit.isEmpty {
+                Button("Use only this profile…") { confirmProfile = true }
+                    .confirmationDialog("Narrow protection to the \(choice.rawValue) profile?", isPresented: $confirmProfile) {
+                        Button("Stage profile changes", role: .destructive) {
+                            protection.tripwire.disabledDecoys.formUnion(omit.map(\.id))
+                            protection.tripwire.disabledDecoys.subtract(options.map(\.id))
+                        }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Applying will retire these built-in decoys: " + omit.map(\.label).joined(separator: ", ") + ". Custom decoys and canary credentials are unchanged.")
+                    }
+            }
+        } header: {
+            Text("Decoy profiles")
+        } footer: {
+            Text("The suggestion uses installed developer tools and wallet conflicts on this Mac. Use only this profile narrows the built-in selection after confirmation. Occupied locations are skipped. Review the list and apply your changes.")
         }
     }
 }

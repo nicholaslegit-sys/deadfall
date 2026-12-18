@@ -298,6 +298,20 @@ async function buildCrashes(env) {
   return { v: 1, crashes: results.map((r) => ({ ...r, sample: JSON.parse(r.sample) })) };
 }
 
+// GitHub starts scheduled workflows hours late, so after each hourly rebuild the Worker starts the threat map's own
+// rebuild. Only with a GITHUB_TOKEN secret: a fine-grained token for GITHUB_REPO alone, with Actions read and write and
+// nothing else. Without one, the workflow's own schedule still runs, late. The request carries nothing from any report.
+async function rebuildMap(env) {
+  if (!env.GITHUB_TOKEN) return;
+  const res = await fetch(`https://api.github.com/repos/${env.GITHUB_REPO}/actions/workflows/threat-map.yml/dispatches`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${env.GITHUB_TOKEN}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "deadfall-collector" },
+    body: JSON.stringify({ ref: "main" }),
+  });
+  // Thrown after the rebuild is done, so an expired token only marks the hourly run failed in Cloudflare's dashboard.
+  if (!res.ok) throw new Error(`starting the threat map: GitHub said HTTP ${res.status}`);
+}
+
 // Rebuilds what the GETs serve. Hourly, so the public numbers never show a single report arriving to the minute.
 async function snapshot(env) {
   const put = (name, value) => env.DB.prepare("INSERT INTO snapshot (name, body) VALUES (?, ?) ON CONFLICT (name) DO UPDATE SET body = excluded.body").bind(name, JSON.stringify(value));
@@ -336,7 +350,7 @@ export default {
   },
 
   // Hourly: make tomorrow's salt, delete connection hashes from days that have ended (their salt is already gone from
-  // KV) and IDs a year old, then rebuild what the GETs serve.
+  // KV) and IDs a year old, rebuild what the GETs serve, then start the threat map's rebuild.
   async scheduled(controller, env) {
     const today = day();
     await makeSalt(env, day(-1));
@@ -347,5 +361,6 @@ export default {
       env.DB.prepare("DELETE FROM installs WHERE since < ?").bind(day(ID_DAYS)),
     ]);
     await snapshot(env);
+    await rebuildMap(env);
   },
 };

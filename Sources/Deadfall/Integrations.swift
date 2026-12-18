@@ -27,7 +27,7 @@ final class Integrations {
     func report(_ c: Catch) {
         if let name = shortcutName { Self.runShortcut(name, with: c) }
         if telegramReady { Task { _ = await sendTelegram(Self.message(c)) } }
-        if let folder = obsidianFolder { try? Self.writeNote(c, in: URL(filePath: folder)) }
+        if let folder = obsidianFolder { _ = try? Self.writeNote(c, in: URL(filePath: folder)) }
     }
 
     // MARK: Shortcuts

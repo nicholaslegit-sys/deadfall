@@ -17,6 +17,7 @@ const PAGES = [
   ["weak-spots.md", "Weak-spots", "Your Mac's weak spots"],
   ["fire-drill.md", "Fire-drill", "Fire drill"],
   ["security-model.md", "How-it-defends-itself", "How it defends itself"],
+  ["native.md", "Experimental-macOS-builds", "Experimental macOS builds"],
   ["privacy.md", "Privacy", "Privacy"],
 ];
 const wikiPage = Object.fromEntries(PAGES.map(([file, page]) => [file, page]));

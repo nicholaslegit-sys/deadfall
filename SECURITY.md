@@ -92,6 +92,10 @@ If something you want to test isn't clearly covered here, ask in a private advis
 
 The latest release and `main`. Older releases don't get fixes; update instead.
 
+## Release signing key
+
+Release signatures (`SHA256SUMS.txt.asc`) are made with the key in [docs/release-key.asc](docs/release-key.asc), fingerprint `613B 7A36 8213 F0F9 2F29  8433 C4AC 48C0 26C1 59F5`. A signature from any other key isn't ours. [Install](docs/install.md#from-a-release) shows how to check one.
+
 ## Hall of Fame
 
 The people who've made Deadfall harder to beat.

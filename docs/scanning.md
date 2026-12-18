@@ -8,6 +8,12 @@ The scanner, the memory that makes rescans take seconds, and the tools for takin
 
 The scanner works on its own. It needs no decoys and doesn't need protection turned on: a traditional on-demand and daily scan, with the same rules and fingerprints real-time protection uses. Rule scanning uses Homebrew's `yara` (`brew install yara`), and MalwareBazaar's fingerprints need its free Auth-Key; the Threat database page says if either is missing.
 
+## Reading the results
+
+**Scan incomplete** means a requested engine was unavailable, a file or folder could not be read, or a rule check failed. Findings still appear. Check the notes and retry. Counts of rule checks refer to distinct file contents. The scan separately lists cloud placeholders and size limits. These are deliberate exclusions. Results describe the selected scope and available rules only.
+
+Stopping a scan leaves its partial findings on the Scan page and keeps the previous result on Overview. The app saves counts and coverage for the last finished scan. Older results have unknown coverage. A new scan refreshes the details.
+
 ## Scanner
 
 - Quick scans also check every running program and every startup item's program, wherever it lives, so malware hiding in `~/Library` or a dot-folder can't sit outside the scan.
@@ -87,3 +93,13 @@ How:
 - Only files that can carry code are considered: by extension, or by Mach-O, script or zip magic bytes on executables.
 - Rules are precompiled into one `.yarc`.
 - YARA reads files up to 32 MB. Larger ones, up to 200 MB, are still checked against the hash list.
+
+## Community rule updates
+
+Deadfall checks the expected GitHub release location, HTTP response and SHA-256 digest published for the YARA-Forge core archive before extraction. It validates compilation before atomically replacing the installed rules. If the installed rule hash changes, the next successful update downloads and verifies the archive again. The digest and archive both come from the upstream release. This checks integrity but cannot independently establish the publisher’s identity.
+
+## USB storage
+
+On the Scan page, enable **Scan USB drives when connected**. While open, Deadfall queues newly mounted external local volumes that macOS diskutil identifies as USB. This excludes network shares, disk images and devices macOS reports with a different bus type. Reconnect drives that were attached before enabling the option. Grant removable volume access when macOS asks.
+
+The scanner uses normal scan limits, the current optional ClamAV setting and a separate list of the last ten volume results. An unplugged or stopped scan is marked interrupted. The scanner does not block access to the drive. Check findings and incomplete checks before opening files.

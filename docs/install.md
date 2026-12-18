@@ -14,7 +14,7 @@ Deadfall needs macOS 26 on a Mac with Apple silicon. For scanning: `brew install
 curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh | bash
 ```
 
-[The script](../install.sh) downloads the latest release's installer package and checks it against that release's `SHA256SUMS.txt`. Then it installs it: macOS's `sudo` asks for your password, and the script never sees it. Last, it opens Deadfall. If Deadfall is already open, it waits for you to quit it from the menu bar, since Deadfall won't let another program close it. It stops before installing anything if a check fails.
+[The script](../install.sh) downloads the latest release's installer package and checks it against that release's `SHA256SUMS.txt`. Then it installs it: macOS's `sudo` asks for your password, and the script never sees it. Last, it opens Deadfall. If Deadfall is already open, it waits for you to quit it from the menu bar, since Deadfall won't let another program close it. It stops before installing anything if a check fails. The checksums prove the package matches the release, not who built it; to check that too, verify the package by hand as [the next section](#from-a-release) shows.
 
 - To install a given version instead of the latest: `curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh | DEADFALL_VERSION=0.9.0 bash`
 - `NO_COLOR=1` turns off the colour and animation.
@@ -22,7 +22,7 @@ curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/ins
 
 ## From a release
 
-Download `Deadfall-<version>.pkg` from [the latest release](https://github.com/nicholaslegit-sys/deadfall/releases/latest) and open it. It installs the app, lays the decoys, starts the root helper, then opens a welcome window that walks you through the rest.
+Download `Deadfall-<version>.pkg` from [the latest release](https://github.com/nicholaslegit-sys/deadfall/releases/latest) and verify it before opening it. It installs the app, lays the decoys, starts the root helper, then opens a welcome window that walks you through the rest.
 
 Release builds are signed ad hoc: they aren't notarized or signed with an Apple developer certificate yet, so macOS stops the first open. Go to System Settings › Privacy & Security and press **Open Anyway**. Before you do, check you got what was built here:
 
@@ -32,7 +32,23 @@ gh attestation verify Deadfall-*.pkg --repo nicholaslegit-sys/deadfall \
   --signer-workflow nicholaslegit-sys/deadfall/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
-The second line proves the package came out of this repository's release workflow, from a tagged commit, and nobody touched it in between. It works for releases from 0.9.1 on; 0.9.0 has no attestation.
+The second line proves the package came out of this repository's release workflow, on main, and nobody touched it in between. It works for releases from 0.9.1 on; 0.9.0 has no attestation.
+
+A release that carries `SHA256SUMS.txt.asc` is also signed with Deadfall's release key, [release-key.asc](release-key.asc). Its fingerprint is `613B 7A36 8213 F0F9 2F29  8433 C4AC 48C0 26C1 59F5`. With [GnuPG](https://gnupg.org) installed, in the folder holding the release's files:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/docs/release-key.asc | gpg --import
+gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt    # "Good signature from Deadfall Release", with the fingerprint above
+shasum -a 256 -c --ignore-missing SHA256SUMS.txt  # every file you downloaded says OK
+```
+
+The signature says the maintainer vouches for those files; the attestation says the release workflow built them.
+
+In-app updates of ad-hoc builds require a recent authenticated GitHub CLI at /opt/homebrew/bin/gh. The CLI contacts GitHub to verify the package against the repository, release workflow and main branch before Deadfall asks for administrator access. If verification fails, installation stops. On Developer ID builds the updater requires a matching installer team and Gatekeeper acceptance on the root-owned copy.
+
+## Build a notarized installer
+
+On a trusted release Mac, set the full Developer ID Application and Developer ID Installer certificate names in the environment variables DEADFALL_SIGN_IDENTITY and DEADFALL_INSTALLER_IDENTITY, respectively. Both must belong to the same team. Store credentials with Apple’s notarytool in the login keychain and set DEADFALL_NOTARY_PROFILE to that profile name. Run ./scripts/notarize.sh. It builds, signs and tests the app, submits the package to Apple, staples and checks the ticket, runs Gatekeeper assessment and writes a fresh checksum. It does not publish anything. Only distribute the stapled package after those checks succeed. The existing GitHub workflow continues to produce ad-hoc builds.
 
 ## Check it hasn't been tampered with
 

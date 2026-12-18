@@ -29,7 +29,7 @@ Turning protection on makes `/Applications/Deadfall.app` root's and closed to wr
 
 ### Nothing may stop Deadfall quietly
 
-A signal or suspend aimed at the app, the helper or its `eslogger` is a critical catch, and the sender is frozen. Deadfall resumes itself if paused and reopens itself if killed. Allowed: Deadfall itself, launchd, Force Quit, the Dock and Activity Monitor. Any other Apple program gets an alert, and Apple's shells, `kill`, `killall`, `pkill`, `launchctl`, `osascript` and the like are frozen, since a script can drive them. The helper also wakes the app every 30 seconds if something paused it. The app refuses Apple Events asking it to quit, except from its own Quit, the Dock and logging out.
+A signal or suspend aimed at the app, the helper or its `eslogger` is a critical catch, and the sender is frozen. Deadfall resumes itself if paused and reopens itself if killed. Allowed: Deadfall itself, launchd, Force Quit, the Dock and Activity Monitor. Any other Apple program gets an alert, and Apple's shells, `kill`, `killall`, `pkill`, `launchctl`, `osascript` and the like are frozen, since a script can drive them. They're known by signature as well as name, so a renamed copy, or `pkill` saved as `pgrep`, is frozen too, and a copy of an Apple program saved as `Dock` or `Finder` outside the sealed system isn't spared as one. The helper also wakes the app every 30 seconds if something paused it. The app refuses Apple Events asking it to quit, except from its own Quit, the Dock and logging out.
 
 ### Its pieces stay put
 
@@ -39,7 +39,7 @@ A startup item is reported once per place and developer: the helper remembers th
 
 ### Frozen stays frozen
 
-Anything but Deadfall or root sending SIGCONT to a frozen program is frozen too, and the program is stopped again. That includes `launchctl kill`, which has launchd send it. The shell that started it (`fg`, or closing its Terminal window) is left alone, and the program stays frozen. The helper remembers what's frozen across restarts.
+Anything but Deadfall or root sending SIGCONT to a frozen program is frozen too, and the program is stopped again. That includes `launchctl kill`, which has launchd send it. The shell that started it (`fg`, or closing its Terminal window) is left alone, and the program stays frozen. It must be a shell by its signature as well as its name: a copy of `kill` named `zsh` is frozen. The helper remembers what's frozen across restarts.
 
 ### A dead helper shows
 
@@ -52,6 +52,10 @@ Turning on or applying writes the settings to `/Library/Application Support/Dead
 ### Optional Touch ID lock
 
 Settings › Ask for Touch ID to change settings. While it's on, every control that changes a setting is locked until you unlock it with Touch ID, or your password on a Mac without it. It stays open for two minutes of use and closes when you switch to another app. Trusting an app and letting a frozen program continue always ask, lock or not.
+
+## Optional components for testing
+
+See [experimental macOS builds](native.md) for the separately signed Endpoint Security client, network extension and disposable virtual Mac. The limitations below describe the default build.
 
 ## What it can't do yet
 

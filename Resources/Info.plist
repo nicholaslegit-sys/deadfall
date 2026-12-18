@@ -28,6 +28,8 @@
 	<string>Deadfall scans your Desktop for malware.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
 	<string>Deadfall scans your Documents for malware.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Deadfall checks files on removable drives when you request a scan or enable automatic USB scanning.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
 	<string>Deadfall checks new downloads for malware as they arrive.</string>
 	<key>NSHighResolutionCapable</key>

@@ -61,7 +61,7 @@ The Worker keeps your ID only as a hash, with the day it was made, and deletes i
 
 To keep one internet address from inflating the map, the Worker limits what each one gets in a day: three new IDs, five Macs counted (twenty from one IPv6 /48), five crash reports. For that it keeps a hash of the connection's address (for IPv6, its /64 network, or its /48 for new IDs, crash reports and the twenty) mixed with the same daily random value. That value lives only in memory and in a store that deletes it when the day ends; it never goes into the database, so not even the database's backups can turn a hash back into an address. The hashes themselves are deleted within the hour after the day ends. The IP address itself is never stored, and request logging is off.
 
-The public numbers, on the map and from the collector, are rebuilt once an hour rather than live, so they don't show a single report arriving to the minute. And a country's numbers for today show only once three Macs there have reported: until then they count in the worldwide totals only, and show under the country once the day is over. So in a country where you're the only one sharing, nobody can watch the map to see what your Mac caught today.
+The public numbers, on the map and from the collector, are rebuilt once an hour rather than live, so they don't show a single report arriving to the minute. After each rebuild the Worker asks GitHub to redraw the map; that request carries nothing from any report. And a country's numbers for today show only once three Macs there have reported: until then they count in the worldwide totals only, and show under the country once the day is over. So in a country where you're the only one sharing, nobody can watch the map to see what your Mac caught today.
 
 ## Send crash reports
 
@@ -94,3 +94,13 @@ Updates only download: threat lists from MalwareBazaar, ThreatFox and YARA-Forge
 **Updates**, if you say yes when Deadfall asks, ask GitHub for its newest release once a day. GitHub sees your Mac's internet address and that it's Deadfall asking, as with any download. Nothing about your Mac or your files is sent, and nothing installs until you press Update.
 
 Everything else is a service you set up yourself. A VirusTotal lookup sends a file's hash, not the file; uploading the file is a separate button that warns you first. **Check other sources** sends the same hash, only when you press it, to CIRCL hashlookup and AlienVault OTX, and to MalwareBazaar, ThreatFox, URLhaus and MetaDefender if you've added their keys. Telegram gets the catch alerts you asked for, and Tor carries what you send through it.
+
+## Safety checks
+
+Project watches keep file fingerprints and fixed warning categories in memory. They do not send the configuration, matched values or archive contents anywhere. Browser permission history uses locally stored hashes. With clipboard access and paste warnings enabled, Deadfall also checks copied text from supported apps for verification scams or requests to share credentials. Those warnings retain only the advice.
+
+The recovery vault stores enrolled paths locally, saves encrypted backup contents in Application Support and keeps the recovery key in the login keychain. Recovered working copies are plaintext in a private directory. Ransomware incidents now include the local paths that triggered the detection.
+
+## Exporting a timeline
+
+**Save redacted report** writes a JSON file only to the location you select. Each row includes minutes since the first exported event, a program number scoped to that export, a fixed activity category and outcome, a critical flag and related program numbers. No identifiers, commands, file names, addresses, incident text or exact times are copied from the underlying log. Sequences of events can still be sensitive. Review before sharing.

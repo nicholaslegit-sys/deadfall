@@ -9,11 +9,27 @@ import Foundation
 import Darwin
 
 /// eslogger's start_time, "2026-12-10T09:14:02.123456Z", in microseconds since 1970: the kernel's own precision, so a
-/// process's start reads the same from an event and from proc_pidinfo.
+/// process's start reads the same from an event and from proc_pidinfo. Read by hand: it runs several times for nearly every
+/// event, ISO8601DateFormatter there left the helper 40 seconds behind after the Mac started, and timegm, which checks the
+/// time zone on every call, was a third of the event loop's time on forks and execs.
 func startTime(_ v: Any?) -> Int64? {
-    guard let s = v as? String, s.count >= 20, let whole = iso.date(from: String(s.prefix(19)) + "Z") else { return nil }
-    let digits = s.dropFirst(20).prefix { $0.isNumber }
-    return Int64(whole.timeIntervalSince1970) * 1_000_000 + (Int64((digits + "000000").prefix(6)) ?? 0)
+    guard var s = v as? String else { return nil }
+    return s.withUTF8 { b -> Int64? in
+        func num(_ i: Int, _ n: Int) -> Int? {
+            var x = 0
+            for c in b[i..<i + n] { guard c >= 48, c <= 57 else { return nil }; x = x * 10 + Int(c - 48) }
+            return x
+        }
+        guard b.count >= 20, b[4] == 45, b[7] == 45, b[10] == 84, b[13] == 58, b[16] == 58, let y = num(0, 4), let mo = num(5, 2), let d = num(8, 2),
+              let h = num(11, 2), let mi = num(14, 2), let sec = num(17, 2), (1...12).contains(mo), (1...31).contains(d), h < 24, mi < 60, sec <= 60 else { return nil }
+        // Days since 1970 from a civil date (Howard Hinnant's days_from_civil).
+        let yy = mo <= 2 ? y - 1 : y, era = yy / 400, yoe = yy - era * 400
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + (153 * (mo > 2 ? mo - 3 : mo + 9) + 2) / 5 + d - 1
+        var us = 0, k = 20
+        while k < b.count, k < 26, b[k] >= 48, b[k] <= 57 { us = us * 10 + Int(b[k] - 48); k += 1 }
+        for _ in k..<26 { us *= 10 }
+        return Int64((era * 146_097 + doe - 719_468) * 86_400 + h * 3600 + mi * 60 + sec) * 1_000_000 + Int64(us)
+    }
 }
 
 /// Who started whom, from eslogger's fork and exec events (a posix_spawn may show up only as an exec). Each link names
@@ -25,18 +41,25 @@ struct Lineage {
     var forkedBy: [Int32: Link] = [:]           // the process it was forked or spawned from, kept after launchd adopts it
     var answersTo: [Int32: Link] = [:]          // the process macOS holds responsible for it, such as the app behind a helper
     var born: [Int32: Int64] = [:]              // when the latest process seen with each pid started
-    // All three are keyed by pid, so they never hold more entries than macOS has pids.
+    var security: [Int32: (start: Int64, args: [String])] = [:]   // what each run of Apple's security tool was started to do
+    // All are keyed by pid, so they never hold more entries than macOS has pids.
 
     /// Records the process a fork or exec event is about, and returns its pid.
     @discardableResult
     mutating func note(_ msg: [String: Any]) -> Int32? {
-        guard let event = msg["event"] as? [String: Any] else { return nil }
-        let child = (event["fork"] as? [String: Any])?["child"] as? [String: Any]
-        guard let d = child ?? (event["exec"] as? [String: Any])?["target"] as? [String: Any] else { return nil }
-        let p = Proc(d), forker = child == nil ? Proc(nil) : Proc(msg["process"] as? [String: Any])
+        guard let event = msg["event"] as? NSDictionary else { return nil }
+        let child = (event["fork"] as? NSDictionary)?["child"] as? NSDictionary
+        guard let d = child ?? (event["exec"] as? NSDictionary)?["target"] as? NSDictionary else { return nil }
+        let p = Proc(d), forker = child == nil ? Proc(nil) : Proc(msg["process"])
         guard p.pid > 1, let start = p.start else { return nil }
         if forker.pid > 1, let s = forker.start { born[forker.pid] = s }
         born[p.pid] = start
+        // Its open of your keychain doesn't say which command it runs; its exec's arguments, which it can't rewrite, do.
+        // Not a run over 4 KB: securityShows then says no, and a flood of long ones can't hold memory for two hours.
+        if child == nil {
+            let args = p.platform && p.signingID == "com.apple.security" ? (event["exec"] as? NSDictionary)?["args"] as? [String] ?? [] : []
+            security[p.pid] = !args.isEmpty && args.reduce(0, { $0 + $1.utf8.count }) <= 4096 ? (start, args) : nil
+        }
         // A parent's start: exact from the process that forked, otherwise the kernel's or the last one seen with that
         // pid, as long as it started first. One that started later got the pid after the parent was gone.
         func startOf(_ pid: Int32) -> Int64? { [kinAt(pid)?.start, born[pid]].compactMap { $0 }.first { $0 <= start } }
@@ -56,6 +79,7 @@ struct Lineage {
         forkedBy = forkedBy.filter { $0.value.start >= cut }
         answersTo = answersTo.filter { $0.value.start >= cut }
         born = born.filter { $0.value >= cut }
+        security = security.filter { $0.value.start >= cut }
     }
 }
 
@@ -249,11 +273,13 @@ struct Held: Equatable {
     init(path: String, uid: uid_t, gid: gid_t, mode: mode_t, flags: UInt32, dev: Int32, ino: UInt64) {
         self.path = path; self.uid = uid; self.gid = gid; self.mode = mode; self.flags = flags; self.dev = dev; self.ino = ino
     }
+    /// nil for a number that doesn't fit, rather than a crash at every start.
     init?(_ d: [String: Any]) {
-        guard let path = d["path"] as? String, let uid = d["uid"] as? Int, let gid = d["gid"] as? Int, let mode = d["mode"] as? Int,
-              let dev = d["dev"] as? Int, let ino = d["ino"] as? Int else { return nil }
-        self.init(path: path, uid: uid_t(uid), gid: gid_t(gid), mode: mode_t(mode), flags: UInt32(d["flags"] as? Int ?? 0),
-                  dev: Int32(truncatingIfNeeded: dev), ino: UInt64(ino))
+        guard let path = d["path"] as? String, let uid = (d["uid"] as? Int).flatMap(uid_t.init(exactly:)),
+              let gid = (d["gid"] as? Int).flatMap(gid_t.init(exactly:)), let mode = (d["mode"] as? Int).flatMap(mode_t.init(exactly:)),
+              let flags = UInt32(exactly: d["flags"] as? Int ?? 0), let dev = d["dev"] as? Int,
+              let ino = (d["ino"] as? Int).flatMap(UInt64.init(exactly:)) else { return nil }
+        self.init(path: path, uid: uid, gid: gid, mode: mode, flags: flags, dev: Int32(truncatingIfNeeded: dev), ino: ino)
     }
 }
 
@@ -273,13 +299,6 @@ func openFiles(_ pid: Int32) -> [String] {
         let path = withUnsafeBytes(of: info.pvip.vip_path) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
         return path.hasPrefix("/") ? path : nil
     }
-}
-
-/// Every process that has a file open.
-func openers(_ path: String) -> Set<Int32> {
-    var pids = [Int32](repeating: 0, count: 4096)
-    let n = proc_listpidspath(UInt32(PROC_ALL_PIDS), 0, path, UInt32(PROC_LISTPIDSPATH_EXCLUDE_EVTONLY), &pids, Int32(pids.count * MemoryLayout<Int32>.size))
-    return Set(pids.prefix(Int(max(n, 0)) / MemoryLayout<Int32>.size).filter { $0 > 0 })
 }
 
 /// Opens a file without following a symlink anywhere along its path, so a folder swapped for a link mid-way can't
@@ -352,7 +371,7 @@ func unlock(_ h: Held) -> Bool {
 func lockStaged(_ members: [Kin], except: @escaping (String) -> Bool) -> [Held] {
     let owners = Set(members.map(\.uid)), since = staging(members)
     // With a time limit: a file on a disk that stopped answering can't hold up the helper.
-    guard let paths = bounded(2, { staged(members, except: except) }) else { return [] }
+    guard let paths = bounded(2, gate: stageFree, { staged(members, except: except) }) else { return [] }
     return paths.compactMap { lock($0, owners: owners, since: since) }
 }
 
@@ -365,13 +384,19 @@ func staging(_ members: [Kin]) -> Double {
 func staged(_ members: [Kin], except: (String) -> Bool) -> [String] {
     guard !members.isEmpty else { return [] }
     let pids = Set(members.map(\.pid)), owners = Set(members.map(\.uid)), since = staging(members)
-    // Cheap facts first: asking who else has a file open looks through every process on the Mac.
-    let fresh = Set(members.flatMap { openFiles($0.pid) }).sorted().filter { path in
+    // Cheap facts first: asking who else has a file open looks through every process on the Mac. Newest first: a stealer
+    // can open filler files before it packs, and what it made last is what it's about to send.
+    let fresh = Set(members.flatMap { openFiles($0.pid) }).compactMap { path -> (path: String, born: timespec)? in
         var st = stat()
-        return stagingFolders.contains(where: path.hasPrefix) && !except(path) && lstat(path, &st) == 0 && madeByFamily(st, owners: owners, since: since)
-    }
+        guard stagingFolders.contains(where: path.hasPrefix), !except(path), lstat(path, &st) == 0, madeByFamily(st, owners: owners, since: since) else { return nil }
+        return (path, st.st_birthtimespec)
+    }.sorted { ($0.born.tv_sec, $0.born.tv_nsec, $0.path) > ($1.born.tv_sec, $1.born.tv_nsec, $1.path) }.map(\.path)
+    guard !fresh.isEmpty else { return [] }
+    // Every other process's open files in one pass: asking about each file in turn went through every process again, and
+    // eight files took longer than the two seconds a catch waits, so nothing was locked.
+    let others = Set(liveProcesses().filter { !pids.contains($0.pid) }.flatMap { openFiles($0.pid) })
     // Limit: 32 files a catch, so a big app caught by mistake can't hold up the helper. Raise it if a stealer stages more.
-    return fresh.prefix(32).filter { openers($0).isSubset(of: pids) }
+    return Array(fresh.lazy.filter { !others.contains($0) }.prefix(32))
 }
 
 // MARK: - Self-test, from `deadfalld --selftest`, as you: real processes it starts itself, and files of its own
@@ -380,6 +405,12 @@ func familySelftest(_ e: Engine) {
     let t0 = Int64(iso.date(from: "2026-12-10T09:14:02Z")!.timeIntervalSince1970) * 1_000_000
     precondition(startTime("2026-12-10T09:14:02.123456Z") == t0 + 123_456 && startTime("2026-12-10T09:14:02.5Z") == t0 + 500_000
                  && startTime("2026-12-10T09:14:02Z") == t0 && startTime("soon") == nil, "eslogger's start times read to the microsecond")
+    for k in stride(from: 0, to: 4_200_000_000, by: 1_234_567) {          // 1970 to 2103, against libc
+        var t = tm(), at = time_t(k)
+        gmtime_r(&at, &t)
+        let s = String(format: "%04d-%02d-%02dT%02d:%02d:%02d.%06dZ", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, k % 1_000_000)
+        precondition(startTime(s) == Int64(k) * 1_000_000 + Int64(k % 1_000_000), "start time \(s) reads as libc reads it")
+    }
 
     // Who started whom, from a fork and a spawn: each parent by pid and start. Pids past macOS's highest are never live.
     var l = Lineage()
@@ -417,11 +448,13 @@ func familySelftest(_ e: Engine) {
     precondition(family(of: [Kin(pid: 100, start: 9)], live: live, lineage: l).map(\.pid) == [950], "a root that's another process by now has only its own")
 
     // Real processes: one the test started in a session of its own is family; stopping, letting go and ending reach it
-    func loose(_ exe: String = "/bin/sleep", holding path: String = "/dev/null") -> pid_t {
+    func loose(_ exe: String = "/bin/sleep", holding path: String = "/dev/null", group: pid_t? = nil) -> pid_t {
         var attr: posix_spawnattr_t?
         posix_spawnattr_init(&attr)
         defer { posix_spawnattr_destroy(&attr) }
-        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT))   // only the files given below
+        // only the files given below; in the group given (0: a new one), in the test's own session
+        posix_spawnattr_setflags(&attr, Int16((group == nil ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP) | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        if let group { posix_spawnattr_setpgroup(&attr, group) }
         var quiet: posix_spawn_file_actions_t?                      // never holding the test's output open
         posix_spawn_file_actions_init(&quiet)
         defer { posix_spawn_file_actions_destroy(&quiet) }
@@ -480,10 +513,40 @@ func familySelftest(_ e: Engine) {
     precondition((try? sh.run()) != nil, "a test group starts")
     sh.waitUntilExit()
     let leaderless = sh.processIdentifier
+    var shell = Proc(pid: leaderless, exe: "/bin/sh", platform: true)
+    shell.group = leaderless; shell.start = 0
+    precondition(freeze(shell, orGroup: true, account: getuid()).0 && soon { stillHeld("group", leaderless) },
+                 "a caught program that led its group and already exited: what it left running there is frozen")
+    frozenGroups[leaderless] = nil
     precondition(killpg(leaderless, SIGSTOP) == 0 && soon { stillHeld("group", leaderless) } && !stillFrozen(leaderless),
                  "a frozen group whose first program already exited still counts as frozen")
     killpg(leaderless, SIGKILL)
     precondition(soon { !stillHeld("group", leaderless) }, "and not once it's ended")
+
+    // Finder caught after a script: each osascript is stopped as any catch is. One that shares its group with something
+    // never stopped (eslogger stands in here, as an app that ran it with system() would) is stopped alone.
+    let host = loose(group: 0), script = loose(group: host)
+    esPID = host
+    let scripts = freeze(Proc(pid: 9, exe: finderPath, platform: true), scripts: { [script] })
+    esPID = 0
+    precondition(scripts.0 && scripts.2 == "scripts" && frozen(script) && !soon { stillFrozen(host) } && frozenProcs[script] != nil,
+                 "a script is stopped without the group it shares")
+    frozenProcs = [:]
+    kill(script, SIGKILL); kill(host, SIGKILL); _ = reap(script); _ = reap(host)
+    // A tool caught after it already exited, as cat copying your keychain is in 3 ms: the group it ran in is frozen instead,
+    // and its next copies, read after, are the same catch. Not when the group's number now leads a program that started after it.
+    let lead = loose(group: 0), copier = loose("/bin/cat", group: lead)
+    let copied = Int64(Date().timeIntervalSince1970 * 1e6)
+    _ = reap(copier)
+    var cat = Proc(pid: copier, exe: "/bin/cat", platform: true)
+    cat.group = lead; cat.start = (kinAt(lead)?.start ?? copied) - 1
+    precondition(!freeze(cat, orGroup: true, account: getuid()).0 && running(lead), "a group number given out again isn't frozen for a program that's gone")
+    cat.start = copied
+    precondition(freeze(cat, orGroup: climbRules.contains("guarded-file"), account: getuid()) == (true, lead, "group") && frozen(lead)
+                 && repeatCatch(copier, group: lead, start: copied), "a tool gone before the freeze: its group is frozen, and its next copies are the same catch")
+    kill(lead, SIGKILL); _ = reap(lead)
+    precondition(!repeatCatch(copier, group: lead, start: copied), "once that catch is ended, a new one under its number is caught in full")
+    frozenGroups[lead] = nil
 
     // A program that deleted its own file is frozen all the same
     let dir = String(cString: realpath(NSTemporaryDirectory(), nil)) + "/deadfalld-family-\(getpid())"   // realpath keeps /private
@@ -536,14 +599,22 @@ func familySelftest(_ e: Engine) {
     symlink(dir + "/real", dir + "/link")
     let held = open(file, O_RDONLY)
     defer { close(held) }
-    precondition(openFiles(getpid()).contains(file) && openers(file).contains(getpid()), "a file a program has open is found")
+    precondition(openFiles(getpid()).contains(file), "a file a program has open is found")
     precondition(openExactly(dir + "/link/loot.zip") < 0 && openExactly("/var/../etc/hosts") < 0, "a link anywhere in the path is never followed")
     var st = stat()
     precondition(fstat(held, &st) == 0 && madeByFamily(st, owners: [getuid()], since: Date().timeIntervalSince1970 - 5)
                  && !madeByFamily(st, owners: [getuid()], since: Date().timeIntervalSince1970 + 100) && !madeByFamily(st, owners: [], since: 0),
                  "only a file the family made since it started, owned by one of them, is locked")
     let h = Held(path: file, uid: st.st_uid, gid: st.st_gid, mode: 0o644, flags: 0, dev: st.st_dev, ino: st.st_ino)
-    precondition(!unlock(Held(path: file, uid: st.st_uid, gid: st.st_gid, mode: 0o644, flags: 0, dev: st.st_dev, ino: st.st_ino + 1)),
+    precondition(Held(h.record) == h && [["uid": -1], ["mode": 65_536], ["ino": -1], ["flags": -1]].allSatisfy { Held(h.record.merging($0) { $1 }) == nil },
+                 "a locked file's record with a number that doesn't fit is dropped, not a crash at every start")
+    // The file locked was deleted and another put at its path. Its inode is one of the test's own, never handed out again:
+    // a guessed one (ino + 1) could be a file anything else just made, and the test would hand that one over.
+    let gone = dir + "/real/gone.zip"
+    var g = stat()
+    FileManager.default.createFile(atPath: gone, contents: nil)
+    precondition(stat(gone, &g) == 0 && unlink(gone) == 0, "a test file comes and goes")
+    precondition(!unlock(Held(path: file, uid: st.st_uid, gid: st.st_gid, mode: 0o644, flags: 0, dev: st.st_dev, ino: g.st_ino)),
                  "a file swapped in at the path isn't handed over")
     precondition(unlock(h) && stat(file, &st) == 0 && st.st_mode & 0o7777 == 0o644, "the file locked is given back as it was")
     Darwin.rename(file, dir + "/real/renamed.zip")
@@ -568,9 +639,16 @@ func familySelftest(_ e: Engine) {
     let mine = open(shared, O_RDONLY), hosts = open("/etc/hosts", O_RDONLY), home = open(outside, O_RDONLY)
     defer { close(mine); close(hosts); close(home) }
     let holder = loose(holding: shared)
-    for _ in 0..<100 where !openers(shared).contains(holder) { usleep(10_000) }
+    for _ in 0..<100 { if openFiles(holder).contains(shared) { break }; usleep(10_000) }        // until the holder has it open
     let picked = staged([me], except: { _ in false }), spared = staged([me], except: { $0 == file })
     kill(holder, SIGKILL); _ = reap(holder)
     precondition(picked.contains(file) && !picked.contains(shared) && !picked.contains("/etc/hosts") && !picked.contains(outside) && !spared.contains(file),
                  "only a new file in a temporary folder that nothing else holds is locked, and never the bait (\(picked.filter { $0.hasPrefix(dir) }))")
+    // Newest first, in one look through every process: 40 fillers a stealer opened before it packed don't hide its loot
+    let fds = ((0..<40).map { dir + "/real/a\($0).zip" } + [dir + "/real/zz-loot.zip"]).map { f in
+        FileManager.default.createFile(atPath: f, contents: Data("x".utf8)); return open(f, O_RDONLY)
+    }
+    defer { fds.forEach { close($0) } }
+    let packing = Date(), packed = staged([me], except: { _ in false })
+    precondition(packed.contains(dir + "/real/zz-loot.zip") && -packing.timeIntervalSinceNow < 2, "a stealer's loot is locked past the fillers it opened first, in time")
 }

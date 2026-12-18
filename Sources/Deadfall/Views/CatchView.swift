@@ -23,7 +23,7 @@ enum Storyline {
     private static let loginPassword = Step(text: "Change your Mac login password in System Settings, Users & Groups")
     private static let crypto = Step(text: "Move any crypto to a new wallet with a new recovery phrase")
     private static let theft = [
-        Step(text: "Sign out of every site in your browsers, so stolen cookies stop working"), passwords,
+        Step(text: "From another trusted device, revoke active sessions in each affected account"), passwords,
         Step(text: "Sign out other devices from your Apple Account, Google and other important accounts"), crypto, startup, scan,
     ]
     private static let backdoor = [startup, scan, quarantined, loginPassword]
@@ -52,7 +52,7 @@ enum Storyline {
             Step(text: "Restore the files it scrambled from your backup"), scan, startup]),
         "crypto-miner": Rule(layer: behavior, outcome: "It could have kept your processor busy mining cryptocurrency for someone else, draining your battery and slowing the Mac.",
                              steps: [startup, scan, Step(text: "Over the next day, watch Activity Monitor for a program keeping your processor busy")]),
-        "hidden-home-binary": Rule(layer: behavior, outcome: "It could have kept a backdoor running in your home folder, for someone else to control this Mac through.", steps: backdoor),
+        "hidden-home-binary": Rule(layer: behavior, outcome: "It could have kept a backdoor running from your home folder or a shared one, for someone else to control this Mac through.", steps: backdoor),
         "unsigned-temp": Rule(layer: behavior, outcome: "It could have run code nobody vouches for, from a folder any program can drop files into.", steps: backdoor),
         "pipe-to-shell": Rule(layer: behavior, outcome: "It could have run whatever the downloaded script contained, with all your permissions.", steps: pasted),
         "terminal-killed": Rule(layer: behavior, outcome: "It could have hidden what a pasted command did by closing the window it ran in.", steps: pasted),
@@ -84,6 +84,7 @@ enum Storyline {
             Step(text: "Remove the change if you don't know it", link: .startup), loginPassword, scan]),
         "traffic-hijack": Rule(layer: "Network watch", outcome: "It could have read or changed what you send and receive online, passwords included.", steps: [
             Step(text: "Remove the change if you don't know it", link: .startup), passwords, scan]),
+        "reverse-shell": Rule(layer: behavior, outcome: "Someone on another computer could have typed commands on this Mac, with all your permissions.", steps: backdoor),
         "script-editor": Rule(layer: behavior, outcome: "It could have downloaded and run a stealer the moment you pressed Run.", steps: [
             Step(text: "If a website or a message gave you that script, end it"), startup, scan, passwords]),
         "wallet-changed": Rule(layer: "Wallet app check", outcome: "A changed wallet app could show the wrong address or send your recovery phrase to someone else.", steps: [
@@ -92,6 +93,12 @@ enum Storyline {
     ]
 
     static func layer(_ i: Incident) -> String { rules[i.rule]?.layer ?? "Real-time protection" }
+
+    /// A name as shown: a control or bidi character (a newline, U+202E) is written out, so it can't add a line or reverse text.
+    static func shown(_ s: String) -> String {
+        s.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) ? "\\u{" + String($0.value, radix: 16) + "}" : String($0) }.joined()
+    }
+
     static func steps(_ i: Incident) -> [Step] { rules[i.rule]?.steps ?? [startup, scan] }
 
     /// What it was about to do. For a guarded file, said for the file it went for.
@@ -114,7 +121,7 @@ enum Storyline {
     static func chain(_ i: Incident) -> [ChainNode] {
         if let c = i.chain, !c.isEmpty { return c }
         if own(i) { return [] }
-        return [ChainNode(pid: i.pid, name: i.exe.isEmpty ? "Unknown program" : (i.exe as NSString).lastPathComponent, exe: i.exe,
+        return [ChainNode(pid: i.pid, name: i.exe.isEmpty ? "Unknown program" : shown((i.exe as NSString).lastPathComponent), exe: i.exe,
                           signer: i.platform ? "apple" : i.team.isEmpty ? nil : i.team)]
     }
 
@@ -157,7 +164,7 @@ enum Storyline {
         let letGo = resolution == "resumed"
         var s = ""
         if let f = i.family, !f.isEmpty {
-            let names = Set(f.map { ($0.exe as NSString).lastPathComponent }).sorted().formatted()
+            let names = Set(f.map { shown(($0.exe as NSString).lastPathComponent) }).sorted().formatted()
             s += " It had already set \(names) loose" + (letGo ? ", which continued with it." : ", frozen along with it.")
         }
         if let h = i.held, !h.isEmpty {
@@ -192,6 +199,17 @@ struct CatchView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
+    private var related: [String] {
+        let events = model.protection.incidents.prefix(500).filter { $0.id != incident.id && $0.rule != incident.rule }
+        var signals = events.map { ActivityReview.Signal(path: $0.exe, time: $0.date, label: $0.title) }
+        for item in model.audits.history where !item.listening {
+            for date in [item.first, item.last] {
+                signals.append(.init(path: item.path, time: date, label: "Connection to \(item.what)"))
+            }
+        }
+        return ActivityReview.nearby(path: incident.exe, time: incident.date, signals: signals)
+    }
+
     var body: some View {
         let i = incident, p = model.protection, resolution = p.resolutions[i.id]
         let status = i.status(resolution)
@@ -224,6 +242,14 @@ struct CatchView: View {
                 }
 
                 Card { StoryChain(incident: i, resolution: resolution) }
+                let nearby = related
+                if !nearby.isEmpty {
+                    SectionTitle(text: "Related activity", detail: "Same executable path within two minutes of this catch. These observations may involve different processes and cannot confirm data theft.")
+                    ForEach(Array(nearby.prefix(6)), id: \.self) { event in
+                        Label(event, systemImage: "clock")
+                    }
+                }
+                Button("Open identity and file recovery") { go(.safety) }.buttonStyle(.outlined)
 
                 SectionTitle(text: "What to do now", detail: "Tick each step off as you go. Deadfall remembers them for this catch.")
                 Ledger {

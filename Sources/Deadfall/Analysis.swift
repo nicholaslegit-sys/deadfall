@@ -517,7 +517,9 @@ final class Analyzer {
     var stillWorking = false
     /// The last disk image opened, as checked when it mounted.
     var volume: Analysis.Volume?
+    let usb = USBScanner()
     @ObservationIgnored private var mounts: NSObjectProtocol?
+    @ObservationIgnored private var unmounts: NSObjectProtocol?
     private var tasks: [Task<Void, Never>] = []
     private var cancel = Engine.Cancel()
 
@@ -587,11 +589,16 @@ final class Analyzer {
 
     func checkAgain() { tasks.append(Task { await follow() }) }
 
-    /// Checks every disk image as it mounts; real disks and network shares are left alone.
+    /// Check disk images and independently offer local USB mounts to the opt-in scanner.
     func watchMounts() {
         mounts = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didMountNotification, object: nil, queue: .main) { [weak self] n in
             guard let url = n.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
             Task { @MainActor in await self?.checkMount(url) }
+            Task { @MainActor in await self?.usb.mounted(url) }
+        }
+        unmounts = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didUnmountNotification, object: nil, queue: .main) { [weak self] n in
+            guard let url = n.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
+            Task { @MainActor in self?.usb.unmounted(url) }
         }
     }
 
