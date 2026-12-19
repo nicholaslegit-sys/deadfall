@@ -78,9 +78,9 @@ struct DocumentVault {
         }
     }
 
-    func recover(_ paths: [String], incident: UUID) -> (folder: URL?, restored: Int, failed: Int) {
+    func recover(_ paths: [String], incident: UUID) -> (folder: URL?, restored: Int, failed: Int, missed: [String]) {
         let destination = directory.appendingPathComponent("Recovered-" + incident.uuidString)
-        var restored = 0, failed = 0
+        var restored = 0, failed = 0, missed = [String]()
         for path in Set(paths) where path.hasPrefix("/") && !path.utf8.contains(0) {
             let source = item(path)
             guard FileManager.default.fileExists(atPath: source.path) else { continue }
@@ -93,12 +93,13 @@ struct DocumentVault {
                 let name = (path as NSString).lastPathComponent
                 guard !["", ".", "..", "/"].contains(name) else { throw Fault.file }
                 let copy = slot.appendingPathComponent(name)
-                try data.write(to: copy, options: .withoutOverwriting)
+                // Already recovered for this catch (Deadfall reopened since): that copy counts, nothing is written twice.
+                if (try? load(copy, backup: false)) != data { try data.write(to: copy, options: .withoutOverwriting) }
                 guard try load(copy, backup: false) == data else { throw Fault.integrity }
                 restored += 1
-            } catch { failed += 1 }
+            } catch { failed += 1; missed.append(path) }
         }
-        return (restored == 0 ? nil : destination, restored, failed)
+        return (restored == 0 ? nil : destination, restored, failed, missed)
     }
 }
 
@@ -150,6 +151,9 @@ final class RecoveryMonitor {
     private(set) var message = ""
     private(set) var recovered: URL?
     private var pending = [Incident]()
+    /// When each document was last recovered automatically: one attack makes a catch every few files it encrypts, and
+    /// each would otherwise write every document again.
+    private var lastRecovered = [String: Date]()
     private(set) var enrolled = UserDefaults.standard.stringArray(forKey: "protectedDocuments") ?? []
     var automatic = UserDefaults.standard.bool(forKey: "automaticRecovery") {
         didSet { UserDefaults.standard.set(automatic, forKey: "automaticRecovery") }
@@ -215,7 +219,9 @@ final class RecoveryMonitor {
         while !pending.isEmpty {
             let incident = pending.removeFirst()
             let paths = DocumentVault.hit(written: incident.affected ?? [incident.target], enrolled: enrolled)
+                .filter { (lastRecovered[$0] ?? .distantPast) < Date().addingTimeInterval(-3600) }
             if automatic, !paths.isEmpty, let id = UUID(uuidString: incident.id) {
+                for p in paths { lastRecovered[p] = Date() }
                 perform(Array(paths), id: id)
                 break
             }
@@ -231,9 +237,13 @@ final class RecoveryMonitor {
                     try DocumentVault.live(create: false).recover(paths, incident: id)
                 }.value
                 recovered = result.folder
+                for p in result.missed { lastRecovered[p] = nil }     // the next catch tries again, into its own folder
                 message = "Recovered \(result.restored) of \(paths.count) protected documents. Originals were left in place."
                 if result.restored < paths.count { message += " Check backup availability and integrity." }
-            } catch { message = error.localizedDescription }
+            } catch {
+                message = error.localizedDescription
+                for p in paths { lastRecovered[p] = nil }       // couldn't (a locked keychain): the next catch tries again
+            }
             notify("Document recovery", message)
         }
     }

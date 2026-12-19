@@ -55,6 +55,14 @@ jobs:
           if out=$(gh release view "v$v" --json isDraft -q 'if .isDraft then "draft" else "yes" end' 2>&1); then released=$out
           elif grep -q 'release not found' <<< "$out"; then released=no
           else echo "::error::$out"; exit 1; fi
+          # Deadfall knows earlier releases by their code hash (Engine.releases): a new one that doesn't list the latest
+          # reads that release, left in someone's Downloads, as a stealer.
+          latest=$(gh release view --json tagName -q .tagName)
+          if [ "$latest" != "v$v" ]; then
+            hash=$(gh release download "$latest" -p '*.cdhash' -O -)
+            [[ $hash =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Couldn't read $latest's code hash."; exit 1; }
+            grep -qF "\"$hash\"" Sources/Deadfall/Engine.swift || { echo "::error::Add $latest's code hash $hash to Engine.releases."; exit 1; }
+          fi
           if [ "$PUBLISH" != true ]; then
             notes=$v; node .github/scripts/changelog.mjs notes "$v" >/dev/null 2>&1 || notes=Unreleased
             echo "Rehearsing $v with the $notes notes." && echo "mode=rehearse" >> "$GITHUB_OUTPUT" && echo "notes=$notes" >> "$GITHUB_OUTPUT"

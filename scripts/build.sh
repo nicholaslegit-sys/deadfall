@@ -87,15 +87,18 @@ fi
 
 if [ "${1:-}" = "--install" ]; then
   # One root shell does it all, so one password. The marker tells the helper this is you updating Deadfall, not
-  # malware replacing it. Root owns the copy, so nothing running as you can change it afterwards.
+  # malware replacing it. The copy is root's from the moment it exists, made in a folder only root can open, so nothing
+  # running as you can change it, or have opened it for writing before it became root's.
   sudo /bin/sh -c 'set -e
     M="/Library/Application Support/Deadfall/.applying"
     if [ -d "${M%/*}" ]; then : > "$M"; fi
+    T=$(mktemp -d /Applications/.deadfall-XXXXXX)
+    trap "rm -rf \"$T\"; rm -f \"$M\"" EXIT
+    ditto --noacl "$1" "$T/Deadfall.app"
+    chown -R root:wheel "$T/Deadfall.app"
+    chmod -R go-w "$T/Deadfall.app"
     pkill -x Deadfall || true
     rm -rf /Applications/Deadfall.app
-    ditto --noacl "$1" /Applications/Deadfall.app
-    chown -R root:wheel /Applications/Deadfall.app
-    chmod -R go-w /Applications/Deadfall.app
-    rm -f "$M"' sh "$APP"
+    mv "$T/Deadfall.app" /Applications/Deadfall.app' sh "$APP"
   echo "Installed /Applications/Deadfall.app. If protection is on, open Deadfall and turn protection off and on again so the helper is updated too."
 fi

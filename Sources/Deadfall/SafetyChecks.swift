@@ -76,8 +76,8 @@ enum ProjectReview {
 
     static func inspect(_ name: String, _ content: String) -> [String] {
         var advice = [String]()
-        let lines = content.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.hasPrefix("#") && !$0.isEmpty }
+        // Only the three text formats need lines: a lockfile's 100k of them would be split every 30 s for nothing.
+        var lines: [String] { content.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.hasPrefix("#") && !$0.isEmpty } }
         switch name {
         case "requirements.txt":
             if lines.contains(where: { !$0.contains("==") || $0.contains("://") || $0.hasPrefix("-") }) {

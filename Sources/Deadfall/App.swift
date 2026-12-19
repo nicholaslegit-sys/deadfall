@@ -134,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             }
         }
         let lock = SettingsLock.shared
-        guard lock.locked else { return .terminateNow }
+        guard lock.locked, !Updates.relaunching else { return .terminateNow }
         Task { sender.reply(toApplicationShouldTerminate: await lock.unlock("quit")) }
         return .terminateLater
     }
@@ -226,6 +226,7 @@ final class AppModel {
         protection.onWalletChange = { [audits] in Task { await audits.checkWallets() } }
         Self.current = self
         Drill.removeFiles()
+        Drill.endLeftovers()
         analyzer.watchMounts()
         Task { await audits.refreshAll() }
         audits.watchNetwork()
@@ -317,8 +318,9 @@ struct CatchToast: View {
     var body: some View {
         let p = model.protection
         ZStack {
-            // Not over the fire drill, which lists each catch itself, and not one that came while the window was closed.
-            if let i = p.toast, !model.drill.quiet, -p.toastAt.timeIntervalSinceNow < 8 {
+            // Never one of the fire drill's, which lists each catch itself (poll leaves them out), nor one that came while
+            // the window was closed. A real catch during a drill still shows.
+            if let i = p.toast, -p.toastAt.timeIntervalSinceNow < 8 {
                 Card(tone: .alarm, padding: 12) {
                     HStack(alignment: .top, spacing: 10) {
                         IconTile(symbol: i.frozen ? "snowflake" : "exclamationmark.triangle.fill", tone: .alarm, size: 28)
@@ -533,7 +535,7 @@ struct MenuBarPanel: View {
                 Button { model.scanner.start(.quick); model.selection = .scan; openWindow(id: "main"); NSApp.activate() } label: {
                     Label("Run quick scan", systemImage: "magnifyingglass").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.inked).disabled(model.scanner.running)
+                .buttonStyle(.inked).disabled(model.scanner.running || model.drill.running)
                 HStack(spacing: 8) {
                     Button("Open Deadfall") { openWindow(id: "main"); NSApp.activate() }.frame(maxWidth: .infinity)
                     Button("Quit") { NSApp.terminate(nil) }
@@ -1352,6 +1354,10 @@ enum SelfTest {
                      at("[ -d '/Library/PrivilegedHelperTools' ] || install -d -m 1755 -o root -g wheel '/Library/PrivilegedHelperTools'"), at("install -m 755"),
                      at("/usr/bin/codesign --verify --strict -R='R1'"), at("printf '%s' '\(Data("s".utf8).base64EncodedString())'"),
                      at("launchctl bootout"), at(Protection.untilGone), at("launchctl bootstrap")]
+        check(lines.contains { $0.hasPrefix("KEEP=0; if [ -z ") && $0.contains("-acl") && $0.contains("stat -f %d '/Applications/Deadfall.app'") && $0.contains("-R='R2' '/Applications/Deadfall.app'") }
+              && at("KEEP=0") < at("if [ \"$KEEP\" != 1 ]; then T=") && at("mv \"$T/new.app\"") > 0 && lines[at("mv \"$T/new.app\"")].hasSuffix("; fi")
+              && sh("/bin/sh", ["-n", "-c", lines.joined(separator: "; ")]).ok,
+              "an app already root's and intact is left in place, and the swap is skipped as one block")
         check(order.allSatisfy { $0 > 0 } && order == order.sorted() && lines.last == "rm -f " + shellQuote(Paths.applying.path)
               && lines[0] == "set -e" && lines[1].hasPrefix("mkdir -p ") && order[0] == 2 && lines[3] == "trap \"rm -f \(shellQuote(Paths.applying.path))\" EXIT"
               && at("chmod -R -N") == order[2] + 1
@@ -1469,6 +1475,7 @@ enum SelfTest {
         if Bundle.main.url(forResource: "deadfalld", withExtension: nil) != nil {
             check(signature(of: Bundle.main.bundleURL) != .selfSigned, "a team-less signature is Apple's only when Apple's chain says so (got: \(signature(of: Bundle.main.bundleURL)))")
             check(Engine.appSignature(Bundle.main.bundlePath)?.ours == true, "Deadfall knows itself by its signature")
+            check(Engine.ownReleases != nil && Engine.releases.allSatisfy { $0.count == 40 && $0.allSatisfy(\.isHexDigit) }, "Deadfall knows its earlier releases")
         }
         let impostor = dir.appending(path: "Impostor.app/Contents")
         try? FileManager.default.createDirectory(at: impostor.appending(path: "MacOS"), withIntermediateDirectories: true)

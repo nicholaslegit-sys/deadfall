@@ -396,6 +396,10 @@ final class Protection {
     let documentRecovery = RecoveryMonitor()
     /// Called when the helper says a wallet app was changed, so its check runs again right away.
     @ObservationIgnored var onWalletChange: (() -> Void)?
+    /// Turned on, which put a fresh copy in place, so this process runs a deleted one: reopen once nothing would be lost.
+    @ObservationIgnored private(set) var reopenPending = false
+    static let reopenWait = "Deadfall reopens to finish turning on once you've dealt with what a scan, the fire drill, the cage, the Downloads watch, the clipboard guard or a disk check found. Letting a frozen program continue waits until then."
+    @ObservationIgnored private let launchInode: UInt64 = { var st = stat(); return stat(Protection.appPath, &st) == 0 ? st.st_ino : 0 }()
     var resolutions: [String: String] = UserDefaults.standard.dictionary(forKey: "resolutions") as? [String: String] ?? [:]
     /// The newest catch you were alerted to, which the window shows as a toast for a few seconds, and when.
     var toast: Incident?
@@ -530,6 +534,17 @@ final class Protection {
     // MARK: Status
 
     func poll() {
+        // Not under an admin script, an update or a recovery, nor before you've seen what a scan, the drill or the cage
+        // found: that's all kept only in memory.
+        if reopenPending, !busy, !clearing, adminInFlight == 0, !Updates.shared.busy, !documentRecovery.busy, let m = AppModel.current,
+           !m.scanner.running, !m.scanner.findings.contains(where: { $0.severity >= .medium }), !m.drill.quiet,
+           !(m.drill.finished && m.selection == .drill), m.cage.sessions.isEmpty, downloadFindings.isEmpty,
+           m.clipboard.swaps.isEmpty, m.clipboard.lures.isEmpty, m.analyzer.usb.active == nil,
+           !m.analyzer.usb.results.contains(where: { $0.findings.contains { $0.severity >= .medium } }),
+           m.analyzer.volume?.problems.isEmpty ?? true {
+            reopenPending = false
+            return Updates.reopen(Self.appPath)
+        }
         let fm = FileManager.default
         lock.expire()
         let was = state
@@ -576,18 +591,28 @@ final class Protection {
         for m in added where m.rule == "auto-end" && resolutions[m.target] == nil { settle(m.target, as: "auto-ended") }
         let new = Array(added.filter { $0.rule != "auto-end" }.reversed())
         incidents = log.from == 0 ? new : new + incidents
+        // A drill Deadfall quit in the middle of left its catches open: they were the drill's, not news. (At launch the
+        // first read runs before AppModel.current is set.)
+        let drillPath = Drill.binary?.path, cutShort = log.from == 0 && AppModel.current?.drill.running != true
+        func leftover(_ i: Incident) -> Bool { cutShort && drillPath.map { Drill.leftover(i, drill: $0) } == true }
+        for i in new where resolutions[i.id] == nil && leftover(i) { settle(i.id, as: "drill") }
         // A repeat is more of what a frozen program did before the freeze landed: on its catch's list, not a new alert.
         let fresh = Self.unalerted(new, after: alertedThrough).filter { !seen.contains($0.id) && $0.level >= .medium && $0.action != "repeat" }
-        for incident in new where incident.rule == "ransomware" && !seen.contains(incident.id) {
+        // Oldest first, as they came: after a relaunch the catch that made the recovered copies comes first, and they count.
+        for incident in new.reversed() where incident.rule == "ransomware" && !seen.contains(incident.id) {
             if log.from > 0 || incident.date > Date().addingTimeInterval(-300) { documentRecovery.caught(incident) }
         }
         seen.formUnion(new.map(\.id))
         if let newest = new.first { alertedThrough = newest.id }
-        for i in fresh { Telemetry.shared.caught(i.rule, i.level, tripwire: Telemetry.tripwire(i.rule, target: i.target, custom: tripwire.customDecoys), from: i.exe + "\n" + i.target) }
+        // The fire drill's catches are listed on its own page: no alarm, phone message, note or count for them. Known by the
+        // drill's root-locked program, so a real catch during a drill still alerts.
+        let quiet = AppModel.current?.drill.quiet == true
+        let loud = fresh.filter { i in !leftover(i) && !(quiet && drillPath.map { Drill.made(i, drill: $0) || Drill.agent(i) } == true) }
+        for i in loud { Telemetry.shared.caught(i.rule, i.level, tripwire: Telemetry.tripwire(i.rule, target: i.target, custom: tripwire.customDecoys), from: i.exe + "\n" + i.target) }
         if fresh.contains(where: { $0.rule == "wallet-changed" }) { onWalletChange?() }
-        let (alerts, extra) = Self.burst(fresh.count)
-        if let newest = fresh.first { toast = newest; toastAt = .now }
-        for i in fresh.prefix(alerts) {
+        let (alerts, extra) = Self.burst(loud.count)
+        if let newest = loud.first { toast = newest; toastAt = .now }
+        for i in loud.prefix(alerts) {
             // Always a notification, never a window over your work: marked Critical when it is.
             let critical = i.level == .critical, decide = i.frozen && resolutions[i.id] == nil, caught = i.frozen || i.action == "ended"
             notify(i.title, i.frozen ? "Deadfall froze it. End it here, or open Deadfall to see what it did."
@@ -671,15 +696,25 @@ final class Protection {
 
     func turnOn() async {
         if let why = Self.misplaced() { message = why; return }
-        guard await lock.unlock("turn on protection with your settings") else { return }
+        // One at a time: a second password dialog left open over a relaunch would swap the app under the new process.
+        // Checked again after Touch ID, so busy (which quiets the helper-stopped alerts) covers only the script.
+        guard !busy, await lock.unlock("turn on protection with your settings"), !busy else { return }
         busy = true; message = nil
         defer { busy = false }
+        func inode() -> UInt64 { var st = stat(); return stat(Self.appPath, &st) == 0 ? st.st_ino : 0 }
         do {
             let lines = try Self.installScript(tripwire)
             let r = await runAsAdmin(lines, prompt: inForce == nil ? tripwire.trustSummary : nil)
             if !r.ok { message = r.err.contains("-128") ? "Cancelled." : r.err.trimmingCharacters(in: .whitespacesAndNewlines) }
+            // The script put a fresh root-owned copy in place of this one, so this process now runs a deleted file. The
+            // helper knows Deadfall by its path, so until it reopens, it would take this copy for a stranger: freeze it
+            // above a fire drill it started, or take its Let it continue for tampering.
+            // Against the copy this process started from, not the one before this script: an earlier Turn on may have
+            // swapped it and then failed.
+            else if Self.appPath.hasPrefix("/Applications/"), inode() != launchInode { reopenPending = true }
         } catch { message = error.localizedDescription }
         poll()
+        if reopenPending { message = Self.reopenWait }
     }
 
     struct Problem: LocalizedError { let errorDescription: String? }
@@ -741,12 +776,18 @@ final class Protection {
             // Limit: on a Mac where codesign can use your signing key without asking, the signature proves little;
             // root ownership is what protects Deadfall.
             // An access list would let you write to it whatever its owner and mode say, so they all go.
-            lines += ["T=$(mktemp -d /Applications/.deadfall-XXXXXX)", "trap \"rm -f \(marker); rm -rf \\\"$T\\\"\" EXIT",
+            // Already all root's, with no access list and nothing others can write, on /Applications' own disk (not one
+            // mounted over it), and still the app you signed: as good as a fresh copy, and left in place, so the app running
+            // from it isn't left on a deleted file (every Apply after the first). This relies on every root-owned copy having
+            // been root's from the moment it was made: this script's swap, the installer package and build.sh --install
+            // all make it in a folder only root can open, so nothing of yours could have opened it for writing first.
+            lines += ["KEEP=0; if [ -z \"$(/usr/bin/find \(bundle) \\( ! -user root -o ! -group wheel -o -perm -020 -o -perm -002 -o -acl \\) -print -quit)\" ] && [ \"$(/usr/bin/stat -f %d \(bundle))\" = \"$(/usr/bin/stat -f %d /Applications)\" ] && /usr/bin/codesign --verify --strict -R=\(shellQuote(appRequirement)) \(bundle) 2>/dev/null; then KEEP=1; fi",
+                      "if [ \"$KEEP\" != 1 ]; then T=$(mktemp -d /Applications/.deadfall-XXXXXX)", "trap \"rm -f \(marker); rm -rf \\\"$T\\\"\" EXIT",
                       "/usr/bin/ditto --noacl \(bundle) \"$T/new.app\"",
                       "chown -R root:wheel \"$T/new.app\"", "chmod -R -N \"$T/new.app\"", "chmod -R go-w \"$T/new.app\"",
                       "/usr/bin/codesign --verify --strict -R=\(shellQuote(appRequirement)) \"$T/new.app\" || { echo 'The app failed its signature check, so the helper was not installed.' >&2; exit 1; }",
                       "mv \(bundle) \"$T/old.app\"",
-                      "mv \"$T/new.app\" \(bundle) || { mv \"$T/old.app\" \(bundle); exit 1; }"]
+                      "mv \"$T/new.app\" \(bundle) || { mv \"$T/old.app\" \(bundle); exit 1; }; fi"]
         }
         return lines + [
             "if [ -L \(incidents) ]; then rm -f \(incidents); fi",
@@ -927,7 +968,15 @@ final class Protection {
         // Gone, its number taken by another program since: nothing is signalled, and nothing is ended as root.
         guard Self.stillCaught(i) else { return settle(i.id, as: "gone") }
         // Letting it go always asks, lock or not: it's what a program clicking buttons for malware would press.
-        if !end { guard await lock.unlock("let a frozen program continue", always: true) else { return } }
+        if !end {
+            // Until it reopens, this copy is a stranger to the helper, which would take its Let it continue for tampering.
+            if reopenPending {
+                message = Self.reopenWait
+                notify("Deadfall has to reopen first", Self.reopenWait, info: ["show": "realtime"])
+                return
+            }
+            guard await lock.unlock("let a frozen program continue", always: true) else { return }
+        }
         let sig = end ? SIGKILL : SIGCONT
         var rc: Int32
         switch i.scope {
@@ -972,6 +1021,10 @@ final class Protection {
     /// learns it when settings are applied, so they're applied right away, with one password, not left for later.
     func remember(_ i: Incident) async {
         guard asksToRemember(i), let c = i.rememberable else { return }
+        if busy {
+            message = "\(appName(i.exe)) will be paused again the next time it opens. Allow it again once Deadfall has finished applying your settings."
+            return
+        }
         if !(tripwire.approved ?? []).contains(c) { tripwire.approved = (tripwire.approved ?? []) + [c] }
         await turnOn()
         if message == "Cancelled." {

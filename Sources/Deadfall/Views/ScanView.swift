@@ -45,7 +45,7 @@ struct ScanView: View {
             if case .success(let url) = result { s.start(.folder, folder: url) }
         }
         .dropDestination(for: URL.self) { urls, _ in
-            guard let url = urls.first, !s.running else { return false }
+            guard let url = urls.first, !s.running, !model.drill.running else { return false }
             s.start(.folder, folder: url)
             return true
         } isTargeted: { dropping = $0 }
@@ -69,7 +69,9 @@ struct ScanView: View {
                 }
             }
             .buttonStyle(.plain)
-            .help(s.running ? "Stop scanning" : "Scan Downloads, Desktop, your apps, startup folders and shared temp folders")
+            .disabled(!s.running && model.drill.running)
+            .help(s.running ? "Stop scanning" : model.drill.running ? "Once the fire drill finishes"
+                  : "Scan Downloads, Desktop, your apps, startup folders and shared temp folders")
 
             VStack(alignment: .leading, spacing: 10) {
                 Text("Drop any file or folder here to scan just that.").foregroundStyle(.secondary)
@@ -80,7 +82,7 @@ struct ScanView: View {
                         .buttonStyle(.outlined)
                 }
                 .controlSize(.large)
-                .disabled(s.running)
+                .disabled(s.running || model.drill.running)
                 Toggle("Include ClamAV", isOn: $s.includeClamAV.locked())
                     .toggleStyle(.switch).controlSize(.small).disabled(s.running)
                     .help("Adds ClamAV's signatures. Slower: ClamAV loads its whole database for every scan.")

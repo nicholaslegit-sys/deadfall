@@ -77,7 +77,12 @@ func shellQuote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", w
 
 /// Runs a shell script as root. macOS shows its own password dialog; Deadfall never sees the password.
 /// `prompt` is said in macOS's password dialog, above the password.
-func runAsAdmin(_ lines: [String], prompt: String? = nil) async -> ShellResult {
+/// Admin scripts still running: Deadfall mustn't reopen under one, which would leave its password dialog behind.
+@MainActor var adminInFlight = 0
+
+@MainActor func runAsAdmin(_ lines: [String], prompt: String? = nil) async -> ShellResult {
+    adminInFlight += 1
+    defer { adminInFlight -= 1 }
     func quoted(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" }
     let asking = prompt.map { " with prompt " + quoted($0) } ?? ""
     return await shAsync("/usr/bin/osascript", ["-e", "do shell script \(quoted(lines.joined(separator: "; "))) with administrator privileges" + asking])

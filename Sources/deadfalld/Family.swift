@@ -481,8 +481,12 @@ func familySelftest(_ e: Engine) {
     guard var ka = family(of: [me], live: liveProcesses(), lineage: Lineage()).first(where: { $0.pid == a }) else { preconditionFailure("a child in its own session is family") }
     precondition(ka.group == a && stop(&ka) && frozen(a), "a member is frozen")
     let joiner = loose()                                            // running, in a group marked frozen, as setpgid would put it
-    frozenGroups[a] = ka.exe; frozenGroups[getpgid(joiner)] = ka.exe
+    let thawAt = Int64(Date().timeIntervalSince1970 * 1e6) + 1
+    frozenGroups[a] = ka.exe; frozenGroups[getpgid(joiner)] = ka.exe; frozenAt[a] = thawAt; frozenAt[getpgid(joiner)] = thawAt
     precondition(repeatCatch(a) && !repeatCatch(joiner), "a stopped program's late events are a repeat; a running one in a frozen group is caught in full")
+    precondition(repeatCatch(a, at: thawAt - 1) && !repeatCatch(a, at: thawAt + 100_000), "an event made before the freeze is its repeat; one made after it is new")
+    frozenAt[a] = (kinAt(a)?.start ?? 0) - 1
+    precondition(!repeatCatch(a), "a program stopped in a group number frozen before it started isn't that catch's repeat")
     frozenGroups[a] = nil; frozenGroups[getpgid(joiner)] = nil
     kill(joiner, SIGKILL); _ = reap(joiner)
     kinLock.withLock { families[id] = [ka] }
@@ -545,6 +549,10 @@ func familySelftest(_ e: Engine) {
     cat.start = copied
     precondition(freeze(cat, orGroup: climbRules.contains("guarded-file"), account: getuid()) == (true, lead, "group") && frozen(lead)
                  && repeatCatch(copier, group: lead, start: copied), "a tool gone before the freeze: its group is frozen, and its next copies are the same catch")
+    precondition(!repeatCatch(copier, group: lead, start: frozenAt[lead]! + 1), "a program started after the freeze isn't one of its late events")
+    let caughtAt = frozenAt[lead]
+    usleep(2_000)
+    precondition(freeze(cat, orGroup: true, again: true, account: getuid()).0 && frozenAt[lead] == caughtAt, "a repeat keeps its catch's freeze time")
     kill(lead, SIGKILL); _ = reap(lead)
     precondition(!repeatCatch(copier, group: lead, start: copied), "once that catch is ended, a new one under its number is caught in full")
     frozenGroups[lead] = nil

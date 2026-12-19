@@ -229,12 +229,22 @@ final class Updates {
     /// Quits, and once it's gone opens the new copy, where the package put it: this copy may have run from somewhere else.
     /// Asking ps, not signalling: Deadfall's helper watches signals to it.
     private func relaunch() {
+        close()
+        Self.reopen("/Applications/Deadfall.app")
+    }
+
+    /// Set by reopen: the quit it asks for was already approved (Touch ID, then the admin password).
+    static private(set) var relaunching = false
+
+    /// Quits, then opens `app` once this process is gone. A welcome checklist open now opens again.
+    static func reopen(_ app: String) {
+        if WelcomeView.showing { UserDefaults.standard.set(false, forKey: "welcomed") }
+        relaunching = true
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/bin/sh")
         p.arguments = ["-c", "for i in $(seq 120); do /bin/ps -p \"$0\" >/dev/null || break; sleep 0.5; done; /usr/bin/open -a \"$1\"",
-                       String(getpid()), "/Applications/Deadfall.app"]
+                       String(getpid()), app]
         try? p.run()
-        close()
         NSApp.terminate(nil)
     }
 

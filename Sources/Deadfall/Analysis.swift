@@ -598,7 +598,10 @@ final class Analyzer {
         }
         unmounts = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didUnmountNotification, object: nil, queue: .main) { [weak self] n in
             guard let url = n.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
-            Task { @MainActor in self?.usb.unmounted(url) }
+            Task { @MainActor in
+                self?.usb.unmounted(url)
+                if self?.volume?.path == url.path { self?.volume = nil }      // ejected: nothing on it to warn about now
+            }
         }
     }
 

@@ -49,6 +49,7 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 - ▲ After a restart, real-time protection starts in a fraction of the time when your list of catches is long.
 - ▲ Real-time protection uses less CPU on a busy Mac, most of all while you build code or start many programs.
 - ▲ Real-time protection reads very long command lines faster.
+- ▲ Real-time protection no longer reads every file a Deadfall scan opens, so scanning no longer slows it down.
 
 ![Fixed](https://img.shields.io/badge/FIXED-2E5E99?style=flat-square)
 
@@ -91,6 +92,12 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 - ✔ A verification-code text that says "Don't share" with a curly apostrophe, or "we'll never ask", no longer warns as a scam. A large npm lockfile no longer slows project checks.
 - ✔ A Deadfall installation problem is cleared within minutes of being fixed, instead of half an hour.
 - ✔ Deadfall refusing to trust an app now says how to stop that app's catches.
+- ✔ Applying settings no longer replaces Deadfall's app when it's already locked to root and intact, and turning protection on for the first time reopens Deadfall, once you've seen what a scan, fire drill or caged app found. Before, the fire drill could freeze Deadfall after either, as real-time protection no longer knew the running copy as Deadfall, and Let it continue could read as tampering.
+- ✔ The fire drill no longer sends real notifications or reports to Telegram, Shortcuts or Obsidian. Every catch it causes is marked as the drill's, also in Alert mode and when Deadfall quits in the middle of one.
+- ✔ A scan and a fire drill can no longer run at once, so a scan no longer lists the drill's test files as threats.
+- ✔ Reopening Deadfall soon after it recovered documents no longer warns that it recovered 0 of them, and one ransomware attack recovers each document once, not once for every file it encrypts.
+- ✔ Earlier releases of Deadfall, such as 0.9.1 left in Downloads, are no longer reported as stealers.
+- ✔ The installation check no longer warns of tampering while an update or your new settings are being put in place.
 
 ![Security](https://img.shields.io/badge/SECURITY-B7791F?style=flat-square)
 
@@ -116,6 +123,10 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 - ⚑ Scans now look in your Mac's temporary folder (/tmp), which every scan skipped before.
 - ⚑ Deadfall won't trust an app built on Electron that lets any script run as it, since trusting it would trust those scripts too.
 - ⚑ A command line built to keep real-time protection busy for minutes no longer can.
+- ⚑ A program stopping itself under the number of an earlier catch's group is no longer taken for that catch's leftover, which hid it as a repeat.
+- ⚑ A network disk that stops answering can no longer hold up real-time protection, or slip a fake password prompt past it.
+- ⚑ A frozen program that something lets go for a moment, then is frozen again, is caught in full for what it did in between, instead of counting as a repeat.
+- ⚑ Installing from source with `build.sh --install` no longer leaves a moment when the app's files in Applications are yours to open for writing.
 
 ## 0.9.1 · 2026-12-15
 

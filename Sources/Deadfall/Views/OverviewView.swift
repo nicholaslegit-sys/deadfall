@@ -95,7 +95,7 @@ struct OverviewView: View {
             Button { model.scanner.start(.quick); model.selection = .scan } label: {
                 Label(model.scanner.running ? "Scanning…" : "Quick scan", systemImage: "magnifyingglass")
             }
-            .buttonStyle(.outlined).disabled(model.scanner.running)
+            .buttonStyle(.outlined).disabled(model.scanner.running || model.drill.running)
         }
         .controlSize(.large)
     }

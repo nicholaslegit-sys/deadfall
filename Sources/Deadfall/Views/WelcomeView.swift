@@ -4,6 +4,7 @@ import UserNotifications
 /// The first-run window: the icon's trap, built a piece at a time as you set Deadfall up, and a checklist that ticks itself off as you set Deadfall up.
 /// Opens on first launch (and after the installer); Help › Welcome to Deadfall brings it back.
 struct WelcomeView: View {
+    static var showing = false
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
@@ -107,7 +108,9 @@ struct WelcomeView: View {
         .frame(width: 720)
         .ignoresSafeArea(edges: .top)               // the sky runs up under the window's buttons
         .printed()
+        .onDisappear { Self.showing = false }
         .onAppear {
+            Self.showing = true
             UserDefaults.standard.set(true, forKey: "welcomed")
             start = .now
             shown = true

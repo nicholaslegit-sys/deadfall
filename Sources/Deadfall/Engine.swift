@@ -372,6 +372,20 @@ enum Engine {
         return teamRequirement(team)
     }()
 
+    /// Every earlier release, by the code directory hash it was published with (its Deadfall-<v>.cdhash). An ad-hoc build
+    /// accepts only itself, so a scan read an older release left in Downloads as a stealer: its rules and its fire drill
+    /// hold what the rules look for. The release workflow fails until the latest release is listed here.
+    /// ponytail: a release newer than the running one isn't known; a Developer ID signature (ownTeam) ends the list.
+    static let releases = ["f92d01d912def5bec44d67760a3e9d73a60f301b",      // 0.9.0
+                           "e344161ad5e6c1f73e4da197082814249e29efb5"]      // 0.9.1
+    nonisolated(unsafe) static let ownReleases: SecRequirement? = {
+        var req: SecRequirement?
+        let any = releases.map { "cdhash H\"\($0)\"" }.joined(separator: " or ")
+        guard SecRequirementCreateWithString(("identifier \"local.deadfall.app\" and (" + any + ")") as CFString, [], &req) == errSecSuccess
+        else { return nil }
+        return req
+    }()
+
     static func teamRequirement(_ team: String) -> SecRequirement? {
         var req: SecRequirement?
         guard team.count == 10, team.allSatisfy({ $0.isASCII && ($0.isUppercase || $0.isNumber) }),
@@ -385,7 +399,7 @@ enum Engine {
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code else { return false }
         // resources too: nothing can hide inside it
-        return [ownRequirement, ownTeam].contains { $0.map { SecStaticCodeCheckValidity(code, [], $0) == errSecSuccess } ?? false }
+        return [ownRequirement, ownTeam, ownReleases].contains { $0.map { SecStaticCodeCheckValidity(code, [], $0) == errSecSuccess } ?? false }
     }
 
     // MARK: Engines
