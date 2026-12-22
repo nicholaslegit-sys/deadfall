@@ -398,8 +398,19 @@ final class Protection {
     @ObservationIgnored var onWalletChange: (() -> Void)?
     /// Turned on, which put a fresh copy in place, so this process runs a deleted one: reopen once nothing would be lost.
     @ObservationIgnored private(set) var reopenPending = false
-    static let reopenWait = "Deadfall reopens to finish turning on once you've dealt with what a scan, the fire drill, the cage, the Downloads watch, the clipboard guard or a disk check found, and applied any settings you changed. Letting a frozen program continue waits until then."
-    @ObservationIgnored private let launchInode: UInt64 = { var st = stat(); return stat(Protection.appPath, &st) == 0 ? st.st_ino : 0 }()
+    /// Polls in a row that found the helper stopped after it was on.
+    @ObservationIgnored private var stopped = 0
+    static let reopenWait = "Deadfall reopens to finish turning on or updating once you've dealt with what a scan, the fire drill, the cage, the Downloads watch, the clipboard guard or a disk check found, and applied any settings you changed. Letting a frozen program continue waits until then."
+    @ObservationIgnored private let launched = Protection.program()
+    /// The program at Deadfall's path right now: which file it is, and whether only its owner can change it.
+    /// The program, not the app's folder: Installer can keep the folder and replace what's in it.
+    nonisolated static func program(_ app: String = appPath, owner: uid_t = 0) -> (inode: UInt64, locked: Bool) {
+        let looks = ["", "/Contents", "/Contents/MacOS", "/Contents/MacOS/Deadfall"].map { part -> stat? in
+            var st = stat()
+            return lstat(app + part, &st) == 0 ? st : nil
+        }
+        return (looks[3]?.st_ino ?? 0, looks.allSatisfy { $0.map { $0.st_uid == owner && $0.st_mode & 0o022 == 0 } == true })
+    }
     var resolutions: [String: String] = UserDefaults.standard.dictionary(forKey: "resolutions") as? [String: String] ?? [:]
     /// The newest catch you were alerted to, which the window shows as a toast for a few seconds, and when.
     var toast: Incident?
@@ -535,6 +546,10 @@ final class Protection {
     // MARK: Status
 
     func poll() {
+        // The installer package opened over a running Deadfall puts a new copy there too, and `open` only brings this one
+        // forward. Only a copy that's root's, as the package makes it: reopening skips the Touch ID that quitting asks for.
+        if !reopenPending, !busy, !Updates.shared.busy, adminInFlight == 0, message == nil, launched.inode != 0, Self.appPath.hasPrefix("/Applications/"),
+           case let now = Self.program(), now.locked, now.inode != launched.inode { reopenPending = true }
         // Not under an admin script, an update or a recovery, nor before you've seen what a scan, the drill or the cage
         // found: that's all kept only in memory. Nor with settings you haven't applied, which a relaunch drops (not
         // needsApply: that's also true for a decoy that couldn't be placed, for good), or a sheet or panel open, under
@@ -573,7 +588,11 @@ final class Protection {
             wasOn = true
             state = .starting
         }
-        if was == .on, case .failed(let why) = state, !busy { notify("Deadfall's helper stopped watching", why) }
+        // Three polls in a row, about four seconds: an update leaves the old helper's "stopped" there until the new one starts.
+        if case .failed(let why) = state {
+            stopped = was == .on && !busy ? 1 : stopped > 0 ? stopped + 1 : 0
+            if stopped == 3 { notify("Deadfall's helper stopped watching", why) }
+        } else { stopped = 0 }
         let (sees, blind) = Self.blinded(watched: watched, now: state)
         if sees != watched { watched = sees }
         if blind {
@@ -704,7 +723,6 @@ final class Protection {
         guard !busy, await lock.unlock("turn on protection with your settings"), !busy else { return }
         busy = true; message = nil
         defer { busy = false }
-        func inode() -> UInt64 { var st = stat(); return stat(Self.appPath, &st) == 0 ? st.st_ino : 0 }
         do {
             let lines = try Self.installScript(tripwire)
             let r = await runAsAdmin(lines, prompt: inForce == nil ? tripwire.trustSummary : nil)
@@ -714,7 +732,7 @@ final class Protection {
             // above a fire drill it started, or take its Let it continue for tampering.
             // Against the copy this process started from, not the one before this script: an earlier Turn on may have
             // swapped it and then failed.
-            else if Self.appPath.hasPrefix("/Applications/"), inode() != launchInode { reopenPending = true }
+            else if Self.appPath.hasPrefix("/Applications/"), Self.program().inode != launched.inode { reopenPending = true }
         } catch { message = error.localizedDescription }
         poll()
         if reopenPending, message == nil { message = Self.reopenWait }
@@ -888,7 +906,11 @@ final class Protection {
         busy = true
         defer { busy = false }
         let marker = shellQuote(Paths.applying.path)
-        _ = await runAsAdmin(["echo > \(marker)", "launchctl kickstart -k system/\(Paths.daemonLabel)", "rm -f \(marker)"])
+        // kickstart can't start a helper macOS has unloaded, which an Apply that stopped halfway leaves: then it's loaded again.
+        let r = await runAsAdmin(["echo > \(marker)", "launchctl kickstart -k system/\(Paths.daemonLabel) || launchctl bootstrap system \(Paths.daemonPlist); R=$?",
+                                  "rm -f \(marker)", "exit $R"])
+        message = r.ok || r.err.contains("-128") ? nil
+            : "The helper didn't start. If Deadfall is switched off in System Settings › General › Login Items, switch it on. If not, turn protection off and on."
         poll()
     }
 

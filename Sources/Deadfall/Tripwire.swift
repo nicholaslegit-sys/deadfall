@@ -222,6 +222,18 @@ struct Tripwire: Codable, Equatable {
         return (try? Data(contentsOf: Paths.rootSettings)).flatMap { try? JSONDecoder().decode(Tripwire.self, from: $0) }
     }
 
+    /// The decoys and guarded places the helper watches, from the arguments root installed it with; a folder ends in "/".
+    /// Not from your saved settings: anything running as you can write those, and would hide its files from a scan there.
+    static func watched(_ args: [String]) -> [String] {
+        zip(args, args.dropFirst()).compactMap { flag, value in
+            switch flag {
+            case "--decoy": value
+            case "--guard": (try? JSONSerialization.jsonObject(with: Data(value.utf8)) as? [String: Any])?["root"] as? String
+            default: nil
+            }
+        }
+    }
+
     var guards: [GuardedFile] { GuardedFile.builtIn + customGuards }
     var learning: Bool { (learnUntil ?? .distantPast) > Date() }
 

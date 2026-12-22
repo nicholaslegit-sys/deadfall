@@ -11,6 +11,8 @@ struct ScanCoverage: Codable, Equatable, Sendable {
     var cloud = 0
     var large = 0
     var hashOnly = 0
+    /// Optional so scans saved before it still load.
+    var guarded: Int?
 
     var incomplete: Bool {
         unavailableYARA || unavailableClam || accessErrors > 0 || missedYARA > 0 || missedClam > 0
@@ -25,6 +27,7 @@ struct ScanCoverage: Codable, Equatable, Sendable {
         if missedClam > 0 { result.append("Distinct files ClamAV couldn't check: \(missedClam).") }
         if large > 0 { result.append("Over the 200 MB scan limit: \(large).") }
         if hashOnly > 0 { result.append("Over the 32 MB YARA limit: \(hashOnly).") }
+        if let guarded { result.append("In places you guard, checked by fingerprint only: \(guarded).") }
         if cloud > 0 { result.append("Only in iCloud, skipped: \(cloud).") }
         return result
     }

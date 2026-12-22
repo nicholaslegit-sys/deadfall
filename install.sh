@@ -163,6 +163,11 @@ ART
 }
 
 armed() {
+  # Off before the update stays off, and setup can stop halfway: either way there's no helper to arm.
+  if [ ! -f /Library/LaunchDaemons/local.deadfall.daemon.plist ]; then
+    printf '\n  Deadfall %s is installed, but real-time protection is off. Turn it on in Deadfall.\n\n' "$VERSION"
+    return
+  fi
   printf '\n  %s╟' "$RED"; wire 27; printf '%s armed %s' "$PAPER" "$RED"; wire 28; printf '╢%s\n' "$OFF"
   printf '  Deadfall %s is installed. Protection starts once its helper has Full Disk Access: the welcome window walks you through it.\n\n' "$VERSION"
 }

@@ -508,7 +508,8 @@ enum Engine {
 
     // MARK: Pipeline
 
-    static func scan(_ roots: [URL], deepApps: Bool, clamAV: Bool, cancel: Cancel,
+    /// `watched`: the self-test's own guarded places, instead of the installed helper's.
+    static func scan(_ roots: [URL], deepApps: Bool, clamAV: Bool, cancel: Cancel, watched: [String]? = nil,
                      progress: @escaping (ScanStats) -> Void) async -> (findings: [Finding], stats: ScanStats) {
         let tally = Tally(progress)
         let walked = Walker(deepApps: deepApps, cancel: cancel, tally: tally).run(roots)
@@ -539,8 +540,16 @@ enum Engine {
         progress(stats)
         // Each group's scan goes to a path the scan list can hold: one without a newline. A group with none isn't scanned,
         // and isn't marked checked either.
-        let ruleRep = bySha.compactMapValues { g in g.first { !$0.path.contains("\n") }?.path }
-        let clamRep = byShaClam.compactMapValues { g in g.first { !$0.path.contains("\n") }?.path }
+        // Nor one in a place the helper guards: YARA or ClamAV opening it would be frozen, and the scan with it. Deadfall
+        // hashed it itself, and a copy anywhere else still goes to them.
+        let watched = watched ?? Tripwire.watched(NSDictionary(contentsOfFile: Paths.daemonPlist)?["ProgramArguments"] as? [String] ?? [])
+        func guarded(_ path: String) -> Bool { watched.contains { $0.hasSuffix("/") ? path.utf8.starts(with: $0.utf8) : path == $0 } }
+        let ruleRep = bySha.compactMapValues { g in g.first { !$0.path.contains("\n") && !guarded($0.path) }?.path }
+        let clamRep = byShaClam.compactMapValues { g in g.first { !$0.path.contains("\n") && !guarded($0.path) }?.path }
+        let ruleKept = bySha.filter { ruleRep[$0.key] == nil && $0.value.contains { guarded($0.path) } }.keys
+        let clamKept = byShaClam.filter { clamRep[$0.key] == nil && $0.value.contains { guarded($0.path) } }.keys
+        let kept = Set(ruleKept).union(clamKept).count
+        stats.coverage.guarded = kept > 0 ? kept : nil
         var hits: [Finding] = [], ruleUnread = Set<String>(), clamUnread = Set<String>()
         if let compiled {
             let r = yaraScan(Array(ruleRep.values), rules: compiled, cancel: cancel)
@@ -554,8 +563,8 @@ enum Engine {
         }
         // Only count successful representative reads. An unrepresentable name is a missed check too.
         stats.scanned = ruleRep.values.lazy.filter { !ruleUnread.contains($0) }.count
-        stats.coverage.missedYARA = bySha.count - stats.scanned
-        stats.coverage.missedClam = byShaClam.count - clamRep.values.lazy.filter { !clamUnread.contains($0) }.count
+        stats.coverage.missedYARA = bySha.count - ruleKept.count - stats.scanned
+        stats.coverage.missedClam = byShaClam.count - clamKept.count - clamRep.values.lazy.filter { !clamUnread.contains($0) }.count
         // Copy each verdict to every file with the same bytes.
         let shaOf = Dictionary(candidates.map { ($0.path, $0.sha) }, uniquingKeysWith: { a, _ in a })
         let twins = Dictionary(grouping: candidates, by: \.sha)

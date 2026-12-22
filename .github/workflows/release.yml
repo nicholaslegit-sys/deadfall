@@ -292,7 +292,7 @@ jobs:
       - name: Install it again with the one-line installer, while the new helper protects
         timeout-minutes: 4
         run: |
-          curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh | bash -n
+          bash -c 'curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh | bash -n'
           sudo /bin/sh -c 'echo > "$1/.applying"; pkill -x Deadfall; rm -f "$1/.applying"' sh "$SUPPORT"
           DEADFALL_BASE="file://$PWD/out" NO_COLOR=1 bash install.sh < /dev/null
           .github/scripts/helper-running.sh
