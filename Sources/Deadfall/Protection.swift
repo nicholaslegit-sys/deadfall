@@ -24,13 +24,13 @@ struct Decoy: Identifiable, Codable, Hashable {
 
     var path: String { relativePath.hasPrefix("/") ? relativePath : Paths.home.path + "/" + relativePath }
     var shown: String { relativePath.hasPrefix("/") ? (relativePath as NSString).abbreviatingWithTildeInPath : "~/" + relativePath }
-    /// An owner ending in "/" is the tool's own folder: anything in it but the decoy means the tool is used here,
-    /// installed some other way, and would read the decoy itself.
+    /// An owner ending in "/" is the tool's own folder: anything in it but the decoy, or a folder made to hold the decoy,
+    /// means the tool is used here, installed some other way, and would read the decoy itself.
     var conflicts: Bool {
         let fm = FileManager.default
         return owners.contains { o in
             guard o.hasSuffix("/") else { return fm.fileExists(atPath: o) }
-            return ((try? fm.contentsOfDirectory(atPath: o)) ?? []).contains { o + $0 != path && $0 != ".DS_Store" && !$0.hasPrefix(".deadfall-") }
+            return ((try? fm.contentsOfDirectory(atPath: o)) ?? []).contains { !(path + "/").hasPrefix(o + $0 + "/") && $0 != ".DS_Store" && !$0.hasPrefix(".deadfall-") }
         }
     }
     var ours: Bool { Self.created.contains(path) }
@@ -81,7 +81,7 @@ struct Decoy: Identifiable, Codable, Hashable {
             .init(id: "cursor-mcp", label: "Cursor MCP keys", symbol: "sparkles", group: "Developer keys",
                   relativePath: ".cursor/mcp.json", owners: ["/Applications/Cursor.app", home + ".cursor/"], content: .mcp),
             .init(id: "windsurf-mcp", label: "Windsurf MCP keys", symbol: "wind", group: "Developer keys",
-                  relativePath: ".codeium/windsurf/mcp_config.json", owners: ["/Applications/Windsurf.app", home + ".codeium/"], content: .mcp),
+                  relativePath: ".codeium/windsurf/mcp_config.json", owners: ["/Applications/Windsurf.app", home + ".codeium/", home + ".codeium/windsurf/"], content: .mcp),
             .init(id: "telegram", label: "Telegram Desktop session", symbol: "paperplane.fill", group: "Messaging",
                   relativePath: support + "Telegram Desktop/tdata/key_datas", owners: ["/Applications/Telegram Desktop.app", "/Applications/Telegram.app"], content: .telegram),
         ]
@@ -536,9 +536,10 @@ final class Protection {
 
     func poll() {
         // Not under an admin script, an update or a recovery, nor before you've seen what a scan, the drill or the cage
-        // found: that's all kept only in memory. Nor with settings you haven't applied, which a relaunch drops, or a sheet
-        // or panel open, under which macOS refuses to quit.
-        if reopenPending, !needsApply, NSApp.modalWindow == nil, !NSApp.windows.contains(where: { $0.attachedSheet != nil }), !busy, !clearing, adminInFlight == 0, !Updates.shared.busy, !documentRecovery.busy, let m = AppModel.current,
+        // found: that's all kept only in memory. Nor with settings you haven't applied, which a relaunch drops (not
+        // needsApply: that's also true for a decoy that couldn't be placed, for good), or a sheet or panel open, under
+        // which macOS refuses to quit.
+        if reopenPending, state == .off || inForce == tripwire.rooted, NSApp.modalWindow == nil, !NSApp.windows.contains(where: { $0.attachedSheet != nil }), !busy, !clearing, adminInFlight == 0, !Updates.shared.busy, !documentRecovery.busy, let m = AppModel.current,
            !m.scanner.running, !m.scanner.findings.contains(where: { $0.severity >= .medium }), !m.drill.quiet,
            !(m.drill.finished && m.selection == .drill), m.cage.sessions.isEmpty, downloadFindings.isEmpty,
            m.clipboard.swaps.isEmpty, m.clipboard.lures.isEmpty, m.analyzer.usb.active == nil,

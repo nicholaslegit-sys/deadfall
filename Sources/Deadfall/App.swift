@@ -1909,6 +1909,16 @@ enum SelfTest {
         check(!unused && placed && !alone && lone.conflicts && Decoy.catalog.first { $0.id == "aws" }?.owners.contains(Paths.home.path + "/.aws/") == true,
               "a tool's decoy stays out when the tool's own files are there, and the decoy alone doesn't count")
         lone.remove()
+        // Windsurf's sits two folders down: the folder made to hold it isn't a sign of Windsurf, but another file there is.
+        let nest = dir.appending(path: "nest").path + "/"
+        let deep = Decoy(id: "t-deep", label: "t", symbol: "x", group: "Your bait", relativePath: nest + "app/mcp.json", owners: [nest, nest + "app/"], content: .mcp)
+        let deepPlaced = deep.create(), deepAlone = deep.conflicts
+        FileManager.default.createFile(atPath: nest + "app/settings.json", contents: Data())
+        let deepUsed = deep.conflicts
+        try? FileManager.default.removeItem(atPath: nest + "app/settings.json")
+        FileManager.default.createFile(atPath: nest + "other", contents: Data())
+        check(deepPlaced && !deepAlone && deepUsed && deep.conflicts, "a decoy in a folder of its own inside the tool's doesn't take that folder for the tool")
+        deep.remove()
 
         // Updates: GitHub's answers, release notes from its website, and what goes out with each request
         func answer(_ code: Int) -> Updates.Problem? {
