@@ -603,13 +603,14 @@ enum SelfTest {
         chmod(unsignedApp.appending(path: "MacOS/x").path, 0o755)
 
         let sem = DispatchSemaphore(value: 0)
-        var first: [Finding] = [], second = ScanStats(), vt: VirusTotal.Report?
+        var first: [Finding] = [], second = ScanStats(), kept = ScanStats(), keptFound: [Finding] = [], vt: VirusTotal.Report?
         let fakeSha = String(repeating: "ab", count: 32)
         Store.shared.saveVT(Data(hex: fakeSha)!, flagged: 3, total: 70, detail: #"[["Bitdefender","Trojan.Test"]]"#)
         defer { Store.shared.exec("DELETE FROM vt WHERE sha=X'\(fakeSha)'") }
         Task.detached {
             first = await Engine.scan([dir], deepApps: true, clamAV: false, cancel: Engine.Cancel()) { _ in }.findings
             second = await Engine.scan([dir], deepApps: true, clamAV: false, cancel: Engine.Cancel()) { _ in }.stats
+            (keptFound, kept) = await Engine.scan([dir], deepApps: true, clamAV: false, cancel: Engine.Cancel(), watched: [Engine.rootPath(dir) + "/"]) { _ in }
             vt = try? await VirusTotal.lookup(fakeSha)
             sem.signal()
         }
@@ -625,6 +626,15 @@ enum SelfTest {
         check(ruleVersion == 0 || oddCleared == false, "a file whose name the rule scanners' list can't hold isn't marked as checked by them")
         check(second.hashed == 0 && second.scanned == ruleHits && second.coverage.missedYARA == (ruleVersion == 0 ? 0 : 1),
               "rescan reports unread files separately from successful rule checks (hashed \(second.hashed), scanned \(second.scanned) of \(ruleHits) flagged)")
+        check(ruleVersion == 0 || (kept.scanned == 0 && (kept.coverage.guarded ?? 0) >= ruleHits && kept.coverage.missedYARA == 0 && !kept.coverage.incomplete
+                                   && kept.coverage.notes.contains { $0.contains("you guard") } && keptFound.contains { $0.engine == "SelfTest" }),
+              "files in a guarded place aren't handed to YARA, which the helper would freeze, but Deadfall still checks their fingerprints (\(kept.scanned) handed over, \(kept.coverage.notes))")
+        let guardArg = #"{"root":"/Users/u/Taxes/","label":"Taxes"}"#
+        check(Tripwire.watched(["helper", "--uid", "501", "--decoy", "/Users/u/.aws/credentials", "--guard", guardArg, "--trust", "{}"]) == ["/Users/u/.aws/credentials", "/Users/u/Taxes/"]
+              && Tripwire.watched([]).isEmpty
+              && ["", "/System/Volumes/Data", "/Volumes/Clone"].allSatisfy { Tripwire.covers($0 + "/Users/u/Taxes/a.pdf", ["/Users/u/Taxes/"], home: "/Users/u/") }
+              && !Tripwire.covers("/Users/u/Taxes2/a.pdf", ["/Users/u/Taxes/"], home: "/Users/u/") && !Tripwire.covers("/Users/u/Taxes/a.pdf", [], home: "/Users/u/")
+              && !Tripwire.covers("/Users/u/a/Users/u/Taxes/a.pdf", ["/Users/u/Taxes/"], home: "/Users/u/"), "the helper's decoys and guarded places are read from what root installed it with")
         check(second.remembered >= 3, "rescan remembers every file")
         check(Store.shared.files(in: Store.shared.dirID(Engine.rootPath(dir)))["old.sh"] != nil && second.hashed == 0,
               "a file dated before 1677 is scanned and remembered, not a crash")
@@ -1351,7 +1361,7 @@ enum SelfTest {
         let lines = Protection.installLines(app: "/Applications/Deadfall.app", helper: "/Applications/Deadfall.app/Contents/Resources/deadfalld",
                                             plist: Data("p".utf8), settings: Data("s".utf8), requirement: "R1", appRequirement: "R2")
         func at(_ prefix: String) -> Int { lines.firstIndex { $0.hasPrefix(prefix) } ?? -1 }
-        let order = [at(": > "), at("/usr/bin/ditto --noacl '/Applications/Deadfall.app'"), at("chown -R root:wheel \"$T/new.app\""),
+        let order = [at("echo > "), at("/usr/bin/ditto --noacl '/Applications/Deadfall.app'"), at("chown -R root:wheel \"$T/new.app\""),
                      at("/usr/bin/codesign --verify --strict -R='R2' \"$T/new.app\""), at("mv '/Applications/Deadfall.app' \"$T/old.app\""),
                      at("mv \"$T/new.app\" '/Applications/Deadfall.app'"),
                      at("[ -d '/Library/PrivilegedHelperTools' ] || install -d -m 1755 -o root -g wheel '/Library/PrivilegedHelperTools'"), at("install -m 755"),
@@ -1889,6 +1899,17 @@ enum SelfTest {
               "a catch's time reads with the shared formatter")
 
         // Turning on, losing Full Disk Access, uninstalling
+        let swap = dir.appending(path: "Swap.app"), swapBin = swap.appending(path: "Contents/MacOS")
+        try? FileManager.default.createDirectory(at: swapBin, withIntermediateDirectories: true)
+        try? Data("1".utf8).write(to: swapBin.appending(path: "Deadfall"))
+        let oldCopy = Protection.program(swap.path, owner: getuid())
+        try? Data("2".utf8).write(to: swapBin.appending(path: "new"))
+        rename(swapBin.path + "/new", swapBin.path + "/Deadfall")
+        let newCopy = Protection.program(swap.path, owner: getuid())
+        chmod(swapBin.path, 0o777)
+        check(oldCopy.locked && newCopy.locked && oldCopy.inode != 0 && oldCopy.inode != newCopy.inode && !Protection.program(swap.path, owner: getuid()).locked
+              && !Protection.program(swap.path).locked && Protection.program("/nowhere.app") == (0, false),
+              "a new copy of Deadfall under a running one is noticed, and only one nobody else can change is reopened")
         check(Protection.misplaced("/Applications/Deadfall.app") == nil && Protection.misplaced(Paths.home.path + "/Downloads/Deadfall.app") != nil
               && Protection.misplaced("/Applications Old/Deadfall.app") != nil, "protection turns on only from /Applications")
         check(Protection.blinded(watched: true, now: .needsAccess) == (false, true) && Protection.blinded(watched: false, now: .needsAccess) == (false, false)
@@ -1896,10 +1917,10 @@ enum SelfTest {
               && Protection.blinded(watched: true, now: .off) == (false, false),
               "losing Full Disk Access after watching is told once; never having had it isn't news")
         let gone = Protection.uninstallLines(app: "/Applications/Dead fall's.app")
-        check(gone.first == "set -e" && gone[1].contains(": > ") && gone.firstIndex { $0.hasPrefix("launchctl bootout") } == 2
+        check(gone.first == "set -e" && gone[1].contains("echo > ") && gone.firstIndex { $0.hasPrefix("launchctl bootout") } == 2 && gone[3] == Protection.untilGone
               && gone.contains("rm -rf " + shellQuote(Paths.systemSupport.path)) && gone.last == "rm -rf " + shellQuote("/Applications/Dead fall's.app")
               && sh("/bin/sh", ["-n", "-c", gone.joined(separator: "; ")]).ok && !Protection.uninstallLines(app: "/").contains("rm -rf '/'"),
-              "uninstall writes the marker first, takes the helper and its folder, and the app last (\(gone))")
+              "uninstall writes the marker first, waits for the helper to go, takes its folder, and the app last (\(gone))")
 
         // A tool's decoy stays out where the tool's own files are
         let toolDir = dir.appending(path: "tool").path + "/"

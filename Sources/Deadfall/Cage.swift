@@ -301,14 +301,19 @@ final class Cage {
         guard (try? p.run()) != nil else { return nil }
         let listening = DispatchSemaphore(value: 0)
         _ = Task.detached {
-            var first = true
             for try await line in out.fileHandleForReading.bytes.lines {
-                if first { first = false; listening.signal() }          // "Filtering the log data using …": it's listening
+                if line.contains("deadfall-\(tag)-ready") { listening.signal(); continue }
                 if let b = Cage.blocked(line) { found(b) }
             }
         }
+        // log says it's streaming up to 0.2 s before it is, when macOS has to start its log service first, and what the walls
+        // stop until then is lost. So a wall of Deadfall's own is run into until its report comes back.
         // Limit: blocks the caller up to 2 s so the app's first tries aren't missed; usually ~100 ms. Launch on that signal if it ever drags.
-        _ = listening.wait(timeout: .now() + 2)
+        let wall = "(version 1)(allow default)(deny file-read* (literal \"/private/etc/hosts\") (with message \"deadfall-\(tag)-ready\"))"
+        let end = Date().addingTimeInterval(2)
+        repeat {
+            if let probe = try? spawnGroup(["/usr/bin/sandbox-exec", "-p", wall, "/bin/test", "-r", "/etc/hosts"]) { waitpid(probe, nil, 0) }
+        } while listening.wait(timeout: .now() + 0.1) == .timedOut && Date() < end
         return p
     }
 

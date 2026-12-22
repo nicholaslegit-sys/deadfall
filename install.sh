@@ -32,7 +32,7 @@ main() {
   elif [ -n "${DEADFALL_VERSION:-}" ]; then base=https://github.com/$REPO/releases/download/v${DEADFALL_VERSION#v}
   else base=https://github.com/$REPO/releases/latest/download; fi
 
-  if pgrep -xq Deadfall; then
+  if is_open; then
     note "Deadfall is open. Quit it from its menu bar icon: it won't let other programs close it."
     step "Waiting for Deadfall to quit" wait_for_quit
   fi
@@ -65,9 +65,14 @@ fetch() { as_root /usr/bin/curl -fsSL --proto-redir '=https' --retry 2 -o "$ROOT
 
 verify() { as_root /bin/sh -c 'cd "$1" && /usr/bin/awk -v f="$2" '"'"'$2 == f'"'"' SHA256SUMS.txt | /usr/bin/shasum -a 256 -c -s' sh "$ROOTDIR" "$PKG"; }
 
+# Not pgrep: it's the same program as pkill, so Deadfall's protection takes it for an attack and freezes this script.
+# grep reads to the end (no -q), or ps could fail on the closed pipe.
+# shellcheck disable=SC2009
+is_open() { ps -axo comm= | grep -E '(^|/)Deadfall$' >/dev/null; }
+
 wait_for_quit() {   # up to ten minutes
   local i=0
-  while pgrep -xq Deadfall; do
+  while is_open; do
     [ $i -lt 600 ] || return 1
     i=$((i + 1)); sleep 1
   done
@@ -158,6 +163,11 @@ ART
 }
 
 armed() {
+  # Off before the update stays off, and setup can stop halfway: either way there's no helper to arm.
+  if [ ! -f /Library/LaunchDaemons/local.deadfall.daemon.plist ]; then
+    printf '\n  Deadfall %s is installed, but real-time protection is off. Turn it on in Deadfall.\n\n' "$VERSION"
+    return
+  fi
   printf '\n  %s╟' "$RED"; wire 27; printf '%s armed %s' "$PAPER" "$RED"; wire 28; printf '╢%s\n' "$OFF"
   printf '  Deadfall %s is installed. Protection starts once its helper has Full Disk Access: the welcome window walks you through it.\n\n' "$VERSION"
 }

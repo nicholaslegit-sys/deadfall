@@ -506,6 +506,7 @@ extension Analysis {
 final class Analyzer {
     var report: Analysis.Report?
     var findings: [Finding]?            // nil while Deadfall's scan runs
+    var coverage: ScanCoverage?         // what that scan couldn't check
     var step: String?                   // what the VirusTotal upload is doing now
     var held = false                    // waiting for VirusTotal's 4-a-minute limit
     var problem: String?
@@ -532,8 +533,8 @@ final class Analyzer {
         tasks = [
             Task { let r = await Task.detached { Analysis.report(app) }.value; if !Task.isCancelled { report = r } },
             Task {
-                let f = await Engine.scan([app], deepApps: true, clamAV: false, cancel: stop) { _ in }.findings
-                if !Task.isCancelled { findings = f; Telemetry.shared.found(f) }
+                let (f, stats) = await Engine.scan([app], deepApps: true, clamAV: false, cancel: stop) { _ in }
+                if !Task.isCancelled { coverage = stats.coverage; findings = f; Telemetry.shared.found(f) }
             },
         ]
     }

@@ -16,13 +16,14 @@ curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/ins
 
 [The script](../install.sh) downloads the latest release's installer package and checks it against that release's `SHA256SUMS.txt`. Then it installs it: macOS's `sudo` asks for your password, and the script never sees it. Last, it opens Deadfall. If Deadfall is already open, it waits for you to quit it from the menu bar, since Deadfall won't let another program close it. It stops before installing anything if a check fails. The checksums prove the package matches the release, not who built it; to check that too, verify the package by hand as [the next section](#from-a-release) shows.
 
+- Updating from 0.9.1 or earlier? Use [the release's package](#from-a-release), or in 0.9.1 Settings › About › **Check now** and **Update**. Neither needs protection turned off, though macOS may ask you to allow the helper's Full Disk Access again afterwards. While they protect, those versions take this line for a downloaded script and freeze it.
 - To install a given version instead of the latest: `curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh | DEADFALL_VERSION=0.9.0 bash`
 - `NO_COLOR=1` turns off the colour and animation.
 - To read it before running it: `curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh | less`
 
 ## From a release
 
-Download `Deadfall-<version>.pkg` from [the latest release](https://github.com/nicholaslegit-sys/deadfall/releases/latest) and verify it before opening it. It installs the app, lays the decoys, starts the root helper, then opens a welcome window that walks you through the rest.
+Download `Deadfall-<version>.pkg` from [the latest release](https://github.com/nicholaslegit-sys/deadfall/releases/latest) and verify it before opening it. If Deadfall is already open, quit it from its menu bar icon first. The package installs the app, lays the decoys, starts the root helper, then opens a welcome window that walks you through the rest.
 
 Release builds are signed ad hoc: they aren't notarized or signed with an Apple developer certificate yet, so macOS stops the first open. Go to System Settings › Privacy & Security and press **Open Anyway**. Before you do, check you got what was built here:
 
@@ -32,7 +33,7 @@ gh attestation verify Deadfall-*.pkg --repo nicholaslegit-sys/deadfall \
   --signer-workflow nicholaslegit-sys/deadfall/.github/workflows/release.yml --source-ref refs/heads/main
 ```
 
-The second line proves the package came out of this repository's release workflow, on main, and nobody touched it in between. It works for releases from 0.9.1 on; 0.9.0 has no attestation.
+The second line proves the package came out of this repository's release workflow, on main, and nobody touched it in between. It works for releases from 0.9.1 on; 0.9.0 has no attestation. If you installed `gh` after turning protection on, first press **Remove** beside GitHub CLI token under Real-time protection › Decoys, then run `gh auth login`: that decoy sits where `gh` keeps its login, and `gh` gets frozen for opening it.
 
 A release that carries `SHA256SUMS.txt.asc` is also signed with Deadfall's release key, [release-key.asc](release-key.asc). Its fingerprint is `613B 7A36 8213 F0F9 2F29  8433 C4AC 48C0 26C1 59F5`. With [GnuPG](https://gnupg.org) installed, in the folder holding the release's files:
 

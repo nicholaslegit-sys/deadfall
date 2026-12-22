@@ -199,7 +199,7 @@ final class Updates {
                 guard FileManager.default.isExecutableFile(atPath: gh) else {
                     throw Problem(errorDescription: "Updating this build checks who built it with the GitHub CLI: install it with Homebrew (brew install gh), or update with the one-line installer in the install guide. Nothing was installed.")
                 }
-                var args = ["attestation", "verify", file.path, "--format", "json", "--repo", "nicholaslegit-sys/deadfall",
+                var env: [String] = [], args = ["attestation", "verify", file.path, "--format", "json", "--repo", "nicholaslegit-sys/deadfall",
                             "--signer-workflow", "nicholaslegit-sys/deadfall/.github/workflows/release.yml", "--source-ref", "refs/heads/main"]
                 // The release's own attestation: gh checks its signature and who made it offline, with no GitHub login. A
                 // release without one is looked up on GitHub instead, which needs gh logged in.
@@ -207,8 +207,11 @@ final class Updates {
                 defer { try? FileManager.default.removeItem(at: bundle) }
                 if let b = try? await Self.fetch("Deadfall-\(l.version).sigstore.json", version: l.version), (try? b.write(to: bundle)) != nil {
                     args += ["--bundle", bundle.path]
+                    // No login needed, so gh looks for its settings in a folder that isn't there. Its usual one holds
+                    // Deadfall's GitHub CLI decoy if you had no gh when protection was turned on, and opening that freezes gh.
+                    env = ["GH_CONFIG_DIR=\(bundle.path).gh"]
                 }
-                let provenance = await shAsync(gh, args)
+                let provenance = await shAsync("/usr/bin/env", env + [gh] + args)
                 guard provenance.ok,
                       ReleasePolicy.matches(provenance.out, name: "Deadfall-\(l.version).pkg", sha256: sha),
                       sha256(of: file) == sha else {
