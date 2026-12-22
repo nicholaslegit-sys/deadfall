@@ -1165,6 +1165,9 @@ enum SelfTest {
         check(MinerWatch.looksLikeMiner(["xmrig", "--threads", "4"]) && MinerWatch.looksLikeMiner(["node", "-o", "stratum+ssl://pool:443"])
               && !MinerWatch.looksLikeMiner(["swift", "build", "-c", "release"]), "miner detection tells miners from builds")
         if let drill = Drill.binary {
+            check(Drill.itself(drill.path) && !Drill.itself("/tmp/deadfall-drill") && !Drill.itself("")
+                  && Drill.downloads == ["update.sh", "eicar.com"].map { NSHomeDirectory() + "/Downloads/deadfall-drill-" + $0 },
+                  "only the drill's own program and files go without an alert, never another by its name")
             // The drill's stealer must refuse to run uncaged, and be caught when caged.
             let p = Process()
             p.executableURL = drill
@@ -1414,6 +1417,7 @@ enum SelfTest {
         }
 
         if let helper = Bundle.main.url(forResource: "deadfalld", withExtension: nil) {
+            check(Engine.ownInfo != nil && Engine.ownRequirement != nil, "Deadfall reads its own signature at launch, so Apply works after the app is swapped")
             let req = Protection.helperRequirement(helper) ?? ""
             let v = Process()
             v.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")

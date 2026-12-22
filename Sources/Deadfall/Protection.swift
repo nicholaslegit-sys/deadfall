@@ -398,7 +398,7 @@ final class Protection {
     @ObservationIgnored var onWalletChange: (() -> Void)?
     /// Turned on, which put a fresh copy in place, so this process runs a deleted one: reopen once nothing would be lost.
     @ObservationIgnored private(set) var reopenPending = false
-    static let reopenWait = "Deadfall reopens to finish turning on once you've dealt with what a scan, the fire drill, the cage, the Downloads watch, the clipboard guard or a disk check found. Letting a frozen program continue waits until then."
+    static let reopenWait = "Deadfall reopens to finish turning on once you've dealt with what a scan, the fire drill, the cage, the Downloads watch, the clipboard guard or a disk check found, and applied any settings you changed. Letting a frozen program continue waits until then."
     @ObservationIgnored private let launchInode: UInt64 = { var st = stat(); return stat(Protection.appPath, &st) == 0 ? st.st_ino : 0 }()
     var resolutions: [String: String] = UserDefaults.standard.dictionary(forKey: "resolutions") as? [String: String] ?? [:]
     /// The newest catch you were alerted to, which the window shows as a toast for a few seconds, and when.
@@ -472,6 +472,7 @@ final class Protection {
     private var lastDownloadCheck = Date()
 
     init() {
+        _ = (Engine.ownInfo, Engine.ownRequirement)         // while this process's file is still there: see ownInfo
         // Root's copy wins over UserDefaults, which any program running as you can rewrite: say, to trust itself.
         let saved = Tripwire.saved
         if var t = Tripwire.inForce {
@@ -535,8 +536,9 @@ final class Protection {
 
     func poll() {
         // Not under an admin script, an update or a recovery, nor before you've seen what a scan, the drill or the cage
-        // found: that's all kept only in memory.
-        if reopenPending, !busy, !clearing, adminInFlight == 0, !Updates.shared.busy, !documentRecovery.busy, let m = AppModel.current,
+        // found: that's all kept only in memory. Nor with settings you haven't applied, which a relaunch drops, or a sheet
+        // or panel open, under which macOS refuses to quit.
+        if reopenPending, !needsApply, NSApp.modalWindow == nil, !NSApp.windows.contains(where: { $0.attachedSheet != nil }), !busy, !clearing, adminInFlight == 0, !Updates.shared.busy, !documentRecovery.busy, let m = AppModel.current,
            !m.scanner.running, !m.scanner.findings.contains(where: { $0.severity >= .medium }), !m.drill.quiet,
            !(m.drill.finished && m.selection == .drill), m.cage.sessions.isEmpty, downloadFindings.isEmpty,
            m.clipboard.swaps.isEmpty, m.clipboard.lures.isEmpty, m.analyzer.usb.active == nil,
@@ -714,7 +716,7 @@ final class Protection {
             else if Self.appPath.hasPrefix("/Applications/"), inode() != launchInode { reopenPending = true }
         } catch { message = error.localizedDescription }
         poll()
-        if reopenPending { message = Self.reopenWait }
+        if reopenPending, message == nil { message = Self.reopenWait }
     }
 
     struct Problem: LocalizedError { let errorDescription: String? }
@@ -816,15 +818,10 @@ final class Protection {
     /// The code requirement installed code must meet: same Apple developer team as this app, and its own identifier
     /// (the helper's, or the app's). An ad-hoc build has no team, so it is pinned to that code's exact hash.
     nonisolated static func helperRequirement(_ helper: URL, identifier: String = Paths.daemonLabel) -> String? {
-        func info(_ code: SecStaticCode) -> [String: Any]? {
-            var d: CFDictionary?
-            guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &d) == errSecSuccess else { return nil }
-            return d as? [String: Any]
-        }
-        var me: SecCode?, meStatic: SecStaticCode?, helperCode: SecStaticCode?
-        guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &meStatic) == errSecSuccess, let meStatic,
-              SecStaticCodeCreateWithPath(helper as CFURL, [], &helperCode) == errSecSuccess, let helperCode,
-              let mine = info(meStatic), let theirs = info(helperCode) else { return nil }
+        var code: SecStaticCode?, info: CFDictionary?
+        guard let mine = Engine.ownInfo, SecStaticCodeCreateWithPath(helper as CFURL, [], &code) == errSecSuccess, let code,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let theirs = info as? [String: Any] else { return nil }
         if let team = mine[kSecCodeInfoTeamIdentifier as String] as? String, team.allSatisfy({ $0.isLetter || $0.isNumber }) {
             return "anchor apple generic and identifier \"\(identifier)\" and certificate leaf[subject.OU] = \"\(team)\""
         }
@@ -1070,9 +1067,11 @@ final class Protection {
         }
         guard !fresh.isEmpty else { return }
         let found = await Engine.scan(fresh, deepApps: true, clamAV: false, cancel: Engine.Cancel()) { _ in }.findings
-        let serious = found.filter { $0.severity >= .medium }
+        // The drill's own two files, by exact path and only around a drill: listed while they exist, never alerted.
+        let drill = AppModel.current?.drill.quiet == true ? Drill.downloads : []
+        let serious = found.filter { $0.severity >= .medium && !(drill.contains($0.path) && !FileManager.default.fileExists(atPath: $0.path)) }
         downloadFindings.insert(contentsOf: serious, at: 0)
-        for f in serious { notify("Threat in a new download", "\(f.fileName): \(f.name)") }
+        for f in serious where !drill.contains(f.path) { notify("Threat in a new download", "\(f.fileName): \(f.name)") }
         Telemetry.shared.found(serious)
     }
 }

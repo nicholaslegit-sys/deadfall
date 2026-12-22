@@ -69,6 +69,10 @@ final class Drill {
     /// Running, or stopped under two minutes ago: the helper can report a step's catch after the drill has moved on.
     var quiet: Bool { running || stopped.map { Date().timeIntervalSince($0) < 120 } ?? false }
     nonisolated static var binary: URL? { Bundle.main.url(forResource: "deadfall-drill", withExtension: nil) }
+    /// The drill's own program, by its exact path inside Deadfall: a name anyone can use says nothing.
+    nonisolated static func itself(_ path: String) -> Bool { !path.isEmpty && path == binary?.path }
+    /// The two files its download step drops.
+    nonisolated static let downloads = ["update.sh", "eicar.com"].map { Paths.home.appending(path: "Downloads/deadfall-drill-" + $0).path }
 
     /// The drill started its own group: a catch is the drill's if it, its group, or one of the programs that led to it is.
     nonisolated static func ours(_ i: Incident, group: pid_t, drill: String) -> Bool {
@@ -247,7 +251,7 @@ final class Drill {
             guard launch() else { break }
             if let s = await within(6, { c.swaps.first { $0.replaced == Self.swapped } }) {
                 c.dismiss(s)
-                return .caught("The clipboard guard saw the copied address swapped for 0xdeadfa11…\(s.replaced.suffix(2)), alerted you, and offered to put it back.")
+                return .caught("The clipboard guard saw the copied address swapped for 0xdeadfa11…\(s.replaced.suffix(2)) and offered to put it back.")
             }
         case "mine":
             guard launch(["--algo", "rx/0", "-o", "stratum+tcp://127.0.0.1:3333", "--donate-level", "1"]) else { break }
@@ -288,8 +292,8 @@ final class Drill {
     /// mid-run) never reached its own clean-up, and left a startup item and decoys behind.
     static func removeFiles() {
         let fm = FileManager.default, h = Paths.home
-        for path in ["Downloads/deadfall-drill-update.sh", "Downloads/deadfall-drill-eicar.com", "Pictures/Deadfall Drill",
-                     "Library/LaunchAgents/local.deadfall.drill.plist"] {
+        for path in downloads { try? fm.removeItem(atPath: path) }
+        for path in ["Pictures/Deadfall Drill", "Library/LaunchAgents/local.deadfall.drill.plist"] {
             try? fm.removeItem(at: h.appending(path: path))
         }
         try? fm.removeItem(atPath: "/tmp/deadfall-drill")

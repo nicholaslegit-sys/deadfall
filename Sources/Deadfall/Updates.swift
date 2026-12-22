@@ -246,6 +246,7 @@ final class Updates {
                        String(getpid()), app]
         try? p.run()
         NSApp.terminate(nil)
+        relaunching = false         // only reached if macOS refused to quit: the next Quit asks for Touch ID again
     }
 
     func later(_ l: Latest) {

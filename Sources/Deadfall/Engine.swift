@@ -362,15 +362,18 @@ enum Engine {
         return req
     }()
 
-    /// Any version of Deadfall from the same developer: a build signed with a Developer ID team accepts other builds from
-    /// that team, which no one else can sign. An ad-hoc build has no team, so only that very build counts.
-    nonisolated(unsafe) static let ownTeam: SecRequirement? = {
+    /// This process's own signing information, read once. Protection's init reads it, and ownRequirement, at launch: once
+    /// Turn on or an installer has swapped the app, this process runs a deleted file and macOS can't read them any more.
+    nonisolated(unsafe) static let ownInfo: [String: Any]? = {
         var me: SecCode?, mine: SecStaticCode?, info: CFDictionary?
         guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &mine) == errSecSuccess, let mine,
-              SecCodeCopySigningInformation(mine, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let team = (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String else { return nil }
-        return teamRequirement(team)
+              SecCodeCopySigningInformation(mine, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess else { return nil }
+        return info as? [String: Any]
     }()
+
+    /// Any version of Deadfall from the same developer: a build signed with a Developer ID team accepts other builds from
+    /// that team, which no one else can sign. An ad-hoc build has no team, so only that very build counts.
+    nonisolated(unsafe) static let ownTeam = (ownInfo?[kSecCodeInfoTeamIdentifier as String] as? String).flatMap(teamRequirement)
 
     /// Every earlier release, by the code directory hash it was published with (its Deadfall-<v>.cdhash). An ad-hoc build
     /// accepts only itself, so a scan read an older release left in Downloads as a stealer: its rules and its fire drill

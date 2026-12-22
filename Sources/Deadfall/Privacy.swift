@@ -43,7 +43,7 @@ final class Privacy {
                 notify("\(w.name) is using your microphone", w.trusted ? w.path : "\(w.signature). If you didn't start it, end it from Activity Monitor.")
             }
             if cameras.isEmpty, let cam = cams.first { notify("Your camera turned on", "\(cam) is in use. If you didn't start a call, check what's running.") }
-            for w in keys where !w.trusted && !keyboard.contains(where: { $0.pid == w.pid }) {
+            for w in keys where !w.trusted && !keyboard.contains(where: { $0.pid == w.pid }) && !Drill.itself(w.path) {
                 notify("\(w.name) is watching your keyboard", "It isn't signed by a known developer. Keyloggers work this way.")
             }
         }
@@ -310,7 +310,7 @@ final class MinerWatch {
             }
             guard let reason else { continue }
             suspects.append(Suspect(pid: pid, path: path, reason: reason, cores: cores))
-            notify("\(appName(path)) looks like a crypto miner", reason + " Open Deadfall to end it.")
+            if !Drill.itself(path) { notify("\(appName(path)) looks like a crypto miner", reason + " Open Deadfall to end it.") }
         }
         last = seen
         suspects.removeAll { seen[$0.pid] == nil }
