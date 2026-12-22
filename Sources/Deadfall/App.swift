@@ -134,7 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             }
         }
         let lock = SettingsLock.shared
-        guard lock.locked else { return .terminateNow }
+        guard lock.locked, !Updates.relaunching else { return .terminateNow }
         Task { sender.reply(toApplicationShouldTerminate: await lock.unlock("quit")) }
         return .terminateLater
     }
@@ -226,6 +226,7 @@ final class AppModel {
         protection.onWalletChange = { [audits] in Task { await audits.checkWallets() } }
         Self.current = self
         Drill.removeFiles()
+        Drill.endLeftovers()
         analyzer.watchMounts()
         Task { await audits.refreshAll() }
         audits.watchNetwork()
@@ -317,8 +318,9 @@ struct CatchToast: View {
     var body: some View {
         let p = model.protection
         ZStack {
-            // Not over the fire drill, which lists each catch itself, and not one that came while the window was closed.
-            if let i = p.toast, !model.drill.quiet, -p.toastAt.timeIntervalSinceNow < 8 {
+            // Never one of the fire drill's, which lists each catch itself (poll leaves them out), nor one that came while
+            // the window was closed. A real catch during a drill still shows.
+            if let i = p.toast, -p.toastAt.timeIntervalSinceNow < 8 {
                 Card(tone: .alarm, padding: 12) {
                     HStack(alignment: .top, spacing: 10) {
                         IconTile(symbol: i.frozen ? "snowflake" : "exclamationmark.triangle.fill", tone: .alarm, size: 28)
@@ -533,7 +535,7 @@ struct MenuBarPanel: View {
                 Button { model.scanner.start(.quick); model.selection = .scan; openWindow(id: "main"); NSApp.activate() } label: {
                     Label("Run quick scan", systemImage: "magnifyingglass").frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.inked).disabled(model.scanner.running)
+                .buttonStyle(.inked).disabled(model.scanner.running || model.drill.running)
                 HStack(spacing: 8) {
                     Button("Open Deadfall") { openWindow(id: "main"); NSApp.activate() }.frame(maxWidth: .infinity)
                     Button("Quit") { NSApp.terminate(nil) }
@@ -633,6 +635,11 @@ enum SelfTest {
         check(!Engine.yaraFlags.contains { $0 == "-a" || $0.hasPrefix("--timeout") } && cutShort.found.map(\.path) == ["/a"] && cutShort.unread == ["/a", "/b"],
               "YARA runs with no deadline, and a scan cut short keeps the hits it printed in full but marks nothing checked")
         check(Engine.rootPath(URL(fileURLWithPath: "/tmp")) == "/private/tmp", "a scan root that is a link, as /tmp is, is walked where it points")
+        check(!Engine.missed(Int32(FTS_DNR), errno: EPERM, owner: 0) && !Engine.missed(Int32(FTS_DNR), errno: EACCES, owner: 0)
+              && !Engine.missed(Int32(FTS_NS), errno: ENOENT, owner: getuid()) && !Engine.missed(Int32(FTS_ERR), errno: ENOTDIR, owner: getuid())
+              && Engine.missed(Int32(FTS_DNR), errno: EPERM, owner: getuid()) && Engine.missed(Int32(FTS_ERR), errno: EIO, owner: getuid())
+              && !Engine.missed(Int32(FTS_ERR), errno: EACCES, owner: 0) && Engine.missed(Int32(FTS_ERR), errno: EACCES, owner: getuid()),
+              "a full scan isn't incomplete for macOS's root-only folders or what vanished mid-scan; it is for a folder of yours it couldn't open")
         check(Engine.teamRequirement("ABCDE12345") != nil && Engine.teamRequirement("ABCDE1234\"") == nil && Engine.teamRequirement("") == nil,
               "other builds count as Deadfall only by the same developer team, and a team is never pasted into the requirement unchecked")
         check(vt?.flagged == 3 && vt?.verdicts.first?.result == "Trojan.Test", "VirusTotal answer served from cache, no API call")
@@ -1158,6 +1165,9 @@ enum SelfTest {
         check(MinerWatch.looksLikeMiner(["xmrig", "--threads", "4"]) && MinerWatch.looksLikeMiner(["node", "-o", "stratum+ssl://pool:443"])
               && !MinerWatch.looksLikeMiner(["swift", "build", "-c", "release"]), "miner detection tells miners from builds")
         if let drill = Drill.binary {
+            check(Drill.itself(drill.path) && !Drill.itself("/tmp/deadfall-drill") && !Drill.itself("")
+                  && Drill.downloads == ["update.sh", "eicar.com"].map { NSHomeDirectory() + "/Downloads/deadfall-drill-" + $0 },
+                  "only the drill's own program and files go without an alert, never another by its name")
             // The drill's stealer must refuse to run uncaged, and be caught when caged.
             let p = Process()
             p.executableURL = drill
@@ -1347,6 +1357,10 @@ enum SelfTest {
                      at("[ -d '/Library/PrivilegedHelperTools' ] || install -d -m 1755 -o root -g wheel '/Library/PrivilegedHelperTools'"), at("install -m 755"),
                      at("/usr/bin/codesign --verify --strict -R='R1'"), at("printf '%s' '\(Data("s".utf8).base64EncodedString())'"),
                      at("launchctl bootout"), at(Protection.untilGone), at("launchctl bootstrap")]
+        check(lines.contains { $0.hasPrefix("KEEP=0; if [ -z ") && $0.contains("-acl") && $0.contains("stat -f %d '/Applications/Deadfall.app'") && $0.contains("-R='R2' '/Applications/Deadfall.app'") }
+              && at("KEEP=0") < at("if [ \"$KEEP\" != 1 ]; then T=") && at("mv \"$T/new.app\"") > 0 && lines[at("mv \"$T/new.app\"")].hasSuffix("; fi")
+              && sh("/bin/sh", ["-n", "-c", lines.joined(separator: "; ")]).ok,
+              "an app already root's and intact is left in place, and the swap is skipped as one block")
         check(order.allSatisfy { $0 > 0 } && order == order.sorted() && lines.last == "rm -f " + shellQuote(Paths.applying.path)
               && lines[0] == "set -e" && lines[1].hasPrefix("mkdir -p ") && order[0] == 2 && lines[3] == "trap \"rm -f \(shellQuote(Paths.applying.path))\" EXIT"
               && at("chmod -R -N") == order[2] + 1
@@ -1403,6 +1417,7 @@ enum SelfTest {
         }
 
         if let helper = Bundle.main.url(forResource: "deadfalld", withExtension: nil) {
+            check(Engine.ownInfo != nil && Engine.ownRequirement != nil, "Deadfall reads its own signature at launch, so Apply works after the app is swapped")
             let req = Protection.helperRequirement(helper) ?? ""
             let v = Process()
             v.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
@@ -1464,6 +1479,7 @@ enum SelfTest {
         if Bundle.main.url(forResource: "deadfalld", withExtension: nil) != nil {
             check(signature(of: Bundle.main.bundleURL) != .selfSigned, "a team-less signature is Apple's only when Apple's chain says so (got: \(signature(of: Bundle.main.bundleURL)))")
             check(Engine.appSignature(Bundle.main.bundlePath)?.ours == true, "Deadfall knows itself by its signature")
+            check(Engine.ownReleases != nil && Engine.releases.allSatisfy { $0.count == 40 && $0.allSatisfy(\.isHexDigit) }, "Deadfall knows its earlier releases")
         }
         let impostor = dir.appending(path: "Impostor.app/Contents")
         try? FileManager.default.createDirectory(at: impostor.appending(path: "MacOS"), withIntermediateDirectories: true)
@@ -1893,6 +1909,16 @@ enum SelfTest {
         check(!unused && placed && !alone && lone.conflicts && Decoy.catalog.first { $0.id == "aws" }?.owners.contains(Paths.home.path + "/.aws/") == true,
               "a tool's decoy stays out when the tool's own files are there, and the decoy alone doesn't count")
         lone.remove()
+        // Windsurf's sits two folders down: the folder made to hold it isn't a sign of Windsurf, but another file there is.
+        let nest = dir.appending(path: "nest").path + "/"
+        let deep = Decoy(id: "t-deep", label: "t", symbol: "x", group: "Your bait", relativePath: nest + "app/mcp.json", owners: [nest, nest + "app/"], content: .mcp)
+        let deepPlaced = deep.create(), deepAlone = deep.conflicts
+        FileManager.default.createFile(atPath: nest + "app/settings.json", contents: Data())
+        let deepUsed = deep.conflicts
+        try? FileManager.default.removeItem(atPath: nest + "app/settings.json")
+        FileManager.default.createFile(atPath: nest + "other", contents: Data())
+        check(deepPlaced && !deepAlone && deepUsed && deep.conflicts, "a decoy in a folder of its own inside the tool's doesn't take that folder for the tool")
+        deep.remove()
 
         // Updates: GitHub's answers, release notes from its website, and what goes out with each request
         func answer(_ code: Int) -> Updates.Problem? {

@@ -598,7 +598,10 @@ final class Analyzer {
         }
         unmounts = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didUnmountNotification, object: nil, queue: .main) { [weak self] n in
             guard let url = n.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL else { return }
-            Task { @MainActor in self?.usb.unmounted(url) }
+            Task { @MainActor in
+                self?.usb.unmounted(url)
+                if self?.volume?.path == url.path { self?.volume = nil }      // ejected: nothing on it to warn about now
+            }
         }
     }
 
@@ -609,7 +612,7 @@ final class Analyzer {
             guard Analysis.diskImage(mountedAt: url.path, info: Data(sh("/usr/bin/hdiutil", ["info", "-plist"]).out.utf8)) != nil else { return nil }
             return await Analysis.check(volume: url)
         }.value
-        guard let v else { return }
+        guard let v, FileManager.default.fileExists(atPath: v.path) else { return }      // or ejected while it was checked
         volume = v
         if !v.problems.isEmpty {
             notify("Check “\(v.name)” before you open anything on it", v.problems.prefix(2).joined(separator: " ") + " Click to see what Deadfall found.",

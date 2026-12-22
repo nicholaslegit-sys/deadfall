@@ -378,6 +378,8 @@ struct Engine {
     /// A Monero address, which a miner is started with to be paid, at the start of an argument (-u ADDRESS.worker).
     static let moneroAddress = #"^[48][0-9AB][1-9A-HJ-NP-Za-km-z]{93}($|[^1-9A-HJ-NP-Za-km-z])"#
     static let moneroRE = Mask.re(moneroAddress, anyCase: false)
+    /// XMRig's algorithm names and aliases, whole: not a folder such as cn/images or rx/components.
+    static let minerAlgoRE = Mask.re(#"^(rx|randomx|randomwow|cryptonight([-_/][a-z0-9]+)*|(rx|randomx)/(0|2|v2|wow|arq|graft|sfx|keva|yada|test)|cn/(0|1|2|r|fast|half|msr|xao|rto|rwz|zls|double|ccx|upx2|conceal|ultra|gpu)|cn-lite/[01]|cn-heavy/(0|tube|xhv)|cn-pico(/(tlo|trtl))?|argon2/(chukwa|chukwav2|ninja|wrkz))$"#)
     /// A miner's settings, each read as an argument of its own: a stratum pool for -o, --url or --pool, a Monero algorithm
     /// or coin for -a, --algo or --coin, a donation level, or the Monero address it's paid to. Not the same words inside
     /// another argument: a search for "randomx", or a commit message naming a pool, mines nothing.
@@ -390,10 +392,13 @@ struct Engine {
             var flag = w, value = i + 1 < words.count ? words[i + 1] : "", inline = ""
             if w.hasPrefix("--"), let eq = w.firstIndex(of: "=") { flag = String(w[..<eq]); inline = String(w[w.index(after: eq)...]); value = inline }
             else if w.hasPrefix("-"), !w.hasPrefix("--"), w.utf8.count > 2 { flag = String(w.prefix(2)); inline = String(w.dropFirst(2)); value = inline }
-            let f = flag.utf8.count < 32 ? flag.lowercased() : "", v = value.prefix(12).lowercased()
+            // Short flags as written: -A is git's and ls's, not -a. A pool's address has its scheme (stratum+tcp://), and an
+            // algorithm is a whole name (rx/0, cn/r): not cp -a cn/, rsync -a Monero/, clang -o stratum_server.
+            let f = flag.utf8.count < 32 ? (flag.hasPrefix("--") ? flag.lowercased() : flag) : "", v = value.prefix(20).lowercased()
             if ["--donate-level", "--cpu-max-threads-hint"].contains(f)
-                || (["-o", "--url", "--pool"].contains(f) && v.hasPrefix("stratum"))
-                || (["-a", "--algo", "--coin"].contains(f) && (v == "rx" || ["rx/", "randomx", "cryptonight", "cn/", "monero", "xmr"].contains(where: v.hasPrefix)))
+                || (["-o", "--url", "--pool"].contains(f) && (v.hasPrefix("stratum+") || v.hasPrefix("stratum2+")))
+                || (["-a", "--algo"].contains(f) && Mask.hits(minerAlgoRE, v))
+                || (f == "--coin" && ["monero", "xmr"].contains(v))
                 || [w, inline].contains(where: { $0.utf8.count >= 95 && [0x34, 0x38].contains($0.utf8.first) && Mask.hits(moneroRE, $0) }) { return true }
         }
         return false
@@ -422,7 +427,9 @@ struct Engine {
     /// The folder any program can write to that a program sits in: the shared ones, and the top of a $TMPDIR (NimDoor's
     /// /private/var/tmp/installer, RustBucket's $TMPDIR/703517604263). Not a folder inside $TMPDIR: go run builds in one.
     static func sharedRoot(_ exe: String) -> String? {
-        ["/tmp/", "/private/tmp/", "/Users/Shared/", "/private/var/tmp/"].first(where: exe.hasPrefix)
+        ["/tmp/", "/private/tmp/", "/Users/Shared/"].first(where: exe.hasPrefix)
+            // Only right in /private/var/tmp (NimDoor's installer): Bazel builds in folders of its own there.
+            ?? (exe.hasPrefix("/private/var/tmp/") ? exe.range(of: #"^/private/var/tmp/(?=[^/]+$)"#, options: .regularExpression).map { String(exe[$0]) } : nil)
             ?? (exe.hasPrefix("/private/var/folders/") ? exe.range(of: #"^/private/var/folders/[^/]+/[^/]+/T/(?=[^/]+$)"#, options: .regularExpression).map { String(exe[$0]) } : nil)
     }
 
@@ -698,7 +705,7 @@ struct Engine {
         func ownProfile(_ s: Store) -> Bool {
             guard let d = args.last(where: { $0.hasPrefix("--user-data-dir=") })?.dropFirst(16), !d.isEmpty else { return true }
             let p = d.hasPrefix("/") ? String(d) : cwd + "/" + d
-            guard let real = bounded(0.3, gate: scriptFree, { realpath(p, nil).map { r in defer { free(r) }; return String(cString: r) } ?? p }) else { return true }
+            guard let real = bounded(0.3, gate: profileFree, { realpath(p, nil).map { r in defer { free(r) }; return String(cString: r) } ?? p }) else { return true }
             return Self.inHome(real, home: cfg.home).hasPrefix((cfg.home.hasSuffix("/") ? cfg.home : cfg.home + "/") + s.root)
         }
         if let app = Self.appName(t.exe), let s = Self.stores.first(where: { $0.rule == "browser-credentials" && Self.inApp(t.exe, $0) }),
@@ -726,6 +733,13 @@ struct Engine {
                 && (has(file, "defaultanswer") || has(file, "dtxt")) {
                 return hit("fake-password-prompt", .critical, "A script is asking for your password",
                            "osascript is showing a password dialog. Infostealers use this to capture your login password.", freeze: true)
+            }
+            // One you seem to have typed is reported, not frozen: a script of yours on a disk slow to wake. Only reported,
+            // since a stealer can look typed (job control in a pty). Limit: automation running a script on such a disk is frozen.
+            if file == Self.unreadScript {
+                let typed = Self.typedByYou(t, ancestry(t.ppid))
+                return hit("fake-password-prompt", typed ? .medium : .high, "A script Deadfall couldn't read is running",
+                           "osascript is running a script while Deadfall's last read of one is stuck. Stealers stall the check this way to show a password dialog unseen. If you didn't start it, end it.", freeze: !typed)
             }
             if ["applicationfinder", "appfinder", "com.apple.finder"].contains(where: { has(flat, $0) }) && has(flat, "duplicate") {
                 return hit("finder-file-grab", .high, "A script is copying your files through Finder",
@@ -822,8 +836,32 @@ struct Engine {
             // place. Whoever asked is caught instead, before the app reads it, unless that's you at a prompt. A folder that
             // holds one counts (Archive Utility packs what's in it), but not your home or the everyday folders in it.
             // Limit: an app asked in-process (NSWorkspace, Launch Services) still reads it as itself.
-            let everyday = everyday
-            if let v = args.dropFirst().lazy.filter({ !$0.hasPrefix("-") }).map({ (($0.hasPrefix("/") ? $0 : cwd + "/" + $0) as NSString).standardizingPath })
+            // Every word that isn't an option, and every word after the first one or after "--" (POSIXLY_CORRECT, which the
+            // helper can't see, makes open stop reading options there). Also what open hands the app as input or output
+            // (-i, -o, -E, --stdin, --stdout, --stderr, run together as in -giPATH or given as --stdin=PATH: opened for it), and
+            // the path a file: URL names. Nothing is left out, so no spelling of open's options can hide a path; the cost is
+            // that an app's name after -a is checked as a path too. Not / and /Users, which hold everything.
+            var operands: [String] = [], next = false, ended = false
+            for w in args.dropFirst() {
+                if next || ended || !w.hasPrefix("-") || !operands.isEmpty { operands.append(w); next = false; continue }
+                if w == "--" { ended = true; continue }
+                if let eq = w.firstIndex(of: "=") { operands.append(String(w[w.index(after: eq)...])) }
+                if w.hasPrefix("--") {
+                    let name = w.dropFirst(2).prefix { $0 != "=" }
+                    next = !w.contains("=") && !name.isEmpty && ["stdin", "stdout", "stderr", "url"].contains { $0.hasPrefix(name) }
+                } else {
+                    for (k, c) in w.utf8.dropFirst().enumerated() where "absEiou-".utf8.contains(c) {
+                        if "iouE".utf8.contains(c) {
+                            let value = String(decoding: w.utf8.dropFirst(k + 2), as: UTF8.self)
+                            if value.isEmpty { next = true } else { operands.append(value) }
+                        }
+                        break
+                    }
+                }
+            }
+            operands += operands.filter { $0.lowercased().hasPrefix("file:") }.compactMap { URL(string: $0)?.path }
+            let everyday = everyday.union(["/", "/Users", ((cfg.home as NSString).standardizingPath as NSString).deletingLastPathComponent])
+            if let v = operands.lazy.map({ settled($0.hasPrefix("/") ? $0 : cwd + "/" + $0) })
                 .filter({ !everyday.contains($0) }).flatMap({ self.exposed($0, holder: $0) }).compactMap({ self.onOpen(t, $0) }).first,
                !Self.typedByYou(t, ancestry(t.ppid)) { return v }
         case "killall", "pkill":
@@ -850,7 +888,7 @@ struct Engine {
             if flags.contains("c") || (flags.contains("d") && al.contains("com.apple.quarantine")) {
                 let up = ancestry(t.ppid)
                 let files = args.dropFirst().filter { !$0.hasPrefix("-") && $0 != "com.apple.quarantine" }
-                    .map { Loader.real((($0.hasPrefix("/") ? $0 : cwd + "/" + $0) as NSString).standardizingPath) }     // xattr -cr . or ./App.app
+                    .map { Loader.real(settled($0.hasPrefix("/") ? $0 : cwd + "/" + $0)) }     // xattr -cr . or ./App.app
                 if !Self.typedByYou(t, up) {
                     chains.stripped(files, Date())
                     return hit("gatekeeper-off", .medium, "A script removed the download mark from a file",
@@ -899,9 +937,12 @@ struct Engine {
         // The "drag this into Terminal" trick: a shell running a script that came on a downloaded disk image.
         // `sh install` names the script relative to where you are, and /Volumes takes any case: the path as the disk sees it.
         if !caged, t.platform, Self.shells.contains(t.tool), let op = script ?? Loader.operand(args) {
-            var file = ((op.hasPrefix("/") ? op : cwd + "/" + op) as NSString).standardizingPath
+            var file = settled(op.hasPrefix("/") ? op : cwd + "/" + op)
             if file.lowercased().hasPrefix("/volumes/") { file = "/Volumes/" + file.dropFirst(9) }
-            if file.hasPrefix("/Volumes/"), quarantined(file) || chains.wasStripped(file, Date()), let place = Self.downloadPlace(file, home: cfg.home) {
+            // A disk that stopped answering: whether macOS mounted it quarantined, from its table of mounts.
+            let (q, f) = (quarantined, file)
+            if file.hasPrefix("/Volumes/"), bounded(0.3, gate: xattrFree, { q(f) }) ?? mountQuarantined(f) || chains.wasStripped(file, Date()),
+               let place = Self.downloadPlace(file, home: cfg.home) {
                 return hit("disk-image-script", .high, "A script from \(place) is running",
                            "\(t.name) is running \(file). Disk images that tell you to drag a file into Terminal use this to get past Gatekeeper. If you didn't mean to run it, end it.", freeze: true)
             }
@@ -932,7 +973,7 @@ struct Engine {
         // install scripts run.
         if Self.interpreter(t), let op = script ?? Loader.operand(args), op.hasPrefix("/"),
            script != nil || args.dropFirst().firstIndex(of: op).map({ !args[$0 - 1].hasPrefix("--") }) == true {     // not bash --rcfile's file
-            let file = (op as NSString).standardizingPath, name = (file as NSString).lastPathComponent
+            let file = settled(op), name = (file as NSString).lastPathComponent
             let shared = file.hasPrefix("/Users/Shared/")
             if name.hasPrefix("."), shared || (file as NSString).deletingLastPathComponent == cfg.home, !Self.typedByYou(t, ancestry(t.ppid)) {
                 var v = hit("hidden-home-binary", .high, "Hidden script started from \(shared ? "a shared folder" : "your home folder")",
@@ -1094,6 +1135,9 @@ extension Engine {
     /// The script file osascript was handed (osascript [-l language] [-s flags] file), lowercased, up to 512 KB: only a plain
     /// file its own account owns, so root never reads another's for it, opened as the file it checked (never a link, a pipe or
     /// a device), and off the event loop, as it can sit on a disk that stopped answering. nil for -e, or a script on its input.
+    /// `unreadScript` for one that couldn't be read in time: a stealer can stall the read with a first script on a dead
+    /// network disk, then show its dialog from anywhere it can write while the check is skipped.
+    static let unreadScript = "<unread>"
     static func osaScript(_ args: [String], cwd: String, euid: Int) -> String? {
         var i = 1
         while i < args.count, args[i].hasPrefix("-"), args[i] != "-" {
@@ -1102,7 +1146,7 @@ extension Engine {
         }
         guard i < args.count, args[i] != "-", euid >= 0 else { return nil }
         let path = args[i].hasPrefix("/") ? args[i] : cwd + "/" + args[i]
-        return bounded(0.3, gate: scriptFree) { () -> String? in
+        let read = bounded(0.3, gate: scriptFree) { () -> String? in
             var st = stat(), ft = stat()
             guard lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG, Int(st.st_uid) == euid else { return nil }
             let fd = Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
@@ -1110,9 +1154,13 @@ extension Engine {
             defer { close(fd) }
             guard fstat(fd, &ft) == 0, ft.st_dev == st.st_dev, ft.st_ino == st.st_ino else { return nil }
             var buf = [UInt8](repeating: 0, count: min(Int(ft.st_size), 512 << 10))
-            let n = read(fd, &buf, buf.count)
+            let n = Darwin.read(fd, &buf, buf.count)
             return n > 0 ? String(decoding: buf.prefix(n), as: UTF8.self).lowercased() : nil
-        } ?? nil
+        }
+        // Anywhere: every attempt to spare macOS's own folders by their spelling had a way around it ("..", "//", "ſ",
+        // a symlink out of /usr). Only matters while another script's read is stuck, which is rare.
+        guard let read else { return unreadScript }
+        return read
     }
     /// security's command, after its own options (-q, -v, -i, -p prompt).
     static func securityVerb(_ words: [String]) -> String {
@@ -1520,7 +1568,10 @@ enum Loader {
         // bash -c "$(curl -fsSL URL)", bash <(curl -s URL), bash <<< "$(curl …)", eval "$(curl …)", source <(curl …):
         // the download is the script.
         // Limit: curl URL | (sleep 3; bash) isn't read here: the ; splits it before the pipe is seen.
-        for c in has(cmd, "$(") || has(cmd, "<(") ? captures(fetchedScript, in: cmd) : [] {
+        // Only up to the last ): a capture ends at one, and a start after it read to the end and failed, once per start: an
+        // hour on a megabyte of "sh $(curl " with none.
+        let closed = cmd.utf8.lastIndex(of: UInt8(ascii: ")")).map { String(cmd[...$0]) } ?? ""
+        for c in has(closed, "$(") || has(closed, "<(") ? captures(fetchedScript, in: closed) : [] {
             let w = words(Substring(c))
             fetches.append(Fetch(Array(w.dropFirst()), cwd: cwd, wget: base(w[0]) == "wget"))
         }
@@ -1809,10 +1860,7 @@ extension Engine {
     }
 
     /// The fire drill in Deadfall's locked app.
-    func drill(_ p: Proc) -> Bool {
-        p.signingID == "local.deadfall.drill" && cfg.app.hasPrefix("/Applications/") && p.exe == cfg.app + "/Contents/Resources/deadfall-drill"
-            && [cfg.app, cfg.app + "/Contents", cfg.app + "/Contents/Resources", p.exe].allSatisfy(rootOnly)
-    }
+    func drill(_ p: Proc) -> Bool { isDrill(p, app: cfg.app, locked: rootOnly) }
 
     /// Deadfall's own code: this helper, or the installed app while only root can change it. Not its team: on a Mac where
     /// codesign uses your signing key without asking, anything running as you can sign itself as Deadfall's.
@@ -2007,6 +2055,8 @@ func pids(named name: String) -> [Int32] {
 
 /// Frozen process groups, with their leader's program, so a group number reused later isn't mistaken for one.
 var frozenGroups: [Int32: String] = [:]
+/// When each of those groups was frozen, in microseconds: only a program started before then can have made a late event.
+var frozenAt: [Int32: Int64] = [:]
 /// Catches frozen on their own, as their group holds something Deadfall must not stop, with when they started.
 var frozenProcs: [Int32: Int64] = [:]
 
@@ -2025,7 +2075,7 @@ func restoreFrozenGroups(from log: String = incidentsPath, live: () -> [Kin] = l
         let caught = (scope == "process" || getpgid(pid) == g) && stillFrozen(pid) && execPath(pid) == d["exe"] as? String
         let at = (d["time"] as? String).flatMap(iso.date(from:)).map { Int64($0.timeIntervalSince1970 * 1e6) } ?? 0
         guard caught || (scope == "group" && running.contains { $0.group == g && $0.start < at && stillFrozen($0.pid) }) else { continue }
-        if scope == "group" { frozenGroups[g] = execPath(g) } else if let start = kinAt(pid)?.start { frozenProcs[pid] = start }
+        if scope == "group" { frozenGroups[g] = execPath(g); frozenAt[g] = at } else if let start = kinAt(pid)?.start { frozenProcs[pid] = start }
         restoreFamily(d, g)
     }
 }
@@ -2048,12 +2098,14 @@ func ownGroup(_ members: [Kin], uid: uid_t, app: String, user: (Int32) -> uid_t?
 /// Freezes the offender. Returns (froze, id, scope) where scope is "group" or "process".
 /// `orGroup`: if it already exited, as /bin/kill does right after sending its signal, freeze the group it ran in.
 /// `account`: whose that group must be then, as the program can't be asked: the Mac's user (the self-test's own, in it).
-func freeze(_ p: Proc, orGroup: Bool = false, account: uid_t = cfg.uid, scripts: () -> [Int32] = { pids(named: "osascript") }) -> (Bool, Int32, String) {
+/// `again`: a repeat of a catch of the same group.
+func freeze(_ p: Proc, orGroup: Bool = false, again: Bool = false, account: uid_t = cfg.uid, scripts: () -> [Int32] = { pids(named: "osascript") }) -> (Bool, Int32, String) {
     if p.exe == finderPath && p.platform {
         // AppleScript drives Finder to grab files; freeze the scripts, not the desktop. Each one as any catch is: an app
         // that ran osascript with system() shares its group with it, and only the script is stopped then.
         var any = false
-        for s in scripts() where freeze(Proc(pid: s, exe: execPath(s), platform: true)).0 { any = true }
+        // One already stopped did nothing new: its group keeps the time of its first freeze.
+        for s in scripts() where freeze(Proc(pid: s, exe: execPath(s), platform: true), again: again || stillFrozen(s)).0 { any = true }
         return (any, 0, "scripts")
     }
     guard p.pid > 1, !isProtected(p) else { return (false, p.pid, "process") }
@@ -2076,6 +2128,8 @@ func freeze(_ p: Proc, orGroup: Bool = false, account: uid_t = cfg.uid, scripts:
         return (true, p.pid, "process")
     }
     frozenGroups[group] = execPath(group)
+    // A repeat stops its group again but is the same catch: it keeps the time of that catch's freeze.
+    if !again || frozenAt[group] == nil { frozenAt[group] = Int64(Date().timeIntervalSince1970 * 1e6) }
     return (killpg(group, SIGSTOP) == 0, group, "group")
 }
 
@@ -2090,6 +2144,8 @@ let climbRules: Set<String> = ["decoy", "guarded-file", "browser-credentials", "
 /// start the next one. Up to three steps, and never past a terminal (you), an app with a developer's signature (not a signed interpreter), one of
 /// macOS's own programs that isn't a shell or tool, launchd, or anything Deadfall never freezes.
 func freezeAbove(_ p: Proc, group: Int32, uid: uid_t) -> [Kin] {
+    // Above the fire drill is only Deadfall's app, which started it.
+    if isDrill(p) { return [] }
     var out: [Kin] = [], pid = p.ppid
     for _ in 0..<3 {
         guard pid > 1, let k = kinAt(pid), k.uid == uid, k.group != group, !hasTTY(pid) else { break }
@@ -2101,6 +2157,12 @@ func freezeAbove(_ p: Proc, group: Int32, uid: uid_t) -> [Kin] {
         pid = k.ppid
     }
     return out
+}
+/// The fire drill in Deadfall's locked app.
+func isDrill(_ p: Proc, app: String = cfg.app,
+             locked: (String) -> Bool = { var st = stat(); return lstat($0, &st) == 0 && st.st_uid == 0 && st.st_mode & 0o022 == 0 && !hasACL($0) }) -> Bool {
+    p.signingID == "local.deadfall.drill" && app.hasPrefix("/Applications/") && p.exe == app + "/Contents/Resources/deadfall-drill"
+        && [app, app + "/Contents", app + "/Contents/Resources", p.exe].allSatisfy(locked)
 }
 /// A shell or one of Apple's tools a script drives, or a program with no developer's signature: what a stealer runs as.
 /// Or a signed interpreter, python.org's Python or Node: its signature says nothing about the script it runs.
@@ -2247,10 +2309,19 @@ func end(_ scope: String, _ id: Int32) {
 
 /// An event a program made just before its group was frozen, read after: it's stopped already, or it's gone and its group
 /// is still held, as each cat of a stealer's burst of copies is. One that joined a frozen group afterwards (setpgid) is
-/// still running, so it's caught in full.
-func repeatCatch(_ pid: Int32, group: Int32 = 0, start: Int64? = nil) -> Bool {
-    stillFrozen(pid) ? frozenGroups[getpgid(pid)] != nil
-        : group > 1 && start != nil && kinAt(pid)?.start != start && frozenGroups[group] != nil && stillHeld("group", group)
+/// still running, so it's caught in full. Only programs started before the freeze count, and only that freeze's: a group
+/// number ended and given out again, or a program that stopped itself in it later, is a new catch. `at`, when the event
+/// says, is when it was made: one made after the freeze (the group let go a moment, by fg or a stranger, then stopped
+/// again) is new too. 50 ms covers a call already under way when the stop landed.
+func repeatCatch(_ pid: Int32, group: Int32 = 0, start: Int64? = nil, at: Int64? = nil) -> Bool {
+    if stillFrozen(pid) {
+        let g = getpgid(pid)
+        guard frozenGroups[g] != nil, let froze = frozenAt[g], let began = kinAt(pid)?.start, began < froze else { return false }
+        return at.map { $0 < froze + 50_000 } ?? true
+    }
+    guard group > 1, let start, kinAt(pid)?.start != start, frozenGroups[group] != nil, let froze = frozenAt[group], start < froze,
+          at.map({ $0 < froze + 50_000 }) ?? true else { return false }
+    return liveProcesses().contains { $0.group == group && $0.start < froze && stillFrozen($0.pid) }
 }
 
 /// Whether a catch is still frozen. A group's by anything left in it: the program it's numbered after may have exited
@@ -2284,9 +2355,9 @@ func recordAlert(_ title: String, _ detail: String, exe: String = "") {
             "platform": sealed(exe), "target": exe, "action": "alert"])
 }
 
-func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
+func respond(_ cfg: Config, _ p: Proc, _ v: Verdict, at: Int64? = nil) {
     var froze = false, id = p.pid, scope = "process"
-    let repeatHit = repeatCatch(p.pid, group: p.group, start: p.start)
+    let repeatHit = repeatCatch(p.pid, group: p.group, start: p.start, at: at)
     if v.refreeze > 1 { killpg(v.refreeze, SIGSTOP) }
     if v.restop > 1 { kill(v.restop, SIGSTOP) }
     if v.rule == "tamper" {
@@ -2296,7 +2367,7 @@ func respond(_ cfg: Config, _ p: Proc, _ v: Verdict) {
     if v.resume > 1 { kill(v.resume, SIGCONT) }
     let mode = responseMode(cfg)
     // A tool someone drives (cat copying your keychain, dscl testing a password) is often gone before the freeze: its group.
-    if v.freeze && mode != "alert" { (froze, id, scope) = freeze(p, orGroup: climbRules.contains(v.rule)) }
+    if v.freeze && mode != "alert" { (froze, id, scope) = freeze(p, orGroup: climbRules.contains(v.rule), again: repeatHit) }
     // What it set loose, and on a theft what it was packing: before anything slower, while the window is shortest.
     var kin: [Kin] = [], held: [Held] = []
     // A repeat catch of a group already frozen (events it made just before the freeze, read after it) adds nothing: its
@@ -2591,6 +2662,28 @@ func storyline(_ p: Proc) -> (chain: [[String: Any]], responsible: [String: Any]
 /// for staged files has its own: one that ran long cost the catch its storyline. So do the reads a rule makes as an exec is
 /// judged (the script osascript was handed, the folder a browser is told to use): a file there can sit on a stalled disk.
 let storyFree = DispatchSemaphore(value: 1), stageFree = DispatchSemaphore(value: 1), scriptFree = DispatchSemaphore(value: 1)
+let pathFree = DispatchSemaphore(value: 1), xattrFree = DispatchSemaphore(value: 1), profileFree = DispatchSemaphore(value: 1)
+
+/// Whether the volume a /Volumes path is on was mounted quarantined, as a downloaded disk image is: from the table of
+/// mounts macOS keeps, never asking the disk, which may have stopped answering.
+func mountQuarantined(_ path: String) -> Bool {
+    let n = getfsstat(nil, 0, MNT_NOWAIT)
+    guard n > 0 else { return false }
+    var mounts = Array<statfs>(repeating: statfs(), count: Int(n) + 4)
+    let got = Int(max(getfsstat(&mounts, Int32(MemoryLayout<statfs>.stride * mounts.count), MNT_NOWAIT), 0))
+    let key = path.lowercased()
+    return mounts.prefix(got).contains { fs in
+        var fs = fs
+        let on = withUnsafeBytes(of: &fs.f_mntonname) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }.lowercased()
+        return on.hasPrefix("/volumes/") && key.hasPrefix(on + "/") && fs.f_flags & UInt32(MNT_QUARANTINE) != 0
+    }
+}
+
+/// A path a command line names, with its "." and ".." worked out. For a ".." NSString looks at the disk, which can stop
+/// answering: then as text alone.
+func settled(_ p: String) -> String {
+    bounded(0.3, gate: pathFree) { (p as NSString).standardizingPath } ?? URL(fileURLWithPath: p, isDirectory: false).standardized.path
+}
 
 /// Runs `work` off the event loop and waits `within` seconds for it; nil when it takes longer, or when the one before
 /// it is still stuck (on a network disk that stopped answering, say). The event loop must always go on to the next event.
@@ -2696,12 +2789,13 @@ func eventPart(_ line: UnsafePointer<CChar>, _ len: Int) -> (UnsafePointer<CChar
 }
 
 /// Whether a line is worth decoding: it names something of Deadfall's or a decoy, it's an event that always counts, or it's a
-/// write or delete in a place that's watched.
+/// write or delete in a place that's watched. All of it in the event object: Deadfall's app as the process doing it made
+/// every file a scan opens worth decoding, and the scan backed up everyone else's events behind it.
 func worthReading(_ line: UnsafePointer<CChar>, _ n: Int, _ pats: Needles, _ w: WriteNeedles) -> Bool {
-    if interesting(line, n, pats) { return true }
+    let (event, m) = eventPart(line, n)
+    if interesting(event, m, pats) { return true }
     let close = interesting(line, n, w.close), change = interesting(line, n, w.changes), unlink = interesting(line, n, backupNeedles.unlink)
     guard close || change || unlink else { return false }
-    let (event, m) = eventPart(line, n)
     return (close && interesting(event, m, w.roots)) || (change && interesting(event, m, w.watched)) || (unlink && interesting(event, m, backupNeedles.roots))
         || (change && interesting(event, m, w.moves) && (interesting(event, m, w.holders) || interesting(event, m, w.roots)))
 }
@@ -2859,7 +2953,7 @@ func run(_ cfg: Config) -> Never {
             if verdict.rule == "startup-changed", Engine.cronRoots.contains(where: verdict.target.hasPrefix) || Engine.hookFiles.contains(verdict.target) {
                 refreshStartup(cfg, after: 2)
             }
-            respond(cfg, proc, verdict)
+            respond(cfg, proc, verdict, at: startTime(msg["time"]))
         }
     }
 
@@ -3103,6 +3197,12 @@ func selftest() -> Never {
                  && !isOwnApp("/Users/u/Apps/Deadfall.app/Contents/MacOS/Deadfall", app: "/Users/u/Apps/Deadfall.app", locked: { _ in true })
                  && !isOwnApp("/Applications/Deadfall.app/Contents/Resources/deadfall-drill", app: "/Applications/Deadfall.app", locked: { _ in true }),
                  "Deadfall's own app is never frozen, only as root keeps it in Applications; the drill beside it can be")
+    var drillProc = Proc(["executable": ["path": "/Applications/Deadfall.app/Contents/Resources/deadfall-drill"], "signing_id": "local.deadfall.drill"])
+    precondition(isDrill(drillProc, app: "/Applications/Deadfall.app", locked: { _ in true })
+                 && !isDrill(drillProc, app: "/Applications/Deadfall.app", locked: { $0 != "/Applications/Deadfall.app/Contents/Resources" })
+                 , "the drill is Deadfall's only while root keeps it")
+    drillProc.signingID = "local.deadfall.app"
+    precondition(!isDrill(drillProc, app: "/Applications/Deadfall.app", locked: { _ in true }), "the drill is known by its signature too")
     precondition(g.evaluate(["process": ["audit_token": ["pid": 4242], "executable": ["path": "/tmp/stealer"]],
                              "event": rename("/Users/u/Library/Application Support/Exodus", to: "/tmp/e")])?.1.rule == "guarded-file", "a guarded folder moved away")
     precondition(gopen("/Users/u/Library/Application Support/Exodus2/x", "/Users/u/Library/Application Support/Exodus2/x") == nil, "a sibling folder isn't guarded")
@@ -3140,6 +3240,11 @@ func selftest() -> Never {
                  "never a command that prints a password, exports a key or unlocks the keychain, -i's commands from its input, or a change to where passwords are kept")
     precondition(sec("find-identity", exe: "/tmp/security", platform: false)?.rule == "guarded-file" && sec("find-identity", reused: true)?.rule == "guarded-file",
                  "only Apple's own security, and only the process whose exec said so, not a later one given its pid")
+    let emptyArgs: [String: Any] = ["audit_token": ["pid": 4300], "executable": ["path": "/usr/bin/security"], "is_platform_binary": true,
+                                    "signing_id": "com.apple.security", "start_time": "2026-12-17T04:34:09.000000Z"]
+    _ = sec("find-identity -v")
+    lineage.note(["process": emptyArgs, "event": ["exec": ["target": emptyArgs, "args": ["security", "find-identity"] + Array(repeating: "", count: 10_000)]]])
+    precondition(lineage.security[4300] == nil, "a run of 10,000 empty arguments isn't kept: they add up to no bytes")
     precondition(sec("find-identity -v " + String(repeating: "x", count: 5000))?.rule == "guarded-file" && lineage.security[4300] == nil,
                  "a run with over 4 KB of arguments isn't kept, so a flood of them can't fill the helper's memory")
     precondition(gopen("/Applications/Backup.app/Contents/MacOS/backupd", "/Users/u/.aws/credentials", team: "BACKUP1234") == nil, "a trusted backup app may read decoys")
@@ -3147,6 +3252,13 @@ func selftest() -> Never {
     precondition(gopen("/Applications/Backup.app/Contents/MacOS/backupd", keychain, team: "BACKUP1234") == nil)
     var own = Engine(cfg: Config(["deadfalld", "--home", "/Users/u", "--app", "/Applications/Deadfall.app",
         "--guard", #"{"label":"login keychain","root":"/Users/u/Library/Keychains/","apps":[],"anySigned":true}"#]))
+    let ownPats = needles(own.cfg), ownWrites = writeNeedles(own), appProc = #""process":{"executable":{"path":"\/Applications\/Deadfall.app\/Contents\/MacOS\/Deadfall"}}"#
+    func ownWorth(_ line: String) -> Bool { line.withCString { worthReading($0, strlen($0), ownPats, ownWrites) } }
+    precondition(!ownWorth(#"{"event":{"open":{"file":{"path":"\/Users\/u\/Documents\/a"}}},"# + appProc + "}")
+                 && ownWorth(#"{"event":{"rename":{"source":{"path":"\/Applications\/Deadfall.app"}}},"# + appProc + "}")
+                 && ownWorth(#"{"event":{"exec":{"target":{"executable":{"path":"\/bin\/sh"}}}},"# + appProc + "}")
+                 && ownWorth(#"{"event":{"open":{"file":{"path":"\/Users\/u\/Library\/Keychains\/login.keychain-db"}}},"# + appProc + "}"),
+                 "the files Deadfall's own scan opens aren't decoded; what it does to itself, starts, or opens that's guarded is")
     var userOwns: Set<String> = []
     own.rootOnly = { !userOwns.contains($0) }
     func oopen(_ exe: String, _ signing: String) -> Verdict? {
@@ -3213,6 +3325,8 @@ func selftest() -> Never {
                  && exec("/private/var/folders/ab/x/T/703517604263", ["703517604263"], platform: false)?.rule == "unsigned-temp"
                  && exec("/private/var/folders/ab/x/T/go-build1/b001/exe/main", ["main"], platform: false) == nil,
                  "KandyKorn's hidden /Users/Shared/.sld, NimDoor's /var/tmp and RustBucket's $TMPDIR loaders, once each; not Rust's .tmp test folder nor go run")
+    precondition(Engine.sharedRoot("/private/var/tmp/_bazel_u/1a2b/execroot/_main/bazel-out/darwin_arm64-fastbuild/bin/tool") == nil
+                 && Engine.sharedRoot("/private/var/tmp/installer") == "/private/var/tmp/", "Bazel's own folders in /var/tmp aren't a dropped program")
     precondition(exec("/usr/bin/python3", ["python3", "/Users/Shared/sh.py"])?.rule == "unsigned-temp" && exec("/usr/bin/python3", ["python3", "/Users/Shared/sh.py"]) == nil
                  && exec("/usr/bin/python3", ["python3", "/Users/u/.npl"])?.freeze == true && exec("/usr/bin/python3", ["python3", "/Users/u/proj/x.py"]) == nil
                  && exec("/usr/bin/python3", ["python3", "-m", "http.server"]) == nil && exec("/bin/bash", ["bash", "--rcfile", "/Users/u/.bashrc_work", "-i"]) == nil
@@ -3228,8 +3342,15 @@ func selftest() -> Never {
                  && exec("/tmp/x", ["x", "-u", payTo + ".w1"], platform: false)?.rule == "crypto-miner"
                  && exec("/tmp/x", ["x", "-ostratum+tcp://p:3333"], platform: false)?.rule == "crypto-miner"
                  && exec("/tmp/x", ["x", "-arx/0"], platform: false)?.rule == "crypto-miner"
-                 && exec("/tmp/x", ["x", "--algo=RX/0"], platform: false)?.rule == "crypto-miner",
+                 && exec("/tmp/x", ["x", "--algo=RX/0"], platform: false)?.rule == "crypto-miner"
+                 && exec("/tmp/x", ["x", "-a", "cn/r", "--coin=XMR"], platform: false)?.rule == "crypto-miner"
+                 && [["k", "-a", "randomx/0"], ["k", "-a", "cryptonight/r"], ["k", "--algo=cryptonight_v8"], ["k", "--algo", "cryptonight-lite/1"], ["k", "-a", "cn/conceal"], ["k", "--algo=cn/ultra"], ["k", "-a", "rx/2"]].allSatisfy(Engine.minerArgs),
                  "a miner's settings as its own arguments, however they're written; not the same words in a commit message or a search")
+    precondition([["cp", "-a", "cn/", "/tmp/site/"], ["rsync", "-a", "Monero/", "/Volumes/B/"], ["git", "add", "-A", "monero-wallet/"],
+                  ["grep", "-a", "xmr", "/var/log/system.log"], ["ls", "-A", "xmrig-build"], ["clang", "-o", "stratum_server", "main.c"],
+                  ["curl", "-o", "stratum-v2.tar.gz", "https://example.com/s.tgz"], ["open", "-a", "Monero GUI Wallet"], ["ssh", "-A", "xmr-node1"],
+                  ["cp", "-a", "cn/images", "/tmp/site/"], ["rsync", "-a", "rx/components", "/Volumes/B/"], ["grep", "-a", "rx/tx", "log"]]
+                    .allSatisfy { !Engine.minerArgs($0) }, "everyday -a, -A and -o with mining words in a folder or file name aren't a miner")
     precondition(exec("/usr/bin/swift", ["swift", "build", "-c", "release"]) == nil)
 
     // Downloads, loaders and backups, from events shaped like eslogger's. File and process lookups are fixtures.
@@ -3584,11 +3705,30 @@ func selftest() -> Never {
                  && sx("/bin/launchctl", ["launchctl", "bootstrap", "gui/501", "/Users/u/Library/LaunchAgents/homebrew.mxcl.x.plist"], signing: "com.apple.xpc.launchctl") == nil,
                  "a background job made outside the startup folders")
     let loginData = "/Users/u/Library/Application Support/Google/Chrome/Default/Login Data"
+    precondition(sx("/usr/bin/open", ["open", "-a", "Archive Utility", "a:/../Library/Application Support/Google"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-n", "-a", "Archive Utility", "--args", "/Users/u/Library/Application Support/Google"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-n", "-a", "Safari", "--args", "--incognito", "-flag"]) == nil
+                 && sx("/usr/bin/open", ["open", "https://example.com/a:b"]) == nil,
+                 "a word that looks like a web address is still the folder it spells, and what's passed on after --args is opened too")
     precondition(sx("/usr/bin/open", ["open", "-g", "-a", "TextEdit", loginData])?.rule == "browser-credentials"
                  && sx("/usr/bin/open", ["open", "-a", "Archive Utility", "/Users/u/Library/Application Support/Google"])?.rule == "browser-credentials"
                  && sx("/usr/bin/open", ["open", "-a", "TextEdit", loginData], tty: true, ppid: 4100) == nil
                  && sx("/usr/bin/open", ["open", "-a", "TextEdit", "notes.txt"]) == nil
-                 && sx("/usr/bin/open", ["open", "/Users/u/"]) == nil && sx("/usr/bin/open", ["open", "."], cwd: "/Users/u/Library/Application Support") == nil,
+                 && sx("/usr/bin/open", ["open", "/Users/u/"]) == nil && sx("/usr/bin/open", ["open", "."], cwd: "/Users/u/Library/Application Support") == nil
+                 && sx("/usr/bin/open", ["open", "/"]) == nil && sx("/usr/bin/open", ["open", "."], cwd: "/") == nil && sx("/usr/bin/open", ["open", "/Users"]) == nil
+                 && sx("/usr/bin/open", ["open", "-a", "Firefox", "https://example.com"]) == nil
+                 && sx("/usr/bin/open", ["open", "--stdin", loginData, "-a", "/Users/u/Downloads/Helper.app"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-a", "TextEdit", "/Users/Shared/a://../../u/Library/Application Support/Google/Chrome/Default/Login Data"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-u", "file:///Users/u/Library/Application%20Support/Google/Chrome/Default/Login%20Data"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-gi" + loginData, "-a", "/Users/u/Downloads/Helper.app"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "--stdi", loginData, "-a", "/Users/u/Downloads/Helper.app"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-a", "Archive Utility", "-g-b", "/Users/u/Library/Application Support/Google"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-g-e", "-ga", loginData])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-g-stdin=" + loginData, "-a", "/Users/u/Downloads/Helper.app"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "--env", "HOME=/Users/u/Library/Application Support/Google", "-a", "Terminal"]) == nil
+                 && sx("/usr/bin/open", ["open", "-E", loginData, "-a", "/Users/u/Downloads/Helper.app"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-s\u{301}a", "/Users/u/Library/Application Support/Google", "-a", "Archive Utility"])?.rule == "browser-credentials"
+                 && sx("/usr/bin/open", ["open", "-a", "/tmp/Helper.app", "notes.txt", "-s", loginData])?.rule == "browser-credentials",
                  "a script having an app open your passwords, or the folder above them; not you at a prompt, any other file, or your everyday folders")
     precondition(sx("/usr/bin/xattr", ["xattr", "-cr", "/Users/u/Applications/Fresh.app"])?.rule == "gatekeeper-off"
                  && run(esExec("/Users/u/Applications/Fresh.app/Contents/MacOS/Fresh", ["Fresh"]), at: 1000)?.rule == "first-run",
@@ -4241,6 +4381,27 @@ func selftest() -> Never {
     precondition(bounded(1, { 7 }) == 7 && bounded(0.05, { usleep(400_000); return 1 }) == nil && bounded(1, { 2 }) == nil, "a stuck read doesn't hold up events")
     usleep(600_000)
     precondition(bounded(1, { 3 }) == 3, "reading starts again once the stuck one is done")
+    _ = bounded(0.01, gate: scriptFree) { usleep(400_000); return 0 }
+    _ = bounded(0.01, gate: pathFree) { usleep(400_000); return 0 }
+    precondition(Engine.osaScript(["osascript", "/tmp/d.scpt"], cwd: "/", euid: 501) == Engine.unreadScript
+                 && Engine.osaScript(["osascript", "d.scpt"], cwd: "/private/var/folders/x", euid: 501) == Engine.unreadScript
+                 && Engine.osaScript(["osascript", "tmp/d.scpt"], cwd: "/", euid: 501) == Engine.unreadScript
+                 && Engine.osaScript(["osascript", "/Users/u/Library/Caches/d.scpt"], cwd: "/", euid: 501) == Engine.unreadScript
+                 && Engine.osaScript(["osascript", "/System/Library/../Library/x.scpt"], cwd: "/", euid: 501) == Engine.unreadScript
+                 && Engine.osaScript(["osascript", "/usr/lib/cron/../../tmp/x.scpt"], cwd: "/", euid: 501) == Engine.unreadScript
+                 && Engine.osaScript(["osascript", "/System/Library/User Template/../Caches/x.scpt"], cwd: "/", euid: 501) == Engine.unreadScript
+                 && Engine.osaScript(["osascript", "/System/Volumes/Data/private/tmp/x.scpt"], cwd: "/", euid: 501) == Engine.unreadScript
+                 && Engine.osaScript(["osascript", "/tmp/L/../../usr/x.scpt"], cwd: "/", euid: 501) == Engine.unreadScript
+                 && Engine.osaScript(["osascript", "/System/./Volumes/Data/Users/u/x.scpt"], cwd: "/", euid: 501) == Engine.unreadScript
+                 && Engine.osaScript(["osascript", "/System//Volumes/Data/private/tmp/x.scpt"], cwd: "/", euid: 501) == Engine.unreadScript
+                 && Engine.osaScript(["osascript", "/System/Volume\u{17F}/Data/private/tmp/x.scpt"], cwd: "/", euid: 501) == Engine.unreadScript
+                 && Engine.osaScript(["osascript", "/usr//local/x.scpt"], cwd: "/", euid: 501) == Engine.unreadScript
+                 && Engine.osaScript(["osascript", "../../System//Volumes/Data/private/tmp/x.scpt"], cwd: "/usr/share", euid: 501) == Engine.unreadScript
+                 && Engine.osaScript(["osascript", "-e", "beep"], cwd: "/", euid: 501) == nil,
+                 "a script that can't be read while another read is stuck is caught unread, however its path is spelled")
+    precondition(!mountQuarantined("/Volumes/deadfalld-selftest-none/x") && !mountQuarantined("/"), "only a mount macOS quarantined counts")
+    precondition(settled("/Volumes/x/a/../b") == "/Volumes/x/b" && settled("/tmp/./c") == "/tmp/c", "a stuck path lookup is worked out as text")
+    usleep(500_000)
     precondition(bounded(0.05, gate: stageFree, { usleep(400_000); return 1 }) == nil && bounded(1, { 4 }) == 4,
                  "a slow look for staged files doesn't cost the catch its storyline")
 

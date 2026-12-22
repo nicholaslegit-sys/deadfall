@@ -48,7 +48,9 @@ enum ProjectReview {
                     continue
                 }
                 report.fingerprints[name] = fingerprint(data)
-                if ChangeReview.credentialWarning(content) {
+                // Not npm's lockfile: it's generated, holds no key=value secrets, and can be megabytes the pattern takes
+                // seconds over, every 30 seconds while a project is watched.
+                if name != "package-lock.json", ChangeReview.credentialWarning(content) {
                     report.warnings.append("\(name) — Possible embedded credential. Verify locally and rotate any exposed values.")
                 }
                 report.warnings += inspect(name, content)
@@ -74,8 +76,8 @@ enum ProjectReview {
 
     static func inspect(_ name: String, _ content: String) -> [String] {
         var advice = [String]()
-        let lines = content.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.hasPrefix("#") && !$0.isEmpty }
+        // Only the three text formats need lines: a lockfile's 100k of them would be split every 30 s for nothing.
+        var lines: [String] { content.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.hasPrefix("#") && !$0.isEmpty } }
         switch name {
         case "requirements.txt":
             if lines.contains(where: { !$0.contains("==") || $0.contains("://") || $0.hasPrefix("-") }) {

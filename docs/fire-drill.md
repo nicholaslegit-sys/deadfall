@@ -23,7 +23,7 @@ Every antivirus says it works. Deadfall ships a fire drill so you can check.
 - copying a made-up crypto address and swapping in another, with your clipboard saved first and put back after;
 - and mining against a pool on this Mac, where none runs.
 
-The Fire drill page runs the steps one at a time, shows which protection caught each, then deletes everything the drill made.
+The Fire drill page runs the steps one at a time, shows which protection caught each, then deletes everything the drill made. A scan and the drill never run at once, or the scan would list the drill's test files as threats. The drill's catches show in Deadfall but send no notifications and no reports to Telegram, Shortcuts or Obsidian.
 
 The summary separates detections, macOS blocks, misses and skipped tests. A detection includes alerts. Skipped steps do not count toward the percentage. The timing line shows the median, 95th and 99th percentile of up to 100 recent successful synthetic uploader measurements, stored locally in milliseconds. A handful of results cannot establish typical protection speed. Misses are listed separately.
 

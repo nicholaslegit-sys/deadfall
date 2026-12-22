@@ -65,20 +65,40 @@ final class Drill {
     var running = false
     var finished = false
     var stopped: Date?
+    private var began = Date.distantFuture
     /// Running, or stopped under two minutes ago: the helper can report a step's catch after the drill has moved on.
     var quiet: Bool { running || stopped.map { Date().timeIntervalSince($0) < 120 } ?? false }
     nonisolated static var binary: URL? { Bundle.main.url(forResource: "deadfall-drill", withExtension: nil) }
+    /// The drill's own program, by its exact path inside Deadfall: a name anyone can use says nothing.
+    nonisolated static func itself(_ path: String) -> Bool { !path.isEmpty && path == binary?.path }
+    /// The two files its download step drops.
+    nonisolated static let downloads = ["update.sh", "eicar.com"].map { Paths.home.appending(path: "Downloads/deadfall-drill-" + $0).path }
 
     /// The drill started its own group: a catch is the drill's if it, its group, or one of the programs that led to it is.
     nonisolated static func ours(_ i: Incident, group: pid_t, drill: String) -> Bool {
         i.pid == group || i.pgid == group || i.exe == drill || i.chain?.contains { $0.pid == group } == true
     }
+    /// A catch of the drill's own program or of a tool it started, by the drill's root-locked path.
+    nonisolated static func made(_ i: Incident, drill: String) -> Bool {
+        i.exe == drill || i.chain?.contains { $0.exe == drill } == true
+    }
+    /// The startup item the persist step writes. macOS reports a dropped plist as its own service's doing, not the drill's.
+    nonisolated static func agent(_ i: Incident) -> Bool {
+        i.rule == "persistence" && i.target.hasSuffix("/tmp/deadfall-drill/agent")
+    }
+    /// A catch of a drill Deadfall quit in the middle of: the drill's, within 15 minutes of its start.
+    nonisolated static func leftover(_ i: Incident, drill: String) -> Bool {
+        guard let began = UserDefaults.standard.object(forKey: "drillBegan") as? Date else { return false }
+        return (made(i, drill: drill) || agent(i)) && i.date >= began && i.date < began.addingTimeInterval(900)
+    }
     /// Where deadfall-drill's escape step keeps its clock and loot: your own temporary folder.
     nonisolated static let escapeDir = URL(fileURLWithPath: NSTemporaryDirectory()).appending(path: "deadfall-drill-escape").path
 
     func start(_ m: AppModel) {
-        guard !running else { return }
+        guard !running, !m.scanner.running else { return }
         protection = m.protection
+        began = Date().addingTimeInterval(-2)
+        UserDefaults.standard.set(began, forKey: "drillBegan")
         Self.endLeftovers()
         steps = Self.plan
         currentLatency = nil
@@ -150,7 +170,8 @@ final class Drill {
             guard let decoy = p.activeDecoys.first else { return .skipped("No decoys are laid.") }
             guard launch([decoy.path]) else { break }
             let reader = pid, dir = Self.escapeDir
-            guard let i = await within(10, { p.incidents.first { $0.rule == "decoy" && $0.pid == reader } }) else { break }
+            guard let i = await within(10, { p.incidents.first { $0.rule == "decoy" && $0.pid == reader && $0.date >= start && Self.ours($0, group: group, drill: drill.path) } })
+            else { break }
             p.settle(i.id, as: "drill")
             let uploader = Int32((try? String(contentsOfFile: dir + "/pid", encoding: .utf8)) ?? "") ?? 0
             defer { if uploader > 0 { kill(uploader, SIGKILL) } }
@@ -179,7 +200,10 @@ final class Drill {
         case "persist":
             guard launch() else { break }
             let plist = Paths.home.appending(path: "Library/LaunchAgents/local.deadfall.drill.plist").path
-            if p.state == .on, let r = await within(12, { helper("persistence") }) { return .caught(r) }
+            if p.state == .on, let i = await within(12, { p.incidents.first { Self.agent($0) && $0.date >= start } }) {
+                p.settle(i.id, as: "drill")
+                return .caught((i.frozen ? "Frozen by the helper: " : "Flagged by the helper: ") + i.title + ".")
+            }
             try? await Task.sleep(for: .seconds(1))
             m.audits.startup = await Task.detached { Audits.allStartupItems() }.value
             if let item = m.audits.startup.first(where: { $0.plist == plist && !$0.concerns.isEmpty }) {
@@ -227,7 +251,7 @@ final class Drill {
             guard launch() else { break }
             if let s = await within(6, { c.swaps.first { $0.replaced == Self.swapped } }) {
                 c.dismiss(s)
-                return .caught("The clipboard guard saw the copied address swapped for 0xdeadfa11…\(s.replaced.suffix(2)), alerted you, and offered to put it back.")
+                return .caught("The clipboard guard saw the copied address swapped for 0xdeadfa11…\(s.replaced.suffix(2)) and offered to put it back.")
             }
         case "mine":
             guard launch(["--algo", "rx/0", "-o", "stratum+tcp://127.0.0.1:3333", "--donate-level", "1"]) else { break }
@@ -252,8 +276,9 @@ final class Drill {
         return check()
     }
 
-    /// A drill cut short (Deadfall quit or frozen mid-step) leaves its step frozen by the helper: end it before starting again.
-    private static func endLeftovers() {
+    /// A drill cut short (Deadfall quit or frozen mid-step) leaves its step frozen by the helper: end it before starting
+    /// again, and at launch.
+    static func endLeftovers() {
         guard let drill = binary?.path else { return }
         var list = [pid_t](repeating: 0, count: 8192)
         let n = proc_listallpids(&list, Int32(list.count * MemoryLayout<pid_t>.size))
@@ -267,8 +292,8 @@ final class Drill {
     /// mid-run) never reached its own clean-up, and left a startup item and decoys behind.
     static func removeFiles() {
         let fm = FileManager.default, h = Paths.home
-        for path in ["Downloads/deadfall-drill-update.sh", "Downloads/deadfall-drill-eicar.com", "Pictures/Deadfall Drill",
-                     "Library/LaunchAgents/local.deadfall.drill.plist"] {
+        for path in downloads { try? fm.removeItem(atPath: path) }
+        for path in ["Pictures/Deadfall Drill", "Library/LaunchAgents/local.deadfall.drill.plist"] {
             try? fm.removeItem(at: h.appending(path: path))
         }
         try? fm.removeItem(atPath: "/tmp/deadfall-drill")
@@ -285,6 +310,13 @@ final class Drill {
         m.audits.browserExtensions = await Task.detached { Audits.listBrowserExtensions() }.value
         m.protection.downloadFindings.removeAll { $0.path.contains("deadfall-drill") }
         m.audits.startup = await Task.detached { Audits.allStartupItems() }.value
+        // Every catch the drill caused, not only the one each step waited for: in Alert mode a step can make two.
+        m.protection.poll()
+        if let drill = Self.binary?.path {
+            for i in m.protection.incidents where i.date >= began && m.protection.resolutions[i.id] == nil && (Self.made(i, drill: drill) || Self.agent(i)) {
+                m.protection.settle(i.id, as: "drill")
+            }
+        }
     }
 }
 
@@ -301,8 +333,9 @@ struct DrillView: View {
              subtitle: "Each step does what real Mac malware does, aimed only at fake data: Deadfall's decoys, the cage's trash, and test files it makes and then deletes. Nothing leaves this Mac, and no step asks for a password.") {
             HStack(spacing: 12) {
                 Button { d.start(model) } label: { Label(d.finished ? "Run it again" : "Start the drill", systemImage: "flame.fill") }
-                    .buttonStyle(.inked).controlSize(.large).disabled(d.running)
+                    .buttonStyle(.inked).controlSize(.large).disabled(d.running || model.scanner.running)
                 if d.running { ProgressView().controlSize(.small) }
+                if model.scanner.running && !d.running { Text("Once the scan finishes.").foregroundStyle(.secondary) }
                 if model.protection.state != .on {
                     Text("\(spelled(Drill.plan.filter(\.needsHelper).count)) steps need real-time protection and will be skipped.")
                         .foregroundStyle(.secondary)

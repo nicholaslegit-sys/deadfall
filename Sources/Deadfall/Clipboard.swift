@@ -76,7 +76,7 @@ final class ClipboardGuard {
 
     private func record(_ s: Swap) {
         swaps.insert(s, at: 0)
-        guard timer != nil else { return }
+        guard timer != nil, s.replaced != Drill.swapped else { return }        // the drill's made-up address, no one's wallet
         notify("A copied \(s.kind) address was swapped", "Something replaced the address you copied. Don't paste it" + (s.copied == nil ? "; copy it again from the original." : ". Deadfall can put yours back."))
         Telemetry.shared.caught("clipboard-swap")
     }

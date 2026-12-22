@@ -246,12 +246,12 @@ enum Engine {
             while true {
                 errno = 0
                 guard let ent = fts_read(fts) else {
-                    if errno != 0 { out.errors += 1; listed = false }
+                    if errno != 0 { if errno != ENOENT { out.errors += 1 }; listed = false }
                     break
                 }
                 let e = ent.pointee
                 if [FTS_ERR, FTS_DNR, FTS_NS].contains(Int32(e.fts_info)) {
-                    out.errors += 1
+                    if Engine.missed(Int32(e.fts_info), errno: e.fts_errno, owner: e.fts_info == FTS_DNR ? e.fts_statp.pointee.st_uid : getuid()) { out.errors += 1 }
                     listed = false
                     continue
                 }
@@ -289,7 +289,10 @@ enum Engine {
             if kind == .no { return }
             let row = mem.row(name)
             if kind == .magic && row == nil {
-                guard let executable = hasExecutableMagic(path) else { out.errors += 1; return }
+                guard let executable = hasExecutableMagic(path) else {
+                    if Engine.missed(FTS_ERR, errno: errno, owner: st.st_uid) { out.errors += 1 }
+                    return
+                }
                 if !executable { return }
             }
             if let row, row.size == size, row.mtime == mtime, let sha = row.sha {
@@ -300,8 +303,17 @@ enum Engine {
                 out.candidates.append(Candidate(path: path, dir: mem.id, name: name, size: size, mtime: mtime,
                                                 sha: sha, rules: 0, clam: 0, changed: true))
                 tally.add(candidates: 1, hashed: 1)
-            } else { out.errors += 1 }
+            } else if Engine.missed(FTS_ERR, errno: errno, owner: st.st_uid) { out.errors += 1 }
         }
+    }
+
+    /// Whether an entry the scan couldn't read is a gap in it. Not one gone since it was queued (a build's or a browser's
+    /// temporary folder), nor a folder or file only root or another account may open (SIP's and macOS's own under /Library,
+    /// a root-only installer package): no access setting opens those. One of yours that macOS keeps from Deadfall is one:
+    /// Full Disk Access opens it. A file fts couldn't stat has no owner to go by.
+    static func missed(_ info: Int32, errno err: Int32, owner: uid_t) -> Bool {
+        if err == ENOENT || err == ENOTDIR { return false }
+        return !((info == FTS_DNR || info == FTS_ERR) && (err == EACCES || err == EPERM) && owner != getuid())
     }
 
     /// Where a scan root really is: /tmp, /etc and /var are links to /private, and a root that is a link was skipped.
@@ -350,14 +362,31 @@ enum Engine {
         return req
     }()
 
-    /// Any version of Deadfall from the same developer: a build signed with a Developer ID team accepts other builds from
-    /// that team, which no one else can sign. An ad-hoc build has no team, so only that very build counts.
-    nonisolated(unsafe) static let ownTeam: SecRequirement? = {
+    /// This process's own signing information, read once. Protection's init reads it, and ownRequirement, at launch: once
+    /// Turn on or an installer has swapped the app, this process runs a deleted file and macOS can't read them any more.
+    nonisolated(unsafe) static let ownInfo: [String: Any]? = {
         var me: SecCode?, mine: SecStaticCode?, info: CFDictionary?
         guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &mine) == errSecSuccess, let mine,
-              SecCodeCopySigningInformation(mine, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let team = (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String else { return nil }
-        return teamRequirement(team)
+              SecCodeCopySigningInformation(mine, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess else { return nil }
+        return info as? [String: Any]
+    }()
+
+    /// Any version of Deadfall from the same developer: a build signed with a Developer ID team accepts other builds from
+    /// that team, which no one else can sign. An ad-hoc build has no team, so only that very build counts.
+    nonisolated(unsafe) static let ownTeam = (ownInfo?[kSecCodeInfoTeamIdentifier as String] as? String).flatMap(teamRequirement)
+
+    /// Every earlier release, by the code directory hash it was published with (its Deadfall-<v>.cdhash). An ad-hoc build
+    /// accepts only itself, so a scan read an older release left in Downloads as a stealer: its rules and its fire drill
+    /// hold what the rules look for. The release workflow fails until the latest release is listed here.
+    /// ponytail: a release newer than the running one isn't known; a Developer ID signature (ownTeam) ends the list.
+    static let releases = ["f92d01d912def5bec44d67760a3e9d73a60f301b",      // 0.9.0
+                           "e344161ad5e6c1f73e4da197082814249e29efb5"]      // 0.9.1
+    nonisolated(unsafe) static let ownReleases: SecRequirement? = {
+        var req: SecRequirement?
+        let any = releases.map { "cdhash H\"\($0)\"" }.joined(separator: " or ")
+        guard SecRequirementCreateWithString(("identifier \"local.deadfall.app\" and (" + any + ")") as CFString, [], &req) == errSecSuccess
+        else { return nil }
+        return req
     }()
 
     static func teamRequirement(_ team: String) -> SecRequirement? {
@@ -373,7 +402,7 @@ enum Engine {
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code) == errSecSuccess, let code else { return false }
         // resources too: nothing can hide inside it
-        return [ownRequirement, ownTeam].contains { $0.map { SecStaticCodeCheckValidity(code, [], $0) == errSecSuccess } ?? false }
+        return [ownRequirement, ownTeam, ownReleases].contains { $0.map { SecStaticCodeCheckValidity(code, [], $0) == errSecSuccess } ?? false }
     }
 
     // MARK: Engines

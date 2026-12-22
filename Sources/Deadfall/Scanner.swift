@@ -48,7 +48,8 @@ final class Scanner {
     private var cancel = Engine.Cancel()
 
     func start(_ kind: Kind, folder: URL? = nil) {
-        guard !running else { return }
+        // Not during the fire drill: it would list the drill's test malware as yours.
+        guard !running, AppModel.current?.drill.running != true else { return }
         let roots = folder.map { [$0] } ?? kind.roots
         running = true
         cancelled = false

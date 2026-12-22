@@ -119,10 +119,15 @@ final class SafetyMonitor {
             model.audits.browserExtensions = extensions
             compare(extensions)
         }
-        if Date().timeIntervalSince(lastIntegrity) > 1800, model.protection.state == .on,
-           Bundle.main.bundlePath == "/Applications/Deadfall.app" {
-            lastIntegrity = Date()
+        // Every tick while a problem shows, whatever the state, so the warning goes within minutes of the fix (turning
+        // protection off and on), not half an hour later. Not while an update or Apply is putting a new copy in place:
+        // half-swapped, it would look tampered with.
+        let swapping = { Updates.shared.busy || model.protection.busy }
+        if (Date().timeIntervalSince(lastIntegrity) > 1800 && model.protection.state == .on) || !integrityStatus.isEmpty,
+           Bundle.main.bundlePath == "/Applications/Deadfall.app", !swapping() {
             let failures = await Task.detached { Integrity.local().filter { !$0.ok }.map(\.what) }.value
+            guard !swapping() else { return }
+            lastIntegrity = Date()
             let problem = failures.joined(separator: " ")
             if !problem.isEmpty && integrityStatus != problem {
                 notify("Check Deadfall’s installation", "A local integrity check failed. Review Safety & recovery before approving changes.", critical: true, info: ["show": "safety"])

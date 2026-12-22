@@ -165,7 +165,7 @@ final class Cage {
         if let j = sessions[i].blocked.firstIndex(where: { $0.what == b.what }) { sessions[i].blocked[j].count += b.count; return }
         let first = b.serious && !sessions[i].blocked.contains { $0.serious }
         sessions[i].blocked.append(b)
-        guard first else { return }
+        guard first, !Drill.itself(sessions[i].target.path) else { return }
         let s = sessions[i]
         notify("\(s.name) tried to \(b.what)", "It's in Deadfall's cage, and the walls stopped it.")
         Integrations.shared.report(.init(title: "\(s.name) tried to \(b.what)", detail: "Caught in Deadfall's cage. The walls stopped it.",
@@ -195,6 +195,7 @@ final class Cage {
             sessions[i].running = killpg(s.pid, 0) == 0
             for label in Self.taken(home: s.home) where !s.taken.contains(label) {
                 sessions[i].taken.append(label)
+                if Drill.itself(s.target.path) { continue }         // listed for its step, not alerted or reported
                 notify("\(s.name) went for your \(label)", "It's in Deadfall's cage, so it got a trash file. Your real one was walled off.")
                 Integrations.shared.report(.init(title: "\(s.name) went for your \(label)",
                                                  detail: "Caught in Deadfall's cage. It got a trash file; the real one was walled off.",

@@ -55,6 +55,14 @@ jobs:
           if out=$(gh release view "v$v" --json isDraft -q 'if .isDraft then "draft" else "yes" end' 2>&1); then released=$out
           elif grep -q 'release not found' <<< "$out"; then released=no
           else echo "::error::$out"; exit 1; fi
+          # Deadfall knows earlier releases by their code hash (Engine.releases): a new one that doesn't list the latest
+          # reads that release, left in someone's Downloads, as a stealer.
+          latest=$(gh release view --json tagName -q .tagName)
+          if [ "$latest" != "v$v" ]; then
+            hash=$(gh release download "$latest" -p '*.cdhash' -O -)
+            [[ $hash =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Couldn't read $latest's code hash."; exit 1; }
+            grep -qF "\"$hash\"" Sources/Deadfall/Engine.swift || { echo "::error::Add $latest's code hash $hash to Engine.releases."; exit 1; }
+          fi
           if [ "$PUBLISH" != true ]; then
             notes=$v; node .github/scripts/changelog.mjs notes "$v" >/dev/null 2>&1 || notes=Unreleased
             echo "Rehearsing $v with the $notes notes." && echo "mode=rehearse" >> "$GITHUB_OUTPUT" && echo "notes=$notes" >> "$GITHUB_OUTPUT"
@@ -200,9 +208,17 @@ jobs:
           # Protection really turns on here, and a live tripwire on a CI machine can freeze the runner itself. So a root
           # watchdog lets the helper start, turns it off a few seconds later the way Turn off does (root writes the
           # marker that tells the helper it's you, then boots it out), and lets go of anything it froze.
-          sudo /bin/bash -c 'M="/Library/Application Support/Deadfall/.applying"; while :; do
+          # Not before that helper says it's running: a marker written while it's still starting goes unseen, and the
+          # bootout after it is then an attack, frozen with the watchdog in it (0.10.0's first rehearsal hung so).
+          sudo /bin/bash -c 'D="/Library/Application Support/Deadfall"; M="$D/.applying"; while :; do
             if /bin/launchctl print system/local.deadfall.daemon >/dev/null 2>&1; then
-              sleep 2; : > "$M"
+              pid=$(/bin/launchctl print system/local.deadfall.daemon | /usr/bin/sed -n "s/^[[:space:]]*pid = //p" | /usr/bin/head -1)
+              for i in $(/usr/bin/seq 30); do
+                [ "$(/usr/bin/plutil -extract pid raw -o - "$D/status.json" 2>/dev/null)" = "$pid" ] &&
+                  [ "$(/usr/bin/plutil -extract state raw -o - "$D/status.json" 2>/dev/null)" = running ] && break
+                sleep 0.5
+              done
+              : > "$M"
               /bin/launchctl bootout system/local.deadfall.daemon 2>/dev/null && echo "$(date +%T) the helper was running; turned it off" >> /tmp/watchdog.log
               rm -f "$M"
               /bin/ps -axo pid=,stat= | /usr/bin/awk "\$2 ~ /T/ {print \$1}" | /usr/bin/xargs -n1 /bin/kill -CONT 2>/dev/null

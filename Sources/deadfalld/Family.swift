@@ -55,10 +55,11 @@ struct Lineage {
         if forker.pid > 1, let s = forker.start { born[forker.pid] = s }
         born[p.pid] = start
         // Its open of your keychain doesn't say which command it runs; its exec's arguments, which it can't rewrite, do.
-        // Not a run over 4 KB: securityShows then says no, and a flood of long ones can't hold memory for two hours.
+        // Not a run over 4 KB or 32 words: securityShows then says no, and a flood of long ones can't hold memory for two
+        // hours. Words counted too: 100,000 empty ones add up to no bytes.
         if child == nil {
             let args = p.platform && p.signingID == "com.apple.security" ? (event["exec"] as? NSDictionary)?["args"] as? [String] ?? [] : []
-            security[p.pid] = !args.isEmpty && args.reduce(0, { $0 + $1.utf8.count }) <= 4096 ? (start, args) : nil
+            security[p.pid] = !args.isEmpty && args.count <= 32 && args.reduce(0, { $0 + $1.utf8.count }) <= 4096 ? (start, args) : nil
         }
         // A parent's start: exact from the process that forked, otherwise the kernel's or the last one seen with that
         // pid, as long as it started first. One that started later got the pid after the parent was gone.
@@ -480,8 +481,12 @@ func familySelftest(_ e: Engine) {
     guard var ka = family(of: [me], live: liveProcesses(), lineage: Lineage()).first(where: { $0.pid == a }) else { preconditionFailure("a child in its own session is family") }
     precondition(ka.group == a && stop(&ka) && frozen(a), "a member is frozen")
     let joiner = loose()                                            // running, in a group marked frozen, as setpgid would put it
-    frozenGroups[a] = ka.exe; frozenGroups[getpgid(joiner)] = ka.exe
+    let thawAt = Int64(Date().timeIntervalSince1970 * 1e6) + 1
+    frozenGroups[a] = ka.exe; frozenGroups[getpgid(joiner)] = ka.exe; frozenAt[a] = thawAt; frozenAt[getpgid(joiner)] = thawAt
     precondition(repeatCatch(a) && !repeatCatch(joiner), "a stopped program's late events are a repeat; a running one in a frozen group is caught in full")
+    precondition(repeatCatch(a, at: thawAt - 1) && !repeatCatch(a, at: thawAt + 100_000), "an event made before the freeze is its repeat; one made after it is new")
+    frozenAt[a] = (kinAt(a)?.start ?? 0) - 1
+    precondition(!repeatCatch(a), "a program stopped in a group number frozen before it started isn't that catch's repeat")
     frozenGroups[a] = nil; frozenGroups[getpgid(joiner)] = nil
     kill(joiner, SIGKILL); _ = reap(joiner)
     kinLock.withLock { families[id] = [ka] }
@@ -544,6 +549,10 @@ func familySelftest(_ e: Engine) {
     cat.start = copied
     precondition(freeze(cat, orGroup: climbRules.contains("guarded-file"), account: getuid()) == (true, lead, "group") && frozen(lead)
                  && repeatCatch(copier, group: lead, start: copied), "a tool gone before the freeze: its group is frozen, and its next copies are the same catch")
+    precondition(!repeatCatch(copier, group: lead, start: frozenAt[lead]! + 1), "a program started after the freeze isn't one of its late events")
+    let caughtAt = frozenAt[lead]
+    usleep(2_000)
+    precondition(freeze(cat, orGroup: true, again: true, account: getuid()).0 && frozenAt[lead] == caughtAt, "a repeat keeps its catch's freeze time")
     kill(lead, SIGKILL); _ = reap(lead)
     precondition(!repeatCatch(copier, group: lead, start: copied), "once that catch is ended, a new one under its number is caught in full")
     frozenGroups[lead] = nil
