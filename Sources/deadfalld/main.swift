@@ -1699,7 +1699,13 @@ extension Engine {
     }
 
     /// Inside the window opened by root writing the marker: you applying settings, installing or turning protection off.
-    func applying(_ p: Proc, _ now: Date) -> Bool { p.group > 0 && (applyingGroups[p.group] ?? .distantPast) > now }
+    func applying(_ p: Proc, _ now: Date) -> Bool {
+        guard p.group > 0 else { return false }
+        if (applyingGroups[p.group] ?? .distantPast) > now { return true }
+        guard p.euid == 0, p.platform, let seeing, earlyMarker(seeing: seeing, now: now) else { return false }
+        applyingGroups[p.group] = now.addingTimeInterval(120)
+        return true
+    }
 
     /// The rules that keep Deadfall itself from being stopped, blinded or changed. nil: not about Deadfall, or allowed.
     func tamper(_ event: [String: Any], _ actor: Proc, now: Date) -> (Proc, Verdict)? {
@@ -1878,6 +1884,19 @@ extension Engine {
 
 /// Groups allowed to change Deadfall's pieces, until when: the scripts that wrote the marker.
 var applyingGroups: [Int32: Date] = [:]
+
+/// When the first event came: until then the helper is only starting, however long eslogger has been up.
+var seeing: Date?
+
+/// The marker was written before this helper could see it, so no event will tell: you turning protection off, or applying
+/// settings, just as it started. The helper froze that script, and Turn off hung. Only root can write there, which could open the
+/// window anyway, and the script removes the marker when it's done.
+func earlyMarker(seeing: Date, now: Date, path: String = markerPath, owner: uid_t = 0) -> Bool {
+    var st = stat()
+    guard now.timeIntervalSince(seeing) < 30, lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_uid == owner else { return false }
+    let written = Date(timeIntervalSince1970: Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9)
+    return written <= seeing && seeing.timeIntervalSince(written) < 120
+}
 
 /// Startup items already reported, each as where it is and who signed it, so an app registering its login item again
 /// each time it starts (AdGuard, OONI Probe) isn't news. Only programs signed by a developer Apple knows, or by Apple, are
@@ -2855,7 +2874,6 @@ func run(_ cfg: Config) -> Never {
     DispatchQueue.global().async {
         errText = String(decoding: err.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
     }
-    DispatchQueue.global().asyncAfter(deadline: .now() + 3) { if es.isRunning { writeStatus("running", problems() ?? appProblem(cfg) ?? "") } }
 
     // A heartbeat: the app counts protection as on only while this is fresh, so a helper that was killed, paused or
     // booted out can't leave "running" behind. It also wakes eslogger if something paused it, which blinds Deadfall silently,
@@ -2866,7 +2884,11 @@ func run(_ cfg: Config) -> Never {
     beat.setEventHandler {
         guard es.isRunning else { return }
         // Stuck on one event for a minute: the stream behind it isn't being read, so nothing new is seen. Not "running".
-        loopLock.lock(); let busy = busySince; loopLock.unlock()
+        loopLock.lock(); let busy = busySince, blind = seeing == nil; loopLock.unlock()
+        if blind {
+            writeStatus("stalled", "macOS hasn't sent Deadfall's helper anything since it started, so it isn't watching. Restart protection.")
+            return
+        }
         if busy > 0, Date().timeIntervalSince1970 - busy > 60 {
             writeStatus("stalled", "Deadfall's helper has been stuck on one event for over a minute, so it isn't seeing new ones. Restart protection.")
             return
@@ -2913,6 +2935,10 @@ func run(_ cfg: Config) -> Never {
     while true {
         let n = getline(&buf, &cap, fp)
         if n < 0 { break }
+        if seeing == nil {          // "running" once it really sees, not when eslogger has merely been up a while
+            loopLock.lock(); seeing = Date(); loopLock.unlock()
+            DispatchQueue.global().async { if es.isRunning { writeStatus("running", problems() ?? appProblem(cfg) ?? "") } }
+        }
         // Each event's objects go with it: the loop never returns to a run loop that would free them.
         autoreleasepool {
             // macOS numbers every event it sends; a gap is events it dropped because they came faster than they were read.
@@ -4091,6 +4117,18 @@ func selftest() -> Never {
                  && ev(stranger, ["exec": ["target": pkill, "args": ["pkill", "-x", "Deadfall"]]])?.freeze == true,
                  "pgrep and pkill aimed at Deadfall: which one ran can't be told from here")
     applyingGroups = [:]
+    // A marker written before the first event: the script that wrote it is let through, but not one written long ago, a
+    // link, another account's, or once the helper has been watching a while.
+    let early = NSTemporaryDirectory() + "deadfall-marker-\(getpid())", link = early + "-link"
+    precondition(FileManager.default.createFile(atPath: early, contents: Data()) && symlink(early, link) == 0)
+    let wrote = (try? FileManager.default.attributesOfItem(atPath: early)[.modificationDate] as? Date) ?? .distantPast
+    func marked(_ path: String, saw: Double, now: Double, owner: uid_t = getuid()) -> Bool {
+        earlyMarker(seeing: wrote.addingTimeInterval(saw), now: wrote.addingTimeInterval(now), path: path, owner: owner)
+    }
+    precondition(marked(early, saw: 2, now: 3) && !marked(early, saw: -1, now: 3) && !marked(early, saw: 2, now: 40) && !marked(early, saw: 200, now: 201)
+                 && !marked(link, saw: 2, now: 3) && !marked(early, saw: 2, now: 3, owner: getuid() + 1) && !marked(early + "-none", saw: 2, now: 3),
+                 "a marker written just before the helper could see it still opens the window")
+    unlink(early); unlink(link)
 
     // Full Disk Access and login items
     let fda: [String: Any] = ["tcc_modify": ["service": "kTCCServiceSystemPolicyAllFiles", "identity": helperPath, "identity_type": 1, "update_type": 3, "right": 0]]

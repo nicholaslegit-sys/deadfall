@@ -92,6 +92,7 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 - ✔ A verification-code text that says "Don't share" with a curly apostrophe, or "we'll never ask", no longer warns as a scam. A large npm lockfile no longer slows project checks.
 - ✔ A Deadfall installation problem is cleared within minutes of being fixed, instead of half an hour.
 - ✔ Deadfall refusing to trust an app now says how to stop that app's catches.
+- ✔ Protection shows as on only once Deadfall's helper is really receiving events, not three seconds after it starts. Turning protection off or applying settings in that gap could freeze Deadfall's own script.
 - ✔ Turning protection on no longer says right away that your Tripwire settings changed, or that Windsurf is installed when it isn't: Deadfall took the folder it made for its own Windsurf decoy for the app's.
 - ✔ Applying settings no longer replaces Deadfall's app when it's already locked to root and intact, and turning protection on for the first time reopens Deadfall, once you've seen what a scan, fire drill or caged app found and applied any settings you changed. Before, the fire drill could freeze Deadfall after either, as real-time protection no longer knew the running copy as Deadfall, and Let it continue could read as tampering.
 - ✔ The fire drill no longer sends real notifications or reports to Telegram, Shortcuts or Obsidian, from real-time protection, the cage or any other watch. Every catch it causes is marked as the drill's, also in Alert mode and when Deadfall quits in the middle of one.
