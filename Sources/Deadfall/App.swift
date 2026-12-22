@@ -1896,10 +1896,10 @@ enum SelfTest {
               && Protection.blinded(watched: true, now: .off) == (false, false),
               "losing Full Disk Access after watching is told once; never having had it isn't news")
         let gone = Protection.uninstallLines(app: "/Applications/Dead fall's.app")
-        check(gone.first == "set -e" && gone[1].contains("echo > ") && gone.firstIndex { $0.hasPrefix("launchctl bootout") } == 2
+        check(gone.first == "set -e" && gone[1].contains("echo > ") && gone.firstIndex { $0.hasPrefix("launchctl bootout") } == 2 && gone[3] == Protection.untilGone
               && gone.contains("rm -rf " + shellQuote(Paths.systemSupport.path)) && gone.last == "rm -rf " + shellQuote("/Applications/Dead fall's.app")
               && sh("/bin/sh", ["-n", "-c", gone.joined(separator: "; ")]).ok && !Protection.uninstallLines(app: "/").contains("rm -rf '/'"),
-              "uninstall writes the marker first, takes the helper and its folder, and the app last (\(gone))")
+              "uninstall writes the marker first, waits for the helper to go, takes its folder, and the app last (\(gone))")
 
         // A tool's decoy stays out where the tool's own files are
         let toolDir = dir.appending(path: "tool").path + "/"

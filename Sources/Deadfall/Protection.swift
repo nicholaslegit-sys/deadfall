@@ -839,6 +839,7 @@ final class Protection {
         let r = await runAsAdmin([
             "echo > \(marker)",
             "launchctl bootout system/\(Paths.daemonLabel) 2>/dev/null || true",
+            Self.untilGone,                 // still running, it would see its own files go, the marker among them
             "rm -f \(Paths.daemonPlist) \(Paths.daemonBinary) \(shellQuote(Paths.rootSettings.path)) \(marker)",
         ])
         if r.ok && removeDecoys { decoys.forEach { $0.remove() } }
@@ -868,6 +869,7 @@ final class Protection {
             "set -e",
             "if [ -d \(dir) ]; then echo > \(marker); fi",
             "launchctl bootout system/\(Paths.daemonLabel) 2>/dev/null || true",
+            untilGone,
             "rm -f \(Paths.daemonPlist) \(Paths.daemonBinary) \(shellQuote(Diagnostics.helperLog.path))",
             "rm -rf \(dir)",                                    // root's settings, the catch log and the marker with it
         ] + (app.hasSuffix(".app") ? ["rm -rf \(shellQuote(app))"] : [])

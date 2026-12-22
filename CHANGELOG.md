@@ -93,7 +93,7 @@ To release: node .github/scripts/changelog.mjs cut 1.2.3, then commit and push t
 - ✔ A Deadfall installation problem is cleared within minutes of being fixed, instead of half an hour.
 - ✔ Deadfall refusing to trust an app now says how to stop that app's catches.
 - ✔ Turning protection off, applying settings, restarting the helper, clearing catches or updating no longer counts as an attack on Deadfall. Its helper never recognised Deadfall's own scripts, so it logged them as tampering, and could freeze one halfway.
-- ✔ The one-line installer can update Deadfall while protection is on. Before, protection could freeze the installer as it checked whether Deadfall was open.
+- ✔ From this version on, the one-line installer works while protection is on. Before, protection froze it as a downloaded script. To update 0.9.1 that way, turn protection off first.
 - ✔ Protection shows as on only once Deadfall's helper is really receiving events, not three seconds after it starts.
 - ✔ Turning protection on no longer says right away that your Tripwire settings changed, or that Windsurf is installed when it isn't: Deadfall took the folder it made for its own Windsurf decoy for the app's.
 - ✔ Applying settings no longer replaces Deadfall's app when it's already locked to root and intact, and turning protection on for the first time reopens Deadfall, once you've seen what a scan, fire drill or caged app found and applied any settings you changed. Before, the fire drill could freeze Deadfall after either, as real-time protection no longer knew the running copy as Deadfall, and Let it continue could read as tampering.

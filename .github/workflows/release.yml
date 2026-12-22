@@ -286,12 +286,23 @@ jobs:
           sudo cmp "$HELPER" /Applications/Deadfall.app/Contents/Resources/deadfalld
           .github/scripts/helper-running.sh
 
+      # The next update, over this version's helper. The app has to be closed first: root does it, with the marker, where
+      # you'd quit it from its menu. The published address goes through a shell that only reads it (-n): what main holds
+      # isn't this commit in a rehearsal.
+      - name: Install it again with the one-line installer, while the new helper protects
+        timeout-minutes: 4
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/nicholaslegit-sys/deadfall/main/install.sh | bash -n
+          sudo /bin/sh -c 'echo > "$1/.applying"; pkill -x Deadfall; rm -f "$1/.applying"' sh "$SUPPORT"
+          DEADFALL_BASE="file://$PWD/out" NO_COLOR=1 bash install.sh < /dev/null
+          .github/scripts/helper-running.sh
+
       - name: Turn protection off, as the app does
         timeout-minutes: 2
         run: |
-          sudo /bin/sh -c 'echo > "$1/.applying"; launchctl bootout system/local.deadfall.daemon; rm -f /Library/LaunchDaemons/local.deadfall.daemon.plist "$2" "$1/.applying"' sh "$SUPPORT" "$HELPER"
-          for _ in $(seq 30); do launchctl print system/local.deadfall.daemon >/dev/null 2>&1 || break; sleep 1; done
-          if launchctl print system/local.deadfall.daemon >/dev/null 2>&1; then echo "::error::The helper is still running."; exit 1; fi
+          sudo /bin/sh -c 'echo > "$1/.applying"; launchctl bootout system/local.deadfall.daemon
+            while launchctl print system/local.deadfall.daemon >/dev/null 2>&1; do sleep 0.5; done
+            rm -f /Library/LaunchDaemons/local.deadfall.daemon.plist "$2" "$1/.applying"' sh "$SUPPORT" "$HELPER"
 
       - name: Neither helper took any of that for an attack
         if: always()
