@@ -398,6 +398,8 @@ final class Protection {
     @ObservationIgnored var onWalletChange: (() -> Void)?
     /// Turned on, which put a fresh copy in place, so this process runs a deleted one: reopen once nothing would be lost.
     @ObservationIgnored private(set) var reopenPending = false
+    /// The last Turn on or Apply failed, and `message` says why: a relaunch would lose that.
+    @ObservationIgnored private var turnOnFailed = false
     /// Polls in a row that found the helper stopped after it was on.
     @ObservationIgnored private var stopped = 0
     static let reopenWait = "Deadfall reopens to finish turning on or updating once you've dealt with what a scan, the fire drill, the cage, the Downloads watch, the clipboard guard or a disk check found, and applied any settings you changed. Letting a frozen program continue waits until then."
@@ -548,7 +550,7 @@ final class Protection {
     func poll() {
         // The installer package opened over a running Deadfall puts a new copy there too, and `open` only brings this one
         // forward. Only a copy that's root's, as the package makes it: reopening skips the Touch ID that quitting asks for.
-        if !reopenPending, !busy, !Updates.shared.busy, adminInFlight == 0, message == nil, launched.inode != 0, Self.appPath.hasPrefix("/Applications/"),
+        if !reopenPending, !busy, !Updates.shared.busy, adminInFlight == 0, !turnOnFailed, launched.inode != 0, Self.appPath.hasPrefix("/Applications/"),
            case let now = Self.program(), now.locked, now.inode != launched.inode { reopenPending = true }
         // Not under an admin script, an update or a recovery, nor before you've seen what a scan, the drill or the cage
         // found: that's all kept only in memory. Nor with settings you haven't applied, which a relaunch drops (not
@@ -721,12 +723,15 @@ final class Protection {
         // One at a time: a second password dialog left open over a relaunch would swap the app under the new process.
         // Checked again after Touch ID, so busy (which quiets the helper-stopped alerts) covers only the script.
         guard !busy, await lock.unlock("turn on protection with your settings"), !busy else { return }
-        busy = true; message = nil
+        busy = true; message = nil; turnOnFailed = false
         defer { busy = false }
         do {
             let lines = try Self.installScript(tripwire)
             let r = await runAsAdmin(lines, prompt: inForce == nil ? tripwire.trustSummary : nil)
-            if !r.ok { message = r.err.contains("-128") ? "Cancelled." : r.err.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if !r.ok {
+                turnOnFailed = !r.err.contains("-128")
+                message = turnOnFailed ? r.err.trimmingCharacters(in: .whitespacesAndNewlines) : "Cancelled."
+            }
             // The script put a fresh root-owned copy in place of this one, so this process now runs a deleted file. The
             // helper knows Deadfall by its path, so until it reopens, it would take this copy for a stranger: freeze it
             // above a fire drill it started, or take its Let it continue for tampering.

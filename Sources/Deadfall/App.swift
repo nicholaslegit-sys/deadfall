@@ -631,7 +631,10 @@ enum SelfTest {
               "files in a guarded place aren't handed to YARA, which the helper would freeze, but Deadfall still checks their fingerprints (\(kept.scanned) handed over, \(kept.coverage.notes))")
         let guardArg = #"{"root":"/Users/u/Taxes/","label":"Taxes"}"#
         check(Tripwire.watched(["helper", "--uid", "501", "--decoy", "/Users/u/.aws/credentials", "--guard", guardArg, "--trust", "{}"]) == ["/Users/u/.aws/credentials", "/Users/u/Taxes/"]
-              && Tripwire.watched([]).isEmpty, "the helper's decoys and guarded places are read from what root installed it with")
+              && Tripwire.watched([]).isEmpty
+              && ["", "/System/Volumes/Data", "/Volumes/Clone"].allSatisfy { Tripwire.covers($0 + "/Users/u/Taxes/a.pdf", ["/Users/u/Taxes/"], home: "/Users/u/") }
+              && !Tripwire.covers("/Users/u/Taxes2/a.pdf", ["/Users/u/Taxes/"], home: "/Users/u/") && !Tripwire.covers("/Users/u/Taxes/a.pdf", [], home: "/Users/u/")
+              && !Tripwire.covers("/Users/u/a/Users/u/Taxes/a.pdf", ["/Users/u/Taxes/"], home: "/Users/u/"), "the helper's decoys and guarded places are read from what root installed it with")
         check(second.remembered >= 3, "rescan remembers every file")
         check(Store.shared.files(in: Store.shared.dirID(Engine.rootPath(dir)))["old.sh"] != nil && second.hashed == 0,
               "a file dated before 1677 is scanned and remembered, not a crash")

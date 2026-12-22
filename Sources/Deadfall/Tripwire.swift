@@ -234,6 +234,14 @@ struct Tripwire: Codable, Equatable {
         }
     }
 
+    /// Whether the helper guards this path. As its inHome does, your home by another name counts as your home: on the data
+    /// volume (a scan of the whole disk), a backup or a clone.
+    static func covers(_ path: String, _ watched: [String], home: String = Paths.home.path + "/") -> Bool {
+        guard !watched.isEmpty else { return false }
+        let path = path.hasPrefix(home) ? path : path.range(of: home).map { String(path[$0.lowerBound...]) } ?? path
+        return watched.contains { $0.hasSuffix("/") ? path.utf8.starts(with: $0.utf8) : path == $0 }
+    }
+
     var guards: [GuardedFile] { GuardedFile.builtIn + customGuards }
     var learning: Bool { (learnUntil ?? .distantPast) > Date() }
 

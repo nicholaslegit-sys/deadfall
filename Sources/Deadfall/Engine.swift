@@ -543,7 +543,7 @@ enum Engine {
         // Nor one in a place the helper guards: YARA or ClamAV opening it would be frozen, and the scan with it. Deadfall
         // hashed it itself, and a copy anywhere else still goes to them.
         let watched = watched ?? Tripwire.watched(NSDictionary(contentsOfFile: Paths.daemonPlist)?["ProgramArguments"] as? [String] ?? [])
-        func guarded(_ path: String) -> Bool { watched.contains { $0.hasSuffix("/") ? path.utf8.starts(with: $0.utf8) : path == $0 } }
+        func guarded(_ path: String) -> Bool { Tripwire.covers(path, watched) }
         let ruleRep = bySha.compactMapValues { g in g.first { !$0.path.contains("\n") && !guarded($0.path) }?.path }
         let clamRep = byShaClam.compactMapValues { g in g.first { !$0.path.contains("\n") && !guarded($0.path) }?.path }
         let ruleKept = bySha.filter { ruleRep[$0.key] == nil && $0.value.contains { guarded($0.path) } }.keys

@@ -249,7 +249,11 @@ struct AnalyzeView: View {
     @ViewBuilder private var scan: some View {
         let a = model.analyzer
         if let findings = a.findings {
-            if findings.isEmpty {
+            if findings.isEmpty, let c = a.coverage, c.incomplete || c.guarded != nil {
+                Ledger {
+                    LedgerRow(symbol: "exclamationmark", tone: .ink, title: ScanCoverage.result(threats: 0, files: 1, coverage: c), value: c.notes.joined(separator: "\n"))
+                }
+            } else if findings.isEmpty {
                 Ledger { LedgerRow(symbol: "checkmark", tone: .calm, title: "Clean. Nothing found.", value: "") }
             } else {
                 Ledger {
