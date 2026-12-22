@@ -208,8 +208,8 @@ jobs:
           # Protection really turns on here, and a live tripwire on a CI machine can freeze the runner itself. So a root
           # watchdog lets the helper start, turns it off a few seconds later the way Turn off does (root writes the
           # marker that tells the helper it's you, then boots it out), and lets go of anything it froze.
-          # Not before that helper says it's running: a marker written while it's still starting goes unseen, and the
-          # bootout after it is then an attack, frozen with the watchdog in it (0.10.0's first rehearsal hung so).
+          # echo, not `: >`: the helper never saw an empty marker, so it took the bootout for an attack, and froze it now
+          # and then (0.10.0's first release run hung so). Not before the helper says it's running, so that's tested too.
           sudo /bin/bash -c 'D="/Library/Application Support/Deadfall"; M="$D/.applying"; while :; do
             if /bin/launchctl print system/local.deadfall.daemon >/dev/null 2>&1; then
               pid=$(/bin/launchctl print system/local.deadfall.daemon | /usr/bin/sed -n "s/^[[:space:]]*pid = //p" | /usr/bin/head -1)
@@ -218,7 +218,7 @@ jobs:
                   [ "$(/usr/bin/plutil -extract state raw -o - "$D/status.json" 2>/dev/null)" = running ] && break
                 sleep 0.5
               done
-              : > "$M"
+              echo > "$M"
               /bin/launchctl bootout system/local.deadfall.daemon 2>/dev/null && echo "$(date +%T) the helper was running; turned it off" >> /tmp/watchdog.log
               rm -f "$M"
               /bin/ps -axo pid=,stat= | /usr/bin/awk "\$2 ~ /T/ {print \$1}" | /usr/bin/xargs -n1 /bin/kill -CONT 2>/dev/null
@@ -240,7 +240,8 @@ jobs:
             for _ in $(seq 60); do launchctl print system/local.deadfall.daemon >/dev/null 2>&1 || break; sleep 1; done
             if launchctl print system/local.deadfall.daemon >/dev/null 2>&1; then
               echo "::error::The helper was still running a minute after setup."; cat /tmp/watchdog.log 2>/dev/null || true
-              sudo cat "/Library/Application Support/Deadfall/status.json" "/Library/Application Support/Deadfall/incidents.jsonl" 2>/dev/null | cut -c1-400 || true
+              sudo cat "/Library/Application Support/Deadfall/status.json" || true
+              .github/scripts/own-catches.sh || true
               exit 1
             fi
             sleep 2
@@ -248,11 +249,57 @@ jobs:
             sleep 2
           done
           echo "The watchdog:"; cat /tmp/watchdog.log 2>/dev/null || echo "(the helper never ran)"
-          echo "What the helper caught while it ran:"; sudo cat "/Library/Application Support/Deadfall/incidents.jsonl" 2>/dev/null | cut -c1-400 || true
+          .github/scripts/own-catches.sh
+
+  # What most people do: update the release they have while it's protecting them. The old helper watches the new version's
+  # setup go in, and mustn't take it for an attack; then the new one mustn't take Turn off for one.
+  update:
+    name: Update the last release while it protects
+    needs: [plan, build]
+    runs-on: macos-26
+    timeout-minutes: 12
+    env:
+      V: ${{ needs.plan.outputs.version }}
+      HELPER: /Library/PrivilegedHelperTools/local.deadfall.daemon
+      SUPPORT: /Library/Application Support/Deadfall
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+
+      - name: Install the last release and turn its protection on
+        timeout-minutes: 4
+        run: |
+          NO_COLOR=1 bash install.sh < /dev/null
+          .github/scripts/helper-running.sh
+
+      - name: Update it, as the app's own updater does
+        timeout-minutes: 4
+        run: |
+          sudo installer -pkg "out/Deadfall-$V.pkg" -target /
+          grep -h 'postinstall: Deadfall:' /var/log/install.log | tail -1 | grep 'helper installed'
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/Deadfall.app/Contents/Info.plist)" = "$V"
+          sudo cmp "$HELPER" /Applications/Deadfall.app/Contents/Resources/deadfalld
+          .github/scripts/helper-running.sh
+
+      - name: Turn protection off, as the app does
+        timeout-minutes: 2
+        run: |
+          sudo /bin/sh -c 'echo > "$1/.applying"; launchctl bootout system/local.deadfall.daemon; rm -f /Library/LaunchDaemons/local.deadfall.daemon.plist "$2" "$1/.applying"' sh "$SUPPORT" "$HELPER"
+          for _ in $(seq 30); do launchctl print system/local.deadfall.daemon >/dev/null 2>&1 || break; sleep 1; done
+          if launchctl print system/local.deadfall.daemon >/dev/null 2>&1; then echo "::error::The helper is still running."; exit 1; fi
+
+      - name: Neither helper took any of that for an attack
+        if: always()
+        run: .github/scripts/own-catches.sh
 
   publish:
     name: Publish
-    needs: [plan, build, test, checks]
+    needs: [plan, build, test, update, checks]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

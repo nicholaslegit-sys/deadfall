@@ -766,7 +766,8 @@ final class Protection {
             "set -e",
             // From the marker on, the helper knows this script is you, not malware changing Deadfall's pieces.
             // Before anything else: even a chown that changes nothing counts as changing the folder.
-            "mkdir -p \(dir)", ": > \(marker)",
+            // echo, not `: >`: macOS tells the helper about a file being written, not about an empty one being made.
+            "mkdir -p \(dir)", "echo > \(marker)",
             // A step that fails stops the script (set -e); the marker goes with it, so the helper's window closes.
             "trap \"rm -f \(marker)\" EXIT",
             "chown root:wheel \(dir)", "chmod 755 \(dir)",
@@ -836,7 +837,7 @@ final class Protection {
         defer { busy = false }
         let marker = shellQuote(Paths.applying.path)
         let r = await runAsAdmin([
-            ": > \(marker)",
+            "echo > \(marker)",
             "launchctl bootout system/\(Paths.daemonLabel) 2>/dev/null || true",
             "rm -f \(Paths.daemonPlist) \(Paths.daemonBinary) \(shellQuote(Paths.rootSettings.path)) \(marker)",
         ])
@@ -865,7 +866,7 @@ final class Protection {
         let dir = shellQuote(Paths.systemSupport.path), marker = shellQuote(Paths.applying.path)
         return [
             "set -e",
-            "if [ -d \(dir) ]; then : > \(marker); fi",
+            "if [ -d \(dir) ]; then echo > \(marker); fi",
             "launchctl bootout system/\(Paths.daemonLabel) 2>/dev/null || true",
             "rm -f \(Paths.daemonPlist) \(Paths.daemonBinary) \(shellQuote(Diagnostics.helperLog.path))",
             "rm -rf \(dir)",                                    // root's settings, the catch log and the marker with it
@@ -885,7 +886,7 @@ final class Protection {
         busy = true
         defer { busy = false }
         let marker = shellQuote(Paths.applying.path)
-        _ = await runAsAdmin([": > \(marker)", "launchctl kickstart -k system/\(Paths.daemonLabel)", "rm -f \(marker)"])
+        _ = await runAsAdmin(["echo > \(marker)", "launchctl kickstart -k system/\(Paths.daemonLabel)", "rm -f \(marker)"])
         poll()
     }
 
@@ -925,7 +926,7 @@ final class Protection {
     /// Clear all's root script, paths already quoted. A catch the helper records while it runs lands in a new log,
     /// which `touch` keeps: emptying the log there would lose that catch, with its program still frozen.
     nonisolated static func clearLines(log: String, archive: String, marker: String, reader: String) -> [String] {
-        [": > \(marker)", "/bin/mv \(log) \(archive)", "/usr/bin/gzip -f \(archive)", "/usr/bin/touch \(log)",
+        ["echo > \(marker)", "/bin/mv \(log) \(archive)", "/usr/bin/gzip -f \(archive)", "/usr/bin/touch \(log)",
          "/bin/chmod 600 \(log) \(archive).gz", "/bin/chmod -N \(log) \(archive).gz", "/bin/chmod +a \(reader) \(log) \(archive).gz", "/bin/rm -f \(marker)"]
     }
 

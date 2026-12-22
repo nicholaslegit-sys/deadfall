@@ -1702,9 +1702,9 @@ extension Engine {
     func applying(_ p: Proc, _ now: Date) -> Bool {
         guard p.group > 0 else { return false }
         if (applyingGroups[p.group] ?? .distantPast) > now { return true }
-        guard p.euid == 0, p.platform, let seeing, earlyMarker(seeing: seeing, now: now) else { return false }
-        applyingGroups[p.group] = now.addingTimeInterval(120)
-        return true
+        // The marker's own event can be dropped in a flood, or come before this helper could see. Then the file itself says so,
+        // for root's Apple tools only, and only this one, not its group: a setuid tool malware runs has root's rights too.
+        return p.euid == 0 && p.platform && freshMarker(now)
     }
 
     /// The rules that keep Deadfall itself from being stopped, blinded or changed. nil: not about Deadfall, or allowed.
@@ -1716,7 +1716,9 @@ extension Engine {
         }
 
         // Root writing the marker opens the window for the script that wrote it.
-        // Written, not read (anything as root can open it to look), and by a shell: Deadfall's scripts write it with `: >`.
+        // Written, not read (anything as root can open it to look), and by a shell: Deadfall's scripts
+        // write it with `echo >`. Not `: >`: making a new file sends no open, and closing it empty isn't "modified", so
+        // 0.9.1 never saw its own marker and caught Deadfall's Turn off, Apply and updates as tampering.
         let wrote = ((event["open"] as? [String: Any])?["fflag"] as? Int ?? 0) & 0x2 != 0 || (event["close"] as? [String: Any])?["modified"] as? Bool == true
         if let f = (event["open"] as? [String: Any])?["file"] ?? (event["close"] as? [String: Any])?["target"],
            path(f) == markerPath, actor.euid == 0, actor.group > 1, wrote, actor.platform, sealed(actor.exe), Self.shells.contains(actor.tool) {
@@ -1888,14 +1890,12 @@ var applyingGroups: [Int32: Date] = [:]
 /// When the first event came: until then the helper is only starting, however long eslogger has been up.
 var seeing: Date?
 
-/// The marker was written before this helper could see it, so no event will tell: you turning protection off, or applying
-/// settings, just as it started. The helper froze that script, and Turn off hung. Only root can write there, which could open the
-/// window anyway, and the script removes the marker when it's done.
-func earlyMarker(seeing: Date, now: Date, path: String = markerPath, owner: uid_t = 0) -> Bool {
+/// Whether the marker is there, root's and written in the last two minutes. Only root can write in its folder, and root
+/// could open the window anyway.
+func freshMarker(_ now: Date, path: String = markerPath, owner: uid_t = 0) -> Bool {
     var st = stat()
-    guard now.timeIntervalSince(seeing) < 30, lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_uid == owner else { return false }
-    let written = Date(timeIntervalSince1970: Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9)
-    return written <= seeing && seeing.timeIntervalSince(written) < 120
+    guard lstat(path, &st) == 0, st.st_mode & S_IFMT == S_IFREG, st.st_uid == owner else { return false }
+    return now.timeIntervalSince1970 - Double(st.st_mtimespec.tv_sec) < 120
 }
 
 /// Startup items already reported, each as where it is and who signed it, so an app registering its login item again
@@ -4089,7 +4089,9 @@ func selftest() -> Never {
                                            "args": ["launchctl", "bootout", "system/local.deadfall.daemon"]]]
     precondition(ev(sh, bootout)?.rule == "tamper", "booting the helper out")
     precondition(ev(stranger, ["open": ["fflag": 0x602, "file": ["path": markerPath]]]) == nil && applyingGroups.isEmpty, "only root opens the window")
-    precondition(ev(sh, ["open": ["fflag": 0x602, "file": ["path": markerPath]]]) == nil && applyingGroups[600] != nil)
+    precondition(ev(sh, ["close": ["modified": false, "target": ["path": markerPath]]]) == nil && applyingGroups.isEmpty, "an empty marker says nothing")
+    precondition(ev(sh, ["close": ["modified": true, "target": ["path": markerPath]]]) == nil && applyingGroups[600] != nil,
+                 "what macOS sends when a script writes the marker")
     _ = ev(proc("/bin/sh", pid: 620, platform: true, group: 620, euid: 0), ["open": ["fflag": 0x1, "file": ["path": markerPath]]])
     _ = ev(proc("/private/tmp/sh", pid: 630, platform: true, group: 630, euid: 0), ["open": ["fflag": 0x602, "file": ["path": markerPath]]])
     _ = ev(proc("/usr/bin/python3", pid: 640, platform: true, group: 640, euid: 0), ["close": ["modified": true, "target": ["path": markerPath]]])
@@ -4117,18 +4119,13 @@ func selftest() -> Never {
                  && ev(stranger, ["exec": ["target": pkill, "args": ["pkill", "-x", "Deadfall"]]])?.freeze == true,
                  "pgrep and pkill aimed at Deadfall: which one ran can't be told from here")
     applyingGroups = [:]
-    // A marker written before the first event: the script that wrote it is let through, but not one written long ago, a
-    // link, another account's, or once the helper has been watching a while.
-    let early = NSTemporaryDirectory() + "deadfall-marker-\(getpid())", link = early + "-link"
-    precondition(FileManager.default.createFile(atPath: early, contents: Data()) && symlink(early, link) == 0)
-    let wrote = (try? FileManager.default.attributesOfItem(atPath: early)[.modificationDate] as? Date) ?? .distantPast
-    func marked(_ path: String, saw: Double, now: Double, owner: uid_t = getuid()) -> Bool {
-        earlyMarker(seeing: wrote.addingTimeInterval(saw), now: wrote.addingTimeInterval(now), path: path, owner: owner)
-    }
-    precondition(marked(early, saw: 2, now: 3) && !marked(early, saw: -1, now: 3) && !marked(early, saw: 2, now: 40) && !marked(early, saw: 200, now: 201)
-                 && !marked(link, saw: 2, now: 3) && !marked(early, saw: 2, now: 3, owner: getuid() + 1) && !marked(early + "-none", saw: 2, now: 3),
-                 "a marker written just before the helper could see it still opens the window")
-    unlink(early); unlink(link)
+    // The marker on disk, for when its event never came: not an old one, a link, or another account's.
+    let onDisk = NSTemporaryDirectory() + "deadfall-marker-\(getpid())", diskLink = onDisk + "-link"
+    precondition(FileManager.default.createFile(atPath: onDisk, contents: Data("\n".utf8)) && symlink(onDisk, diskLink) == 0)
+    precondition(freshMarker(Date(), path: onDisk, owner: getuid()) && !freshMarker(Date().addingTimeInterval(130), path: onDisk, owner: getuid())
+                 && !freshMarker(Date(), path: diskLink, owner: getuid()) && !freshMarker(Date(), path: onDisk, owner: getuid() + 1)
+                 && !freshMarker(Date(), path: onDisk + "-none", owner: getuid()), "a fresh marker of root's on disk counts without its event")
+    unlink(onDisk); unlink(diskLink)
 
     // Full Disk Access and login items
     let fda: [String: Any] = ["tcc_modify": ["service": "kTCCServiceSystemPolicyAllFiles", "identity": helperPath, "identity_type": 1, "update_type": 3, "right": 0]]
@@ -4194,6 +4191,7 @@ func selftest() -> Never {
                  #"{"event":{"unlink":{"target":{"path":"/Library/LaunchDaemons/local.deadfall.daemon.plist"}}}}"#,
                  #"{"event":{"close":{"modified":true,"target":{"path":"/Users/u/Library/Application Support/Deadfall/Rules/a.yar"}}}}"#,
                  #"{"event":{"tcc_modify":{}}}"#, #"{"event":{"open":{"file":{"path":"/Library/Application Support/Deadfall/.applying"}}}}"#,
+                 #"{"event":{"close":{"modified":true,"target":{"path":"/Library/Application Support/Deadfall/.applying"}}}}"#,
                  #"{"event":{"rename":{"source":{"path":"/tmp/Fake.app"},"destination":{"new_path":{"dir":{"path":"\/Applications"},"filename":"Deadfall.app"}}}}}"#,
                  #"{"event":{"link":{"source":{"path":"/Users/u/Library/Application Support/Deadfall/deadfall.sqlite"},"target_dir":{"path":"/tmp"},"target_filename":"d"}}}"#] {
         precondition(line.withCString { interesting($0, strlen($0), tp) }, "prefilter passes \(line)")

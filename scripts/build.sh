@@ -91,7 +91,7 @@ if [ "${1:-}" = "--install" ]; then
   # running as you can change it, or have opened it for writing before it became root's.
   sudo /bin/sh -c 'set -e
     M="/Library/Application Support/Deadfall/.applying"
-    if [ -d "${M%/*}" ]; then : > "$M"; fi
+    if [ -d "${M%/*}" ]; then echo > "$M"; fi
     T=$(mktemp -d /Applications/.deadfall-XXXXXX)
     trap "rm -rf \"$T\"; rm -f \"$M\"" EXIT
     ditto --noacl "$1" "$T/Deadfall.app"

@@ -1351,7 +1351,7 @@ enum SelfTest {
         let lines = Protection.installLines(app: "/Applications/Deadfall.app", helper: "/Applications/Deadfall.app/Contents/Resources/deadfalld",
                                             plist: Data("p".utf8), settings: Data("s".utf8), requirement: "R1", appRequirement: "R2")
         func at(_ prefix: String) -> Int { lines.firstIndex { $0.hasPrefix(prefix) } ?? -1 }
-        let order = [at(": > "), at("/usr/bin/ditto --noacl '/Applications/Deadfall.app'"), at("chown -R root:wheel \"$T/new.app\""),
+        let order = [at("echo > "), at("/usr/bin/ditto --noacl '/Applications/Deadfall.app'"), at("chown -R root:wheel \"$T/new.app\""),
                      at("/usr/bin/codesign --verify --strict -R='R2' \"$T/new.app\""), at("mv '/Applications/Deadfall.app' \"$T/old.app\""),
                      at("mv \"$T/new.app\" '/Applications/Deadfall.app'"),
                      at("[ -d '/Library/PrivilegedHelperTools' ] || install -d -m 1755 -o root -g wheel '/Library/PrivilegedHelperTools'"), at("install -m 755"),
@@ -1896,7 +1896,7 @@ enum SelfTest {
               && Protection.blinded(watched: true, now: .off) == (false, false),
               "losing Full Disk Access after watching is told once; never having had it isn't news")
         let gone = Protection.uninstallLines(app: "/Applications/Dead fall's.app")
-        check(gone.first == "set -e" && gone[1].contains(": > ") && gone.firstIndex { $0.hasPrefix("launchctl bootout") } == 2
+        check(gone.first == "set -e" && gone[1].contains("echo > ") && gone.firstIndex { $0.hasPrefix("launchctl bootout") } == 2
               && gone.contains("rm -rf " + shellQuote(Paths.systemSupport.path)) && gone.last == "rm -rf " + shellQuote("/Applications/Dead fall's.app")
               && sh("/bin/sh", ["-n", "-c", gone.joined(separator: "; ")]).ok && !Protection.uninstallLines(app: "/").contains("rm -rf '/'"),
               "uninstall writes the marker first, takes the helper and its folder, and the app last (\(gone))")
